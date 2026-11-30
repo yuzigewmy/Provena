@@ -219,6 +219,9 @@ func (c *Client) sendStream(ctx context.Context, payload chatRequest, toolName s
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("模型服务返回 HTTP %d", resp.StatusCode)
 	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return nil, errors.New("模型服务返回了网页内容，请检查接口地址是否缺少 /v1")
+	}
 	return readStream(resp.Body, toolName, emit)
 }
 

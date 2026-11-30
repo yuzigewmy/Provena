@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -50,6 +51,10 @@ type HandlerConfig struct {
 	WebPushSubject              string
 	WebPushHTTPClient           *http.Client
 	DocxRenderer                string
+	ModelBaseURL                string
+	ModelHasAPIKey              bool
+	OnModelConfigUpdate         func(ModelConfigInput) (modelConnectionInfo, int, string, string)
+	OnModelDiscover             func(context.Context, ModelDiscoverInput) (ModelDiscoverResult, int, string, string)
 	literature                  literatureSource
 }
 
