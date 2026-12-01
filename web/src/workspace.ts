@@ -179,6 +179,26 @@ export async function readText(projectId: string, path: string, signal: AbortSig
   return request(`${filesPath(projectId)}/text?${new URLSearchParams({ path })}`, isDocument, { signal })
 }
 
+export async function deleteWorkspaceFile(projectId: string, path: string, signal: AbortSignal) {
+  return request(`${filesPath(projectId)}/text?${new URLSearchParams({ path })}`, (value): value is { deleted: true; path: string } => {
+    const receipt = value as { deleted?: unknown; path?: unknown } | null
+    return !!receipt && receipt.deleted === true && typeof receipt.path === 'string'
+  }, { method: 'DELETE', signal })
+}
+
+export async function extractWordText(projectId: string, file: File, signal: AbortSignal) {
+  return request(`${filesPath(projectId)}/extract-word`, (value): value is { content: string; truncated?: boolean } => {
+    const result = value as { content?: unknown; truncated?: unknown } | null
+    return !!result && typeof result.content === 'string'
+      && (result.truncated === undefined || typeof result.truncated === 'boolean')
+  }, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: await file.arrayBuffer(),
+    signal,
+  })
+}
+
 export async function saveText(projectId: string, path: string, content: string, baseSha256: string, signal: AbortSignal) {
   return request(`${filesPath(projectId)}/text`, isDocument, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },

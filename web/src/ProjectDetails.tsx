@@ -459,6 +459,10 @@ export function ProjectDetails({
                 <div><dt>{t(locale, 'details.researchTitle')}</dt><dd dir="auto">{project.title}</dd></div>
               )}
               <div><dt>{t(locale, 'details.template')}</dt><dd>{templates[project.templateId]}</dd></div>
+              {project.templateId === 'automatic_review' && project.reviewOptions && <>
+                <div><dt>最多审稿轮次</dt><dd>{project.reviewOptions.maxRounds} 轮</dd></div>
+                <div><dt>目标分数</dt><dd>{project.reviewOptions.targetScore} / 10 分</dd></div>
+              </>}
               {project.goal && <div><dt>{t(locale, 'details.goal')}</dt><dd className="turn-content" dir="auto">{project.goal}</dd></div>}
               {project.deliverables && <div><dt>{t(locale, 'details.deliverables')}</dt><dd className="turn-content" dir="auto">{project.deliverables}</dd></div>}
               <div>
@@ -468,6 +472,16 @@ export function ProjectDetails({
               <div><dt>{t(locale, 'details.createdAt')}</dt><dd><ProjectDate value={project.createdAt} withTime /></dd></div>
               <div><dt>{t(locale, 'details.revision')}</dt><dd>{project.revision}</dd></div>
             </dl>
+            {project.templateId === 'automatic_review' && project.reviewOptions?.reviewPrompt && (
+              <details className="workflow-artifact-history">
+                <summary>默认审稿提示词（{project.reviewOptions.maxRounds} 轮 · 目标 {project.reviewOptions.targetScore} / 10 分）</summary>
+                <div className="workflow-run-history-content">
+                  <p className="turn-content workspace-note" dir="auto" style={{ whiteSpace: 'pre-wrap' }}>
+                    {project.reviewOptions.reviewPrompt}
+                  </p>
+                </div>
+              </details>
+            )}
             {reviewLink && <ReviewNoticeDetail projectId={project.projectId} reviewLink={reviewLink} />}
             <ProjectMemorySummary projectId={project.projectId} />
             <ProjectTaskQueue projectId={project.projectId} onStopped={refreshWorkflow} />

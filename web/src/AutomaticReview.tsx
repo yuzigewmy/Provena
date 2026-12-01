@@ -46,7 +46,13 @@ interface AutoReview extends ReviewOptions {
   rounds?: ReviewRound[]
 }
 
-type ReviewPage = { items: AutoReview[]; nextCursor?: string; modelConfigured: boolean }
+interface ReviewDefaults {
+  maxRounds: number
+  targetScore: number
+  reviewPrompt: string
+}
+
+type ReviewPage = { items: AutoReview[]; nextCursor?: string; modelConfigured: boolean; defaults?: ReviewDefaults }
 type Selection = { id: string }
 type Action = 'create' | 'retry'
 type Attempt = { key: string; requestId: string }
@@ -67,10 +73,16 @@ function isRound(value: unknown, index: number): value is ReviewRound {
     && Array.isArray(round.findings) && round.findings.every(isReviewFinding)
 }
 
+function isReviewDefaults(value: unknown): value is ReviewDefaults {
+  const defaults = value as Partial<ReviewDefaults> | null
+  return !!defaults && integerInRange(defaults.maxRounds, 1, 10) && integerInRange(defaults.targetScore, 5, 10)
+    && typeof defaults.reviewPrompt === 'string'
+}
+
 function isReview(value: unknown, sha256: string, reviewId?: string): value is AutoReview {
   const review = value as Partial<AutoReview> | null
   return !!review && isPathId(review.reviewId) && (!reviewId || review.reviewId === reviewId) && review.sourceSha256 === sha256
-    && typeof review.target === 'string' && integerInRange(review.maxRounds, 1, 10) && integerInRange(review.targetScore, 5, 9)
+    && typeof review.target === 'string' && integerInRange(review.maxRounds, 1, 10) && integerInRange(review.targetScore, 5, 10)
     && typeof review.status === 'string' && Object.hasOwn(statusLabels, review.status)
     && integerInRange(review.revision, 1, Number.MAX_SAFE_INTEGER)
     && typeof review.createdAt === 'string' && Number.isFinite(Date.parse(review.createdAt))
@@ -115,21 +127,31 @@ function mergeReviews(current: AutoReview[], incoming: AutoReview[]) {
   return [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
 }
 
-function ReviewForm({ id, dirty, configured, pending, error, onCreate }: {
+function ReviewForm({ id, dirty, configured, defaults, pending, error, onCreate }: {
   id: string
   dirty: boolean
   configured?: boolean
+  defaults?: ReviewDefaults
   pending?: Action
   error?: string
   onCreate: (options: ReviewOptions) => Promise<boolean>
 }) {
   const [target, setTarget] = useState('')
-  const [maxRounds, setMaxRounds] = useState('4')
-  const [targetScore, setTargetScore] = useState('6')
-  const [criteria, setCriteria] = useState('')
+  const [maxRounds, setMaxRounds] = useState(() => String(defaults?.maxRounds ?? 4))
+  const [targetScore, setTargetScore] = useState(() => String(defaults?.targetScore ?? 6))
+  const [criteria, setCriteria] = useState(() => defaults?.reviewPrompt ?? '')
+  const touched = useRef({ rounds: false, score: false, criteria: false })
+
+  useEffect(() => {
+    if (!defaults) return
+    if (!touched.current.rounds) setMaxRounds(String(defaults.maxRounds))
+    if (!touched.current.score) setTargetScore(String(defaults.targetScore))
+    if (!touched.current.criteria) setCriteria(defaults.reviewPrompt)
+  }, [defaults])
+
   const invalidTarget = Array.from(target.trim()).length > 200 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target.trim())
-  const invalidOptions = !integerInRange(Number(maxRounds), 1, 10) || !integerInRange(Number(targetScore), 5, 9)
-  const invalidCriteria = encoder.encode(criteria.trim()).length > 4096 || criteria.includes('\0')
+  const invalidOptions = !integerInRange(Number(maxRounds), 1, 10) || !integerInRange(Number(targetScore), 5, 10)
+  const invalidCriteria = encoder.encode(criteria.trim()).length > 16384 || criteria.includes('\0')
   const blocked = dirty || configured !== true || !!pending || !target.trim() || invalidTarget || invalidOptions || invalidCriteria
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -150,22 +172,42 @@ function ReviewForm({ id, dirty, configured, pending, error, onCreate }: {
       <div className="field">
         <label htmlFor={`${id}-rounds`}>最多审稿轮次</label>
         <input id={`${id}-rounds`} type="number" min={1} max={10} value={maxRounds} required readOnly={!!pending}
-          aria-invalid={!integerInRange(Number(maxRounds), 1, 10) || undefined} onChange={(event) => setMaxRounds(event.currentTarget.value)} />
+          aria-invalid={!integerInRange(Number(maxRounds), 1, 10) || undefined}
+          onChange={(event) => {
+            touched.current.rounds = true
+            setMaxRounds(event.currentTarget.value)
+          }} />
       </div>
       <div className="field">
-        <label htmlFor={`${id}-score`}>目标分数</label>
-        <input id={`${id}-score`} type="number" min={5} max={9} value={targetScore} required readOnly={!!pending}
-          aria-invalid={!integerInRange(Number(targetScore), 5, 9) || undefined} onChange={(event) => setTargetScore(event.currentTarget.value)} />
+        <label htmlFor={`${id}-score`}>目标分数（最高 10 分）</label>
+        <input id={`${id}-score`} type="number" min={5} max={10} value={targetScore} required readOnly={!!pending}
+          aria-invalid={!integerInRange(Number(targetScore), 5, 10) || undefined}
+          onChange={(event) => {
+            touched.current.score = true
+            setTargetScore(event.currentTarget.value)
+          }} />
       </div>
     </div>
-    {invalidOptions && <p className="form-error" role="alert">轮次须为 1 至 10 的整数，目标分数须为 5 至 9 的整数。</p>}
+    {invalidOptions && <p className="form-error" role="alert">轮次须为 1 至 10 的整数，目标分数须为 5 至 10 的整数。</p>}
     <div className="field">
-      <label htmlFor={`${id}-criteria`}>补充评审标准</label>
-      <textarea id={`${id}-criteria`} className="workspace-text" rows={2} dir="auto" value={criteria} readOnly={!!pending}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <label htmlFor={`${id}-criteria`}>审稿提示词 / 评审标准</label>
+        {defaults?.reviewPrompt && criteria !== defaults.reviewPrompt && (
+          <button type="button" className="button outline" style={{ padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
+            disabled={!!pending} onClick={() => {
+              touched.current.criteria = false
+              setCriteria(defaults.reviewPrompt)
+            }}>恢复默认提示词</button>
+        )}
+      </div>
+      <textarea id={`${id}-criteria`} className="workspace-text" rows={5} dir="auto" value={criteria} readOnly={!!pending}
         aria-invalid={invalidCriteria || undefined} aria-describedby={`${id}-criteria-hint`}
-        onChange={(event) => setCriteria(event.currentTarget.value)} />
+        onChange={(event) => {
+          touched.current.criteria = true
+          setCriteria(event.currentTarget.value)
+        }} />
       <p id={`${id}-criteria-hint`} className={invalidCriteria ? 'form-error' : 'workspace-note'}>
-        {invalidCriteria ? '补充评审标准须在 4 KiB 以内且不含空字符。' : '可选，最多 4 KiB（UTF-8）。'}
+        {invalidCriteria ? '审稿提示词须在 16 KiB 以内且不含空字符。' : '已自动载入项目默认审稿提示词，可自由修改（最多 16 KiB）。'}
       </p>
     </div>
     <p className="workspace-note" id={`${id}-authorization`}>
@@ -218,6 +260,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
   const [reviews, setReviews] = useState<AutoReview[]>([])
   const [cursor, setCursor] = useState<string>()
   const [configured, setConfigured] = useState<boolean>()
+  const [defaults, setDefaults] = useState<ReviewDefaults>()
   const [query, setQuery] = useState<{ cursor?: string }>({})
   const [loadingPage, setLoadingPage] = useState(true)
   const [pageError, setPageError] = useState('')
@@ -241,12 +284,14 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
       const page = value as Partial<ReviewPage> | null
       return !!page && typeof page.modelConfigured === 'boolean'
         && (page.nextCursor === undefined || typeof page.nextCursor === 'string')
+        && (page.defaults === undefined || isReviewDefaults(page.defaults))
         && Array.isArray(page.items) && page.items.every((review) => isReview(review, sourceSha256))
     }, { cache: 'no-store', signal: requestSignal(controller) }).then((page) => {
       if (controller.signal.aborted) return
       setReviews((current) => mergeReviews(current, page.items))
       setCursor(page.nextCursor)
       setConfigured(page.modelConfigured)
+      if (page.defaults) setDefaults(page.defaults)
       if (!query.cursor) {
         const first = page.items.find(isActive) ?? page.items[0]
         // Refresh the selected detail after the list, which only contains summaries.
@@ -365,7 +410,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
 
   return <section className="workspace-history" aria-labelledby={`${id}-heading`}>
     <strong id={`${id}-heading`}>多轮审稿</strong>
-    <ReviewForm id={id} dirty={dirty} configured={configured} pending={pending}
+    <ReviewForm id={id} dirty={dirty} configured={configured} defaults={defaults} pending={pending}
       error={actionError?.action === 'create' ? actionError.message : undefined} onCreate={submit} />
     {reviews.length > 0 && <ul className="workspace-list" role="list" aria-label="此版本的多轮审稿记录">
       {reviews.map((review) => <li key={review.reviewId}>

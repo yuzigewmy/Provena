@@ -76,6 +76,7 @@ export interface Project {
   maxModelRuns?: number
   maxOutputTokens?: number
   modelRunsUsed?: number
+  reviewOptions?: CreateProjectReviewOptions
 }
 
 export interface ProjectPage {
@@ -94,12 +95,19 @@ export interface CreateProjectWorkflowOptions {
   stepModelIds?: Record<string, string>
 }
 
+export interface CreateProjectReviewOptions {
+  maxRounds: number
+  targetScore: number
+  reviewPrompt: string
+}
+
 export interface CreateProject {
   requestId: string
   title: string
   templateId: TemplateId
   startMode?: ProjectStartMode
   workflowOptions?: CreateProjectWorkflowOptions
+  reviewOptions?: CreateProjectReviewOptions
 }
 
 export interface ProjectFilters {
@@ -142,6 +150,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isReviewOptions(value: unknown): value is CreateProjectReviewOptions {
+  return isRecord(value)
+    && typeof value.maxRounds === 'number' && Number.isInteger(value.maxRounds) && value.maxRounds >= 1 && value.maxRounds <= 10
+    && typeof value.targetScore === 'number' && Number.isInteger(value.targetScore) && value.targetScore >= 5 && value.targetScore <= 10
+    && typeof value.reviewPrompt === 'string'
+}
+
 export function isProject(value: unknown): value is Project {
   return isRecord(value)
     && typeof value.projectId === 'string' && value.projectId.length > 0
@@ -157,6 +172,7 @@ export function isProject(value: unknown): value is Project {
     && (value.maxModelRuns === undefined || (typeof value.maxModelRuns === 'number' && Number.isSafeInteger(value.maxModelRuns) && value.maxModelRuns >= 0))
     && (value.maxOutputTokens === undefined || (typeof value.maxOutputTokens === 'number' && Number.isSafeInteger(value.maxOutputTokens) && value.maxOutputTokens >= 0))
     && (value.modelRunsUsed === undefined || (typeof value.modelRunsUsed === 'number' && Number.isSafeInteger(value.modelRunsUsed) && value.modelRunsUsed >= 0))
+    && (value.reviewOptions === undefined || isReviewOptions(value.reviewOptions))
 }
 
 function isProjectPage(value: unknown): value is ProjectPage {
@@ -381,6 +397,7 @@ export interface ProjectMemorySummary {
     goal?: string
     deliverables?: string
   }
+  reviewDefaults?: CreateProjectReviewOptions
   researchBrief?: ProjectMemoryBrief
   verifiedCitationCount: number
   completedComparisonCount: number
@@ -441,6 +458,7 @@ function isProjectMemorySummary(value: unknown): value is ProjectMemorySummary {
     && isTemplateId(value.project.templateId)
     && isNonNegativeInt(value.verifiedCitationCount)
     && isNonNegativeInt(value.completedComparisonCount)
+    && (value.reviewDefaults === undefined || isReviewOptions(value.reviewDefaults))
     && Array.isArray(value.evidenceChain)
     && Array.isArray(value.affectedClaims)
     && Array.isArray(value.missingEvidenceFiles)

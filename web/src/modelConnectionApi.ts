@@ -54,6 +54,7 @@ export interface ModelConnectionStatus {
   baseUrl?: string
   hasApiKey?: boolean
   canConfigure?: boolean
+  persisted?: boolean
   modelOptions?: ConnectionModelOption[]
   catalog?: ModelCapabilityCatalog
 }
@@ -72,6 +73,7 @@ export interface ModelDiscoverInput {
   reasoningEffort?: string
   keepApiKey?: boolean
   probeAll?: boolean
+  maxProbe?: number
 }
 
 export interface DiscoveredModel {
@@ -110,6 +112,7 @@ function isModelConnectionResponse(value: unknown): value is ModelConnectionResp
     && (status.baseUrl === undefined || typeof status.baseUrl === 'string')
     && (status.hasApiKey === undefined || typeof status.hasApiKey === 'boolean')
     && (status.canConfigure === undefined || typeof status.canConfigure === 'boolean')
+    && (status.persisted === undefined || typeof status.persisted === 'boolean')
     && (status.modelOptions === undefined || (Array.isArray(status.modelOptions) && status.modelOptions.every(isModelOption)))
 }
 
@@ -179,6 +182,7 @@ function isDiscoveredModel(value: unknown): value is DiscoveredModel {
 function isModelDiscoverResult(value: unknown): value is ModelDiscoverResult {
   const report = value as Partial<ModelDiscoverResult> | null
   return !!report && typeof report.resolvedBaseUrl === 'string'
+    && (report.autoCompletedV1 === undefined || typeof report.autoCompletedV1 === 'boolean')
     && typeof report.total === 'number'
     && typeof report.tested === 'number'
     && typeof report.availableCount === 'number'

@@ -1,10 +1,18 @@
 import { useState } from 'react'
 import { t, useLocale } from './i18n'
 import { isTemplateId, templates } from './projects'
-import type { TemplateId } from './projects'
+import type { CreateProjectReviewOptions, TemplateId } from './projects'
 import type { ProjectTemplate, TemplateDefaults } from './projectTemplates'
 import { courseDisciplineLabels, courseMethodLabels, courseReportTypeLabels } from './workflow'
 import './workflow.css'
+
+const encoder = new TextEncoder()
+
+export interface ReviewDraftOptions {
+  maxRounds: string
+  targetScore: string
+  reviewPrompt: string
+}
 
 interface TemplatePickerProps {
   id: string
@@ -12,6 +20,8 @@ interface TemplatePickerProps {
   value?: TemplateId
   disabled?: boolean
   onChange: (templateId: TemplateId) => void
+  reviewDraft?: ReviewDraftOptions
+  onReviewDraftChange?: (next: ReviewDraftOptions) => void
 }
 
 type TemplateCategory = 'all' | 'research' | 'academic' | 'data' | 'special'
@@ -75,18 +85,51 @@ function defaultSettings(defaults: TemplateDefaults) {
   return fields
 }
 
-function TemplateSpecification({ template, summaryId }: { template: ProjectTemplate; summaryId: string }) {
+function integerInRange(value: number, minimum: number, maximum: number) {
+  return Number.isInteger(value) && value >= minimum && value <= maximum
+}
+
+export function normalizeReviewDraft(draft: ReviewDraftOptions): CreateProjectReviewOptions | null {
+  const maxRounds = Number(draft.maxRounds)
+  const targetScore = Number(draft.targetScore)
+  const reviewPrompt = draft.reviewPrompt.trim()
+  if (!integerInRange(maxRounds, 1, 10) || !integerInRange(targetScore, 5, 10)
+    || encoder.encode(reviewPrompt).length > 16384 || draft.reviewPrompt.includes('\0')) {
+    return null
+  }
+  return { maxRounds, targetScore, reviewPrompt }
+}
+
+function TemplateSpecification({
+  template,
+  summaryId,
+  disabled,
+  reviewDraft,
+  onReviewDraftChange,
+}: {
+  template: ProjectTemplate
+  summaryId: string
+  disabled?: boolean
+  reviewDraft?: ReviewDraftOptions
+  onReviewDraftChange?: (next: ReviewDraftOptions) => void
+}) {
   const { revision, summary, deliverables, steps } = template
+  const editableReview = template.id === 'automatic_review' && !!reviewDraft && !!onReviewDraftChange
   const settings = defaultSettings(template.defaults)
   const delivery = deliverables.length > 0 && <p className="workflow-note">交付物 · <bdi>{deliverables.join('、')}</bdi></p>
+  const invalidRounds = editableReview && !integerInRange(Number(reviewDraft.maxRounds), 1, 10)
+  const invalidScore = editableReview && !integerInRange(Number(reviewDraft.targetScore), 5, 10)
+  const invalidPrompt = editableReview
+    && (encoder.encode(reviewDraft.reviewPrompt.trim()).length > 16384 || reviewDraft.reviewPrompt.includes('\0'))
+  const defaultPrompt = template.defaults.reviewPrompt ?? ''
   return (
     <div style={{ display: 'grid', gap: '0.5rem' }}>
       <p id={summaryId} className="workflow-note" dir="auto">{summary}</p>
       {steps.length === 0 && delivery}
-      {steps.length === 0 && settings.length === 0 ? (
+      {steps.length === 0 && settings.length === 0 && !editableReview ? (
         <p className="workflow-note">修订 <bdi>{revision}</bdi></p>
       ) : (
-        <details className="workflow-artifact-history">
+        <details className="workflow-artifact-history" open={editableReview || undefined}>
           <summary>模板规格 · 修订 <bdi>{revision}</bdi></summary>
           <div className="workflow-run-history-content">
             {steps.length > 0 && <>
@@ -107,7 +150,73 @@ function TemplateSpecification({ template, summaryId }: { template: ProjectTempl
               </ol>
               {delivery}
             </>}
-            {settings.length > 0 && <>
+            {editableReview ? (
+              <div style={{ display: 'grid', gap: '0.75rem' }}>
+                <strong>默认设置（可单独修改）</strong>
+                <div className="workspace-actions">
+                  <div className="field">
+                    <label htmlFor={`${summaryId}-max-rounds`}>最多审稿轮次（1–10 轮）</label>
+                    <input
+                      id={`${summaryId}-max-rounds`}
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={reviewDraft.maxRounds}
+                      disabled={disabled}
+                      aria-invalid={invalidRounds || undefined}
+                      onChange={(event) => onReviewDraftChange({ ...reviewDraft, maxRounds: event.currentTarget.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`${summaryId}-target-score`}>目标分数（5–10 分，最高 10 分）</label>
+                    <input
+                      id={`${summaryId}-target-score`}
+                      type="number"
+                      min={5}
+                      max={10}
+                      value={reviewDraft.targetScore}
+                      disabled={disabled}
+                      aria-invalid={invalidScore || undefined}
+                      onChange={(event) => onReviewDraftChange({ ...reviewDraft, targetScore: event.currentTarget.value })}
+                    />
+                  </div>
+                </div>
+                {(invalidRounds || invalidScore) && (
+                  <p className="form-error" role="alert">最多审稿轮次须为 1 至 10 的整数，目标分数须为 5 至 10 的整数。</p>
+                )}
+                <div className="field">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <label htmlFor={`${summaryId}-review-prompt`}>默认审稿提示词</label>
+                    {defaultPrompt && reviewDraft.reviewPrompt !== defaultPrompt && (
+                      <button
+                        type="button"
+                        className="button outline"
+                        style={{ padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
+                        disabled={disabled}
+                        onClick={() => onReviewDraftChange({ ...reviewDraft, reviewPrompt: defaultPrompt })}
+                      >
+                        恢复默认提示词
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    id={`${summaryId}-review-prompt`}
+                    className="workspace-text"
+                    rows={6}
+                    dir="auto"
+                    value={reviewDraft.reviewPrompt}
+                    disabled={disabled}
+                    aria-invalid={invalidPrompt || undefined}
+                    onChange={(event) => onReviewDraftChange({ ...reviewDraft, reviewPrompt: event.currentTarget.value })}
+                  />
+                  <p className={invalidPrompt ? 'form-error' : 'workflow-note'}>
+                    {invalidPrompt
+                      ? '默认审稿提示词须在 16 KiB 以内且不含空字符。'
+                      : '可自由修改；新建项目后会自动作为该项目多轮审稿的默认审稿提示词（最多 16 KiB）。'}
+                  </p>
+                </div>
+              </div>
+            ) : settings.length > 0 && <>
               <strong>默认设置</strong>
               <dl className="project-properties">
                 {settings.map(([label, value], index) => <div key={`${label}-${index}`}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -120,7 +229,7 @@ function TemplateSpecification({ template, summaryId }: { template: ProjectTempl
   )
 }
 
-export function ProjectTemplatePicker({ id, items, value, disabled, onChange }: TemplatePickerProps) {
+export function ProjectTemplatePicker({ id, items, value, disabled, onChange, reviewDraft, onReviewDraftChange }: TemplatePickerProps) {
   const locale = useLocale()
   const [category, setCategory] = useState<TemplateCategory>('all')
   const selected = items.find((item) => item.id === value)
@@ -204,7 +313,8 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange }: 
         </div>
       )}
 
-      {selected && <TemplateSpecification template={selected} summaryId={summaryId} />}
+      {selected && <TemplateSpecification template={selected} summaryId={summaryId} disabled={disabled}
+        reviewDraft={reviewDraft} onReviewDraftChange={onReviewDraftChange} />}
     </div>
   )
 }

@@ -15,7 +15,7 @@ import (
 //go:embed prompts/manuscript_review.md
 var manuscriptReviewPrompt string
 
-const maxReviewSourceBytes = 64 << 10
+const maxReviewSourceBytes = 5 << 20
 
 var errManuscriptReviewOutput = errors.New("model returned an invalid review")
 

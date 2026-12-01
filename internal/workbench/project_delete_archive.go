@@ -276,6 +276,7 @@ func (s *Store) deleteProject(ctx context.Context, projectID string, input delet
 		`DELETE FROM batch_selection_edits WHERE project_id = ?`,
 		`DELETE FROM selection_edits WHERE project_id = ?`,
 		`DELETE FROM automatic_reviews WHERE project_id = ?`,
+		`DELETE FROM project_review_defaults WHERE project_id = ?`,
 		`DELETE FROM remote_comparisons WHERE project_id = ?`,
 		`DELETE FROM experiment_attempts WHERE project_id = ?`,
 		`DELETE FROM task_notifications WHERE project_id = ?`,

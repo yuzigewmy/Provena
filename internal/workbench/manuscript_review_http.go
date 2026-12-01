@@ -91,7 +91,7 @@ func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if file.Size > maxReviewSourceBytes {
-		writeError(w, http.StatusUnprocessableEntity, "SOURCE_TOO_LARGE", "模拟评审支持 64 KiB 以内的稿件。")
+		writeError(w, http.StatusUnprocessableEntity, "SOURCE_TOO_LARGE", "模拟评审支持 5 MiB 以内的稿件。")
 		return
 	}
 	doc, err := api.store.readWorkspaceDocument(file)

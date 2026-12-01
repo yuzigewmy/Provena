@@ -26,6 +26,7 @@ export interface TemplateDefaults {
   software?: { version: string }
   maxRounds?: number
   targetScore?: number
+  reviewPrompt?: string
   maxStepRetries?: number
   contestId?: string
   contests?: MathModelingContest[]
@@ -74,6 +75,7 @@ function isDefaults(value: unknown): value is TemplateDefaults {
     && (value.software === undefined || (isRecord(value.software) && isSoftwareVersion(value.software.version)))
     && (value.maxRounds === undefined || isNumber(value.maxRounds))
     && (value.targetScore === undefined || isNumber(value.targetScore))
+    && (value.reviewPrompt === undefined || typeof value.reviewPrompt === 'string')
     && (value.maxStepRetries === undefined || isNumber(value.maxStepRetries))
     && (value.contestId === undefined || typeof value.contestId === 'string')
     && (value.contests === undefined || (Array.isArray(value.contests) && value.contests.every(isMathModelingContest)))

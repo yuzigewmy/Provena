@@ -28,13 +28,24 @@ type DiscoverState =
 
 export function ModelConnection() {
   const locale = useLocale()
-  const [open, setOpen] = useState(true)
-  return <details className="model-connection" open={open} onToggle={(event) => {
+  const [open, setOpen] = useState(false)
+  return <details className="model-connection" onToggle={(event) => {
     if (event.target === event.currentTarget) setOpen(event.currentTarget.open)
   }}>
     <summary>{t(locale, 'section.modelConnection')}</summary>
     {open && <ConnectionDetails />}
   </details>
+}
+
+function sameBaseOrigin(a?: string, b?: string): boolean {
+  if (!a || !b) return false
+  try {
+    const ua = new URL(a.trim())
+    const ub = new URL(b.trim())
+    return ua.protocol === ub.protocol && ua.host.toLowerCase() === ub.host.toLowerCase()
+  } catch {
+    return false
+  }
 }
 
 function formatLatency(ms?: number) {
@@ -50,6 +61,7 @@ function ConnectionDetails() {
   const [reload, setReload] = useState(0)
   const [result, setResult] = useState<TestState>()
   const [saveState, setSaveState] = useState<SaveState>()
+  const [confirmClear, setConfirmClear] = useState(false)
   const [discoverState, setDiscoverState] = useState<DiscoverState>()
   const [onlyAvailable, setOnlyAvailable] = useState(true)
   const [baseUrl, setBaseUrl] = useState('')
@@ -92,19 +104,26 @@ function ConnectionDetails() {
 
   async function applyConfig(nextBaseUrl: string, nextModelName: string) {
     if (config.kind !== 'ready' || activeSave.current) return
+    const trimmedBase = nextBaseUrl.trim()
+    const trimmedKey = apiKey.trim()
+    const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+      setSaveState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。' })
+      return
+    }
     const controller = new AbortController()
     activeSave.current = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
     setSaveState({ kind: 'saving' })
+    setConfirmClear(false)
     setResult(undefined)
     try {
-      const keepApiKey = apiKey.trim() === '' && !!config.status.hasApiKey
       const updated = await saveModelConnectionConfig({
-        baseUrl: nextBaseUrl.trim(),
-        apiKey: apiKey.trim(),
+        baseUrl: trimmedBase,
+        apiKey: trimmedKey,
         model: nextModelName.trim(),
         reasoningEffort: reasoningEffort.trim(),
-        keepApiKey,
+        keepApiKey: canReuseKey,
       }, signal)
       signal.throwIfAborted()
       setConfig({ kind: 'ready', status: updated })
@@ -112,7 +131,8 @@ function ConnectionDetails() {
       setModelName(updated.model ?? '')
       setReasoningEffort(updated.reasoningEffort ?? '')
       setApiKey('')
-      setSaveState({ kind: 'saved', message: `已将默认模型设为 ${updated.model || nextModelName.trim()}，写入 ./dist/run.sh 并即时生效。` })
+      const persistHint = updated.persisted ? '（已同步写入本地启动脚本）' : '（当前服务会话内生效）'
+      setSaveState({ kind: 'saved', message: `已将默认模型设为 ${updated.model || nextModelName.trim()} 并立即生效${persistHint}。` })
     } catch (cause) {
       if (!controller.signal.aborted) {
         setSaveState({ kind: 'error', message: signal.aborted ? '保存配置超时，请重试。' : errorMessage(cause) })
@@ -133,6 +153,7 @@ function ConnectionDetails() {
     activeSave.current = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
     setSaveState({ kind: 'saving' })
+    setConfirmClear(false)
     setResult(undefined)
     try {
       const updated = await saveModelConnectionConfig({
@@ -149,7 +170,8 @@ function ConnectionDetails() {
       setModelName('')
       setReasoningEffort('')
       setDiscoverState(undefined)
-      setSaveState({ kind: 'saved', message: '已清空模型配置并同步更新 ./dist/run.sh。' })
+      const persistHint = updated.persisted ? '并同步清理了本地启动脚本' : '（当前服务会话内已生效）'
+      setSaveState({ kind: 'saved', message: `已清空模型配置${persistHint}。` })
     } catch (cause) {
       if (!controller.signal.aborted) {
         setSaveState({ kind: 'error', message: signal.aborted ? '清空配置超时，请重试。' : errorMessage(cause) })
@@ -159,26 +181,33 @@ function ConnectionDetails() {
     }
   }
 
-  async function runDiscover() {
+  async function runDiscover(probeAll: boolean) {
     if (config.kind !== 'ready' || activeDiscover.current) return
     const trimmedBase = baseUrl.trim()
     if (!trimmedBase) {
       setDiscoverState({ kind: 'error', message: '请先填写接口地址（例如 https://api.example.com/v1）。' })
       return
     }
+    const trimmedKey = apiKey.trim()
+    const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+      setDiscoverState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥后再探测。' })
+      return
+    }
     const controller = new AbortController()
     activeDiscover.current = controller
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(95_000)])
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(probeAll ? 95_000 : 20_000)])
     setDiscoverState({ kind: 'probing' })
     setSaveState(undefined)
+    setConfirmClear(false)
     try {
-      const keepApiKey = apiKey.trim() === '' && !!config.status.hasApiKey
       const report = await discoverAvailableModels({
         baseUrl: trimmedBase,
-        apiKey: apiKey.trim(),
+        apiKey: trimmedKey,
         reasoningEffort: reasoningEffort.trim(),
-        keepApiKey,
-        probeAll: true,
+        keepApiKey: canReuseKey,
+        probeAll,
+        maxProbe: probeAll ? 20 : undefined,
       }, signal)
       signal.throwIfAborted()
       setDiscoverState({ kind: 'ready', report })
@@ -187,8 +216,9 @@ function ConnectionDetails() {
       }
       const available = report.models.filter((item) => item.status === 'available')
       setOnlyAvailable(available.length > 0)
-      if (available.length > 0 && !available.some((item) => item.id === modelName.trim())) {
-        setModelName(available[0].id)
+      const preferred = available[0] ?? report.models[0]
+      if (preferred && !report.models.some((item) => item.id === modelName.trim())) {
+        setModelName(preferred.id)
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
@@ -256,7 +286,9 @@ function ConnectionDetails() {
         <div className="field">
           <label htmlFor={`${id}-api-key`}>API 密钥</label>
           <input id={`${id}-api-key`} type="password" value={apiKey}
-            placeholder={config.status.hasApiKey ? '已配置密钥（留空则保持不变）' : 'sk-...'}
+            placeholder={config.status.hasApiKey && sameBaseOrigin(baseUrl, config.status.baseUrl)
+              ? '已配置密钥（留空则保持不变）'
+              : 'sk-...'}
             disabled={busy} autoComplete="new-password"
             onChange={(event) => setApiKey(event.currentTarget.value)} />
         </div>
@@ -275,15 +307,24 @@ function ConnectionDetails() {
       </div>
       <div className="model-config-actions">
         <button className="button outline" type="button" disabled={busy || baseUrl.trim() === ''}
-          onClick={() => void runDiscover()}>
-          {discoverState?.kind === 'probing' ? '正在探测并测试模型…' : '探测并测试可用模型'}
+          onClick={() => void runDiscover(false)}>
+          仅拉取模型列表
+        </button>
+        <button className="button outline" type="button" disabled={busy || baseUrl.trim() === ''}
+          onClick={() => void runDiscover(true)}>
+          {discoverState?.kind === 'probing' ? '正在探测并测试模型…' : '拉取并测活（前 20 个）'}
         </button>
         {discoverState?.kind === 'probing' && <button className="button outline" type="button" onClick={cancelDiscover}>取消探测</button>}
         <button className="button primary" type="submit" disabled={busy || baseUrl.trim() === '' || modelName.trim() === ''}>
           {saveState?.kind === 'saving' ? '正在保存…' : '保存并生效'}
         </button>
-        {config.status.configured && <button className="button outline" type="button" disabled={busy}
-          onClick={() => void clearConfig()}>清空配置</button>}
+        {config.status.configured && (confirmClear ? <>
+          <button className="button outline" type="button" style={{ color: 'var(--error)', borderColor: 'var(--error)' }}
+            disabled={busy} onClick={() => void clearConfig()}>确认清空</button>
+          <button className="button outline" type="button" disabled={busy}
+            onClick={() => setConfirmClear(false)}>取消</button>
+        </> : <button className="button outline" type="button" disabled={busy}
+          onClick={() => setConfirmClear(true)}>清空配置</button>)}
       </div>
       {saveState?.kind === 'saved' && <p className="model-config-saved" role="status">{saveState.message}</p>}
       {saveState?.kind === 'error' && <p className="form-error" role="alert">{saveState.message}</p>}
@@ -340,7 +381,7 @@ function ConnectionDetails() {
                       onClick={() => setModelName(item.id)}>
                       {isSelected ? '已选中' : '选中'}
                     </button>
-                    {isAvailable && <button type="button" className="button primary model-discover-btn" disabled={busy}
+                    {(isAvailable || item.status === 'untested' || item.status === 'skipped') && <button type="button" className="button primary model-discover-btn" disabled={busy}
                       onClick={() => {
                         const targetBase = discoverState.report.resolvedBaseUrl || baseUrl
                         setBaseUrl(targetBase)

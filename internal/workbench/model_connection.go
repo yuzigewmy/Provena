@@ -19,8 +19,21 @@ type modelConnectionInfo struct {
 	BaseURL      string        `json:"baseUrl,omitempty"`
 	HasAPIKey    bool          `json:"hasApiKey,omitempty"`
 	CanConfigure bool          `json:"canConfigure,omitempty"`
+	Persisted    bool          `json:"persisted,omitempty"`
 	ModelOptions []modelOption `json:"modelOptions,omitempty"`
 	Catalog      modelCatalog  `json:"catalog"`
+}
+
+func newModelConnectionInfo(config HandlerConfig, options []modelOption, workflows workflowModels) modelConnectionInfo {
+	return modelConnectionInfo{
+		Configured:    config.Model != nil,
+		modelSnapshot: snapshotModel(config.Model, "", ""),
+		BaseURL:       config.ModelBaseURL,
+		HasAPIKey:     config.ModelHasAPIKey,
+		CanConfigure:  config.OnModelConfigUpdate != nil,
+		ModelOptions:  options,
+		Catalog:       describeModelCatalog(options, workflows, config),
+	}
 }
 
 func buildModelConnectionInfo(config HandlerConfig) modelConnectionInfo {
@@ -54,28 +67,12 @@ func buildModelConnectionInfo(config HandlerConfig) modelConnectionInfo {
 				ImageQuality: generationRole.quality, modelSnapshot: generationRole.modelSnapshot})
 		}
 	}
-	return modelConnectionInfo{
-		Configured:    config.Model != nil,
-		modelSnapshot: snapshotModel(config.Model, "", ""),
-		BaseURL:       config.ModelBaseURL,
-		HasAPIKey:     config.ModelHasAPIKey,
-		CanConfigure:  config.OnModelConfigUpdate != nil,
-		ModelOptions:  connectionOptions,
-		Catalog:       describeModelCatalog(connectionOptions, flowModels, config),
-	}
+	return newModelConnectionInfo(config, connectionOptions, flowModels)
 }
 
 func registerModelConnection(mux *http.ServeMux, config HandlerConfig, options []modelOption, workflows workflowModels) {
 	model := config.Model
-	info := modelConnectionInfo{
-		Configured:    model != nil,
-		modelSnapshot: snapshotModel(model, "", ""),
-		BaseURL:       config.ModelBaseURL,
-		HasAPIKey:     config.ModelHasAPIKey,
-		CanConfigure:  config.OnModelConfigUpdate != nil,
-		ModelOptions:  options,
-		Catalog:       describeModelCatalog(options, workflows, config),
-	}
+	info := newModelConnectionInfo(config, options, workflows)
 	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, info)

@@ -74,7 +74,7 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 }
 
 func reviewManuscriptRound(ctx context.Context, model *inference.Client, review automaticReview, file WorkspaceFile, lines []string) (automaticReviewRound, error) {
-	input := fmt.Sprintf("投稿目标：%q\n补充评审标准：%q\n审稿轮次：%d\n\n稿件正文：\n%s",
+	input := fmt.Sprintf("投稿目标：%q\n审稿提示词与评审标准（请严格遵循）：%q\n审稿轮次：%d\n\n稿件正文：\n%s",
 		review.Target, review.Criteria, len(review.Rounds)+1, numberedManuscript(lines))
 	output, err := streamTaskMarkdownWithBudget(ctx, model, automaticReviewPrompt, input, 4096)
 	if err != nil {

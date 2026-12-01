@@ -30,6 +30,7 @@ type projectTemplateDefaults struct {
 	Software         *softwareOptions      `json:"software,omitempty"`
 	MaxRounds        int                   `json:"maxRounds,omitempty"`
 	TargetScore      int                   `json:"targetScore,omitempty"`
+	ReviewPrompt     string                `json:"reviewPrompt,omitempty"`
 	MaxStepRetries   int                   `json:"maxStepRetries,omitempty"`
 	ContestID        string                `json:"contestId,omitempty"`
 	Contests         []mathModelingContest `json:"contests,omitempty"`
@@ -59,7 +60,7 @@ var projectTemplates = []projectTemplate{
 	{ID: "automatic_review", Label: "多轮审稿", Revision: "automatic-review-v1", Kind: "review",
 		Summary:      "审查已保存的 Markdown 稿件，按授权修订副本并复审。",
 		Deliverables: []string{"逐轮评分和意见", "各轮审稿稿件", "多轮审稿报告"},
-		Defaults:     projectTemplateDefaults{MaxRounds: defaultReviewRounds, TargetScore: defaultReviewScore}},
+		Defaults:     projectTemplateDefaults{MaxRounds: defaultReviewRounds, TargetScore: defaultReviewScore, ReviewPrompt: defaultAutomaticReviewPrompt}},
 	{ID: "course_paper", Label: "课程论文", Revision: coursePaperWorkflow, Kind: "workflow",
 		Summary:      "围绕课程论题组织研究方法、证据与分析，按章节撰写中文论文。",
 		Deliverables: []string{"写作规划", "分节稿件与汇编稿", "交付核对报告", "可编辑 Word（启用导出组件后）"}},

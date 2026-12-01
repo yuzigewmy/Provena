@@ -1,5 +1,5 @@
 import { renderToString } from 'katex'
-import Markdown from 'react-markdown'
+import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkMath from 'remark-math'
 import 'katex/dist/katex.min.css'
 
@@ -12,10 +12,16 @@ function Formula({ source, displayMode }: { source: string; displayMode: boolean
   }
 }
 
-export default function MarkdownPreviewContent({ content }: { content: string }) {
+function transformPreviewUrl(url: string) {
+  if (url.startsWith('material:')) return url
+  return defaultUrlTransform(url)
+}
+
+export default function MarkdownPreviewContent({ content, projectId }: { content: string; projectId?: string }) {
   return <div className="markdown-preview-content" dir="auto">
     <Markdown
       skipHtml
+      urlTransform={transformPreviewUrl}
       remarkPlugins={[remarkMath]}
       components={{
         code: ({ className, children }) => {
@@ -33,7 +39,19 @@ export default function MarkdownPreviewContent({ content }: { content: string })
           return Array.isArray(classes) && classes.includes('math-display') ? <div>{children}</div> : <pre>{children}</pre>
         },
         a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
-        img: ({ alt }) => <span>{alt ? `［图片：${alt}］` : '［图片］'}</span>,
+        img: ({ src, alt }) => {
+          if (projectId && typeof src === 'string' && src.startsWith('material:')) {
+            const materialId = src.slice('material:'.length).trim()
+            if (materialId && !materialId.includes('/') && !materialId.includes('..')) {
+              const previewSrc = `/api/v1/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(materialId)}/image-preview`
+              return <figure className="markdown-preview-figure">
+                <img src={previewSrc} alt={alt || '文档插图'} loading="lazy" />
+                {alt && <figcaption>{alt}</figcaption>}
+              </figure>
+            }
+          }
+          return <span>{alt ? `［图片：${alt}］` : '［图片］'}</span>
+        },
       }}
     >{content}</Markdown>
   </div>

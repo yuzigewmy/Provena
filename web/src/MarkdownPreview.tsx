@@ -15,7 +15,7 @@ function downloadSource({ content, path }: Document) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-export function MarkdownPreview({ file }: { file: Document }) {
+export function MarkdownPreview({ file, projectId }: { file: Document; projectId?: string }) {
   const [open, setOpen] = useState(false)
   return <details className="markdown-preview" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>预览已保存的 Markdown</summary>
@@ -25,7 +25,7 @@ export function MarkdownPreview({ file }: { file: Document }) {
         <button className="button outline" type="button" onClick={() => downloadSource(file)}>下载此版本原文</button>
       </div>
       <Suspense fallback={<p className="workspace-note" role="status">正在加载 Markdown 预览…</p>}>
-        <PreviewContent content={file.content} />
+        <PreviewContent content={file.content} projectId={projectId} />
       </Suspense>
     </div>}
   </details>
