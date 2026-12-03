@@ -9,8 +9,8 @@
 3. 用 `git push -u origin HEAD` 推送任务分支，用 `git rev-parse HEAD` 取得提交 SHA。交回仓库地址、分支名、提交 SHA 和验证结果。主线开发者按该提交审核差异并复跑关键验证。审核通过后，由仓库维护者提 PR 并合并。
 
 ```bash
-git clone https://github.com/yuzigewmy/Research-Agent.git
-cd Research-Agent
+git clone https://github.com/yuzigewmy/Provena.git
+cd Provena
 git fetch origin main
 git switch -c feat/material-name-search origin/main
 ```

@@ -233,7 +233,7 @@ function Workbench() {
         <aside className="app-sidebar" hidden={preferences.sidebarHidden} aria-label={t(locale, 'projects.title')}>
           <div className="sidebar-brand">
             <a className="brand-link" href={projectUrl(null)} onClick={(e) => followProjectLink(e, null)}>
-              <span className="brand-mark"><BrandMarkIcon size={15} /></span>
+              <span className="brand-mark"><BrandMarkIcon size={18} /></span>
               <span>{t(locale, 'app.title')}</span>
             </a>
             <button

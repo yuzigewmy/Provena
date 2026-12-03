@@ -21,13 +21,24 @@ function Icon({ size = 16, children, ...props }: IconProps) {
   )
 }
 
-export function BrandMarkIcon(props: IconProps) {
+export function BrandMarkIcon({ size = 18, ...props }: IconProps) {
   return (
-    <Icon {...props}>
-      <rect x="3" y="3" width="18" height="18" rx="4" />
-      <path d="M8 16V8h4.5a2.5 2.5 0 0 1 0 5H8" />
-      <path d="m12.5 13 3.5 3" />
-    </Icon>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="butt"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M6.5 20.5V7.2A2.7 2.7 0 0 1 9.2 4.5h4a5.5 5.5 0 0 1 0 11H9.4l3.6-3.6" />
+      <path d="M6.5 14.2 10.9 9.8a2.2 2.2 0 0 1 1.7-.6" />
+      <circle cx="14.3" cy="10" r="1.65" fill="var(--primary, #A84B14)" stroke="none" />
+    </svg>
   )
 }
 

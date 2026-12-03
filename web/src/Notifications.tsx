@@ -203,7 +203,7 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
     const target = notificationTarget(item)
     try {
       desktopNotice.current?.close()
-      const notice = new Notification('研究工作台', { body: '收到一条新的站内通知。', tag: `research-notice-${item.notificationId}` })
+      const notice = new Notification('Provena', { body: '收到一条新的站内通知。', tag: `research-notice-${item.notificationId}` })
       desktopNotice.current = notice
       notice.onclick = () => {
         window.focus()

@@ -1019,7 +1019,7 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 	}
 	includeAutoTOC := !hasExplicitTOC && (preset == latexPresetZhThesis || preset == latexPresetModelingContest || sectionCount >= 2)
 
-	emit(1, "% Research Workbench LaTeX Export")
+	emit(1, "% Provena LaTeX Export")
 	emit(1, fmt.Sprintf("%% Source-Path: %s", doc.Path))
 	emit(1, fmt.Sprintf("%% Source-Version-ID: %s", doc.VersionID))
 	emit(1, fmt.Sprintf("%% Source-SHA256: %s", doc.SHA256))

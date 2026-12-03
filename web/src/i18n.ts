@@ -5,7 +5,7 @@ export type WorkbenchLanguage = 'zh-CN' | 'en'
 
 const zhMessages = {
   // App & Masthead
-  'app.title': '研究工作台',
+  'app.title': 'Provena',
   'app.newProject': '新建项目',
   'app.projectDetails': '项目详情',
   'app.loadingCatalog': '正在读取模板目录…',
@@ -189,7 +189,7 @@ export type I18nKey = keyof typeof zhMessages
 
 const enMessages: Record<I18nKey, string> = {
   // App & Masthead
-  'app.title': 'Research Workbench',
+  'app.title': 'Provena',
   'app.newProject': 'New Project',
   'app.projectDetails': 'Project Details',
   'app.loadingCatalog': 'Loading template catalog…',

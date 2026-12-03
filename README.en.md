@@ -1,6 +1,8 @@
 <div align="center">
 
-# Research-Agent · Local-First Research Workbench
+<img src="./docs/assets/provena-logo.png" width="96" alt="Provena Logo" />
+
+# Provena
 
 **A local-first, evidence-traceable, BYO-model web workbench for end-to-end academic research**
 
@@ -31,7 +33,7 @@
 
 ---
 
-**Research-Agent** is a **local-first web workbench** built for academic researchers, graduate students, lab engineers, and modeling/data competition teams. It compiles the entire frontend and PDF.js assets into a single ~23 MiB executable backed by local SQLite (WAL, Schema v68) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
+**Provena** is a **local-first web workbench** built for academic researchers, graduate students, lab engineers, and modeling/data competition teams. It compiles the entire frontend and PDF.js assets into a single ~23 MiB executable backed by local SQLite (WAL, Schema v68) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
 
 > **Core Philosophy**: Bring-Your-Own-Model (BYO) only—connect any OpenAI-compatible endpoint via runtime environment variables with zero credential persistence, zero cloud lock-in, and zero billing/credit/quota accounts. Project isolation, SHA-256 integrity checks, optimistic concurrency control, and idempotent requests are enforced throughout.
 
