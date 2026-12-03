@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -746,5 +747,42 @@ func TestProjectArchiveReorderedArtifactsRoundtripAndReplayConflict(t *testing.T
 	handler.ServeHTTP(conflictRes, conflictReq)
 	if conflictRes.Code != http.StatusConflict || !strings.Contains(conflictRes.Body.String(), "REQUEST_ID_CONFLICT") {
 		t.Fatalf("expected 409 REQUEST_ID_CONFLICT for different archive with same X-Request-Id, got %d %s", conflictRes.Code, conflictRes.Body)
+	}
+}
+
+func TestPublishObjectRemovesStagedTempOnDuplicate(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	payload := []byte("duplicate-object-content")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+
+	for i := range 2 {
+		staged, err := os.CreateTemp(store.objectsDir, ".import-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := staged.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.publishObject(staged, digest); err != nil {
+			t.Fatalf("publish %d failed: %v", i, err)
+		}
+	}
+
+	entries, err := os.ReadDir(store.objectsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != digest {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("expected only %s in objectsDir with no leaked staged files, got %v", digest, names)
 	}
 }

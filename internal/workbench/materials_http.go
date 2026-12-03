@@ -87,6 +87,7 @@ func materialUpload(w http.ResponseWriter, r *http.Request) (string, io.Reader) 
 		writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "单个资料不能超过 64 MiB。")
 		return "", nil
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	return name, http.MaxBytesReader(w, r.Body, maxUploadBytes)
 }
 

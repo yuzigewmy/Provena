@@ -258,3 +258,96 @@ func TestSurveyLegacyImportXLSAndSAVCapabilityAndConversion(t *testing.T) {
 		t.Fatalf("expected SURVEY_INVALID when sheet provided for sav: %s", resSavSheet.Body)
 	}
 }
+
+func TestLegacySurveyBootstrapFormatsMissingAndErrorCells(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	modDir := t.TempDir()
+	fakeXlrd := `
+XL_CELL_EMPTY = 0
+XL_CELL_TEXT = 1
+XL_CELL_NUMBER = 2
+XL_CELL_DATE = 3
+XL_CELL_BOOLEAN = 4
+XL_CELL_ERROR = 5
+XL_CELL_BLANK = 6
+
+class _Cell:
+    def __init__(self, ctype, value):
+        self.ctype = ctype
+        self.value = value
+
+class _Sheet:
+    def __init__(self, rows):
+        self._rows = rows
+        self.nrows = len(rows)
+        self.ncols = len(rows[0])
+    def cell(self, r, c):
+        return self._rows[r][c]
+
+class _WB:
+    def sheet_names(self):
+        return ["Sheet1"]
+    def sheet_by_index(self, idx):
+        return _Sheet([
+            [_Cell(XL_CELL_TEXT, "A"), _Cell(XL_CELL_TEXT, "B"), _Cell(XL_CELL_TEXT, "C")],
+            [_Cell(XL_CELL_ERROR, 42), _Cell(XL_CELL_BOOLEAN, 1), _Cell(XL_CELL_NUMBER, 3.0)],
+            [_Cell(XL_CELL_BLANK, ""), _Cell(XL_CELL_BOOLEAN, 0), _Cell(XL_CELL_NUMBER, float("nan"))],
+        ])
+
+def open_workbook(path):
+    return _WB()
+`
+	fakePyreadstat := `
+class NAType:
+    def __ne__(self, other):
+        return self
+    def __bool__(self):
+        raise TypeError("boolean value of NA is ambiguous")
+    def __str__(self):
+        return "<NA>"
+
+class NaTType:
+    def __ne__(self, other):
+        return True
+    def __str__(self):
+        return "NaT"
+
+class _DF:
+    columns = ["id", "date", "score"]
+    def itertuples(self, index=False, name=None):
+        return [
+            (1.0, NaTType(), NAType()),
+            (2.0, "2026-01-01", 5.5),
+        ]
+
+def read_sav(path):
+    return _DF(), None
+`
+	if err := os.WriteFile(filepath.Join(modDir, "xlrd.py"), []byte(fakeXlrd), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "pyreadstat.py"), []byte(fakePyreadstat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(ext string) string {
+		t.Helper()
+		script := fmt.Sprintf("import sys; sys.path.insert(0, %q)\n%s", modDir, legacySurveyImportBootstrap)
+		cmd := exec.Command(python, "-I", "-B", "-c", script, "convert", "dummy"+ext, ext, "")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("python bootstrap (%s) failed: %v\n%s", ext, err, out)
+		}
+		return string(out)
+	}
+
+	if got, want := run(".xls"), "A,B,C\n,1,3\n,0,\n"; got != want {
+		t.Fatalf(".xls csv = %q, want %q", got, want)
+	}
+	if got, want := run(".sav"), "id,date,score\n1,,\n2,2026-01-01,5.5\n"; got != want {
+		t.Fatalf(".sav csv = %q, want %q", got, want)
+	}
+}

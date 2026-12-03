@@ -156,3 +156,38 @@ func TestDroppedStreamHasNoSuccessReceipt(t *testing.T) {
 		t.Fatalf("want incomplete stream, got %v", err)
 	}
 }
+
+func TestStreamImageRespectsMaxOutputTokens(t *testing.T) {
+	var seen []struct {
+		MaxTokens           int `json:"max_tokens"`
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			MaxTokens           int `json:"max_tokens"`
+			MaxCompletionTokens int `json:"max_completion_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		seen = append(seen, req)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	base, err := New(Config{BaseURL: upstream.URL, Model: "vision"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.WithMaxOutputTokens(512).StreamImage(context.Background(), "describe", "png", []byte("png"), 2048, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.ForModel("vision-r", "medium").WithMaxOutputTokens(600).StreamImage(context.Background(), "describe", "png", []byte("png"), 2048, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0].MaxTokens != 512 || seen[0].MaxCompletionTokens != 0 || seen[1].MaxTokens != 0 || seen[1].MaxCompletionTokens != 600 {
+		t.Fatalf("unexpected StreamImage token caps: %+v", seen)
+	}
+}

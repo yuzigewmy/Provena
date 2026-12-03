@@ -626,6 +626,7 @@ func readProjectArchiveUpload(w http.ResponseWriter, r *http.Request) (*os.File,
 		writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "项目归档不能超过 64 MiB。")
 		return nil, 0, false
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	upload, err := os.CreateTemp("", "research-project-import-*.zip")
 	if err != nil {
 		writeStoreError(w, "stage project archive upload", err)

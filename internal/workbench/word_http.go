@@ -143,23 +143,23 @@ func (s *Store) saveWordVariant(cacheKey string, rec wordVariantRecord, body []b
 	if err != nil {
 		return err
 	}
-	docxTmp := filepath.Join(dir, "."+cacheKey+".docx.tmp")
-	if err := os.WriteFile(docxTmp, body, 0o600); err != nil {
+	writeFile := func(destination string, data []byte) error {
+		tmp, err := os.CreateTemp(dir, ".word-variant-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		_, writeErr := tmp.Write(data)
+		closeErr := tmp.Close()
+		if err := errors.Join(writeErr, closeErr); err != nil {
+			return err
+		}
+		return os.Rename(tmp.Name(), destination)
+	}
+	if err := writeFile(filepath.Join(dir, cacheKey+".docx"), body); err != nil {
 		return err
 	}
-	if err := os.Rename(docxTmp, filepath.Join(dir, cacheKey+".docx")); err != nil {
-		_ = os.Remove(docxTmp)
-		return err
-	}
-	metaTmp := filepath.Join(dir, "."+cacheKey+".json.tmp")
-	if err := os.WriteFile(metaTmp, metaRaw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(metaTmp, filepath.Join(dir, cacheKey+".json")); err != nil {
-		_ = os.Remove(metaTmp)
-		return err
-	}
-	return nil
+	return writeFile(filepath.Join(dir, cacheKey+".json"), metaRaw)
 }
 
 func (s *Store) handleWord(python string, generate bool) http.HandlerFunc {

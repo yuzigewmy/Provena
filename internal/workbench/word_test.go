@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -200,5 +201,57 @@ doc.save(sys.argv[1])
 	pyHandler.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusUnprocessableEntity || !strings.Contains(badRec.Body.String(), "INVALID_TEMPLATE") {
 		t.Fatalf("corrupt template returned %d: %s", badRec.Code, badRec.Body)
+	}
+}
+
+func TestSaveWordVariantConcurrentWrites(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	body := bytes.Repeat([]byte("PK\x03\x04docx-variant-payload"), 64)
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	cacheKey := fmt.Sprintf("%x", sha256.Sum256([]byte("concurrent-variant-key")))
+	rec := wordVariantRecord{
+		ProjectID: "proj-1",
+		VersionID: "ver-1",
+		Preset:    "zh_paper",
+		SHA256:    digest,
+		Size:      len(body),
+		Filename:  "paper.docx",
+	}
+
+	const workers = 12
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errCh <- store.saveWordVariant(cacheKey, rec, body)
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent saveWordVariant failed: %v", err)
+		}
+	}
+
+	loaded, loadedBody, ok := store.loadWordVariant("proj-1", "ver-1", cacheKey)
+	if !ok || loaded.SHA256 != digest || !bytes.Equal(loadedBody, body) {
+		t.Fatalf("expected valid cached variant after concurrent saves, ok=%v rec=%+v", ok, loaded)
+	}
+	entries, err := os.ReadDir(store.wordVariantDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			t.Fatalf("leaked temporary file in word variant dir: %s", entry.Name())
+		}
 	}
 }
