@@ -1,0 +1,25 @@
+20261203
+一、提交清单与修复内容
+dfd6ed7 — Merge remote-tracking branch 'origin/main' into HUA
+同步远端最新 origin/main（8726c03，Provena 品牌与内嵌资源更新），与 HUA 零冲突。
+b02db24 — fix(security,cmd): harden LaTeX/archive preview sandboxes and add graceful shutdown
+BUG-01：latex_export.go 为 xelatex 和 bibtex 注入 openin_any=p、openout_any=p，阻断越权读取宿主机文件。
+BUG-02（核验后未新增冗余包装）：查阅 Go 标准库 archive/zip/reader.go 第 301 行及实测确认，checksumReader.Read 已在每次读取时实时拦截 r.nread > UncompressedSize64 并返回 zip.ErrFormat，不会解压至 OOM；为避免引入无用死代码与多余类型，未修改 xlsx.go，改为在 xlsx_test.go 补充伪造头大小回归测试。
+BUG-03：main.go 与 main.go 接入 SIGINT/SIGTERM 信号监听与 5 秒有界 Shutdown（配 serveDone/shutdownDone 双向退出防死锁），确保 defer store.Close() / defer worker.Close() 执行。
+BUG-04：material_structured_preview.go 用 io.LimitedReader 限制 .tar.gz 预览解压字节上限为 softwareArchiveBytes + 1。
+7f373ce — fix(workbench,inference): enforce MaxOutputTokens across all tasks and fix storage/upload/import bugs
+BUG-05：tasks_run.go 提前读取项目 MaxOutputTokens 并应用于所有大模型任务分支；vision.go 补齐 StreamImage 对 maxOutputTokens 的裁剪逻辑。
+BUG-06：objects.go 在目标对象已存在（含并发回退路径）时清理 staged.Name() 临时文件。
+BUG-07：word_http.go 在 saveWordVariant 内改用 os.CreateTemp 原子写入，消除固定 .tmp 并发写竞态（使用局部闭包，未新增包级函数）。
+BUG-08：materials_http.go 与 project_delete_archive.go 对 64 MiB 上传通过 http.NewResponseController(w).SetReadDeadline 放宽至 2 分钟。
+BUG-09：survey_legacy_import.go 修复 .xls 错误/布尔/空单元格及 .sav 的 NaT/pd.NA 缺失值转换。
+fc3775d — fix(inference,workbench): handle trailing empty tool chunks, expired push batches, and WPS alerts
+BUG-12（后端）：client.go 在工具调用流收到 finish_reason 后忽略空收尾/usage choice chunk。
+BUG-13：web_push.go 在同批投递中对返回 404/410 的订阅记录 expiredSubs 并短路后续发送。
+BUG-14：docx_pagination.go 为 Windows wps-com 增加 try { $app.DisplayAlerts = 0 } catch {}。
+0f9c0d3 — fix(web): guard sessionStorage access, abort in-flight requests on unmount, and harden SSE parsing
+BUG-10：Conversation.tsx 与 ProjectDetails.tsx 为剩余裸 sessionStorage 调用加上 try/catch 保护。
+BUG-11：在 LatexExportPanel.tsx、ManuscriptCheckPanel.tsx、ProjectEventsPanel.tsx、RestrictedScriptPanel.tsx、MaterialPanel.tsx 补齐 AbortController 托管与卸载/切换项目清理。
+BUG-12（前端）：projects.ts 补齐 SSE 尾帧 UTF-8 flush、无换行末行解析及 finally 中 reader.cancel()；Conversation.tsx 用 try/catch 保护 EventSource JSON.parse。
+05814b6 — test(workbench): update legacy schema downgrade SQL for v72 migration tests
+修复 HUA 分支原有 schema v72 变更引发的两处测试阻塞：image_generation_test.go 与 workflow_model_test.go 降级 SQL 补齐 project_review_defaults 清理与 pre-v72 automatic_reviews 还原。
