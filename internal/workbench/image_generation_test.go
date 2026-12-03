@@ -123,7 +123,21 @@ func TestImageGenerationKeepsRequestAndMaterialAcrossRestart(t *testing.T) {
 	request(handler, http.MethodPost, path, strings.TrimSuffix(redraw, "}")+`,"size":"1024x1024"}`, http.StatusBadRequest)
 
 	// Preserve the queued receipts in the previous schema before reopening.
-	if _, err := store.db.ExecContext(ctx, `ALTER TABLE projects DROP COLUMN model_runs_used; DROP TABLE IF EXISTS web_push_deliveries; DROP TABLE IF EXISTS latex_pdf_artifacts; DROP TABLE IF EXISTS push_subscriptions; DROP TABLE IF EXISTS project_events; ALTER TABLE project_patch_requests DROP COLUMN max_output_tokens; ALTER TABLE project_patch_requests DROP COLUMN max_model_runs; ALTER TABLE projects DROP COLUMN max_output_tokens; ALTER TABLE projects DROP COLUMN max_model_runs; DROP TABLE script_run_artifacts; DROP TABLE script_runs; DROP TABLE survey_analysis_plans; DROP TRIGGER cancel_experiment_attempt; DROP TABLE experiment_attempts; DROP TABLE remote_comparisons; DROP TRIGGER notify_review_status; DROP TRIGGER notify_workflow_status; DROP TABLE manuscript_pdf_citations; DROP TABLE manuscript_pdf_links; DROP TABLE manuscript_comparison_links; DROP TABLE image_generation_sources; PRAGMA user_version = 53`); err != nil {
+	if _, err := store.db.ExecContext(ctx, `DROP TABLE IF EXISTS project_review_defaults; DROP TABLE automatic_reviews; CREATE TABLE automatic_reviews (
+		project_id TEXT NOT NULL,
+		task_id TEXT NOT NULL,
+		request_id TEXT NOT NULL,
+		source_version_id TEXT NOT NULL REFERENCES workspace_versions(version_id),
+		working_version_id TEXT NOT NULL REFERENCES workspace_versions(version_id),
+		max_rounds INTEGER NOT NULL CHECK(max_rounds BETWEEN 1 AND 10),
+		target_score INTEGER NOT NULL CHECK(target_score BETWEEN 5 AND 9),
+		criteria TEXT NOT NULL,
+		rounds_json TEXT NOT NULL DEFAULT '[]',
+		stop_reason TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (project_id, task_id),
+		UNIQUE (project_id, request_id),
+		FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, task_id)
+	); CREATE INDEX automatic_reviews_source ON automatic_reviews(project_id, source_version_id); ALTER TABLE projects DROP COLUMN model_runs_used; DROP TABLE IF EXISTS web_push_deliveries; DROP TABLE IF EXISTS latex_pdf_artifacts; DROP TABLE IF EXISTS push_subscriptions; DROP TABLE IF EXISTS project_events; ALTER TABLE project_patch_requests DROP COLUMN max_output_tokens; ALTER TABLE project_patch_requests DROP COLUMN max_model_runs; ALTER TABLE projects DROP COLUMN max_output_tokens; ALTER TABLE projects DROP COLUMN max_model_runs; DROP TABLE script_run_artifacts; DROP TABLE script_runs; DROP TABLE survey_analysis_plans; DROP TRIGGER cancel_experiment_attempt; DROP TABLE experiment_attempts; DROP TABLE remote_comparisons; DROP TRIGGER notify_review_status; DROP TRIGGER notify_workflow_status; DROP TABLE manuscript_pdf_citations; DROP TABLE manuscript_pdf_links; DROP TABLE manuscript_comparison_links; DROP TABLE image_generation_sources; PRAGMA user_version = 53`); err != nil {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
