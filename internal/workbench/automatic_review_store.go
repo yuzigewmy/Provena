@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -31,12 +32,105 @@ const automaticReviewSchema = `
 `
 
 const (
-	maxAutomaticReviewRounds = 10
-	defaultReviewRounds      = 4
-	defaultReviewScore       = 6
-	maxReviewCriteria        = 4 << 10
-	retryAutomaticReview     = "retry-automatic-review"
+	maxAutomaticReviewRounds     = 10
+	minReviewTargetScore         = 5
+	maxReviewTargetScore         = 10
+	defaultReviewRounds          = 4
+	defaultReviewScore           = 6
+	maxReviewCriteria            = 16 << 10
+	retryAutomaticReview         = "retry-automatic-review"
+	defaultAutomaticReviewPrompt = "重置评审认知，完全忽略过往对话中设计的实验细节、未完善的内容和背景讨论，仅将work最新生成的论文内容作为唯一评审依据，不得引用、追问未在本次材料中出现的内容，不得基于过往认知对未纰漏部分做预设性质疑。用领域顶会的普通录用标准作为评审基准，秉承客观建设性的原则开展评审，本次仅提供论文的完整初稿，未提交完整的实验原始数据和全文细节，请不要针对未提供的信息做无端质疑、过度推演可行性，也不要预设实验存在的细节。聚焦核心学术问题评价：重点关注研究逻辑闭环、章节结构的合理性、学术表述的规范性、创新点定位清晰度，不要在细枝末节的措辞和格式上过度挑刺。不可采用防御性批评口吻，不要可以压低评价等级，避免为了凸显“严格性”堆砌毫无实际意义的负面意见。所有问题必须区分优先级，配套可落地的改进方向，做到评价公允，建议务实，如果没有需要修改的地方也不要刻意挖苦或者强行批评。"
 )
+
+const automaticReviewScoreAndDefaultsSchema = `
+	CREATE TABLE automatic_reviews_v72 (
+		project_id TEXT NOT NULL,
+		task_id TEXT NOT NULL,
+		request_id TEXT NOT NULL,
+		source_version_id TEXT NOT NULL REFERENCES workspace_versions(version_id),
+		working_version_id TEXT NOT NULL REFERENCES workspace_versions(version_id),
+		max_rounds INTEGER NOT NULL CHECK(max_rounds BETWEEN 1 AND 10),
+		target_score INTEGER NOT NULL CHECK(target_score BETWEEN 5 AND 10),
+		criteria TEXT NOT NULL,
+		rounds_json TEXT NOT NULL DEFAULT '[]',
+		stop_reason TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (project_id, task_id),
+		UNIQUE (project_id, request_id),
+		FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, task_id)
+	);
+	INSERT INTO automatic_reviews_v72 (
+		project_id, task_id, request_id, source_version_id, working_version_id,
+		max_rounds, target_score, criteria, rounds_json, stop_reason
+	)
+	SELECT project_id, task_id, request_id, source_version_id, working_version_id,
+		max_rounds, target_score, criteria, rounds_json, stop_reason
+	FROM automatic_reviews;
+	DROP TABLE automatic_reviews;
+	ALTER TABLE automatic_reviews_v72 RENAME TO automatic_reviews;
+	CREATE INDEX automatic_reviews_source ON automatic_reviews(project_id, source_version_id);
+	CREATE TABLE project_review_defaults (
+		project_id TEXT NOT NULL PRIMARY KEY REFERENCES projects(project_id) ON DELETE CASCADE,
+		max_rounds INTEGER NOT NULL CHECK(max_rounds BETWEEN 1 AND 10),
+		target_score INTEGER NOT NULL CHECK(target_score BETWEEN 5 AND 10),
+		review_prompt TEXT NOT NULL
+	);
+	PRAGMA user_version = 72;
+`
+
+type projectReviewDefaults struct {
+	MaxRounds    int    `json:"maxRounds"`
+	TargetScore  int    `json:"targetScore"`
+	ReviewPrompt string `json:"reviewPrompt"`
+}
+
+func defaultProjectReviewDefaults() projectReviewDefaults {
+	return projectReviewDefaults{
+		MaxRounds:    defaultReviewRounds,
+		TargetScore:  defaultReviewScore,
+		ReviewPrompt: defaultAutomaticReviewPrompt,
+	}
+}
+
+func normalizeProjectReviewDefaults(input projectReviewDefaults) (projectReviewDefaults, bool) {
+	if input.MaxRounds == 0 {
+		input.MaxRounds = defaultReviewRounds
+	}
+	if input.TargetScore == 0 {
+		input.TargetScore = defaultReviewScore
+	}
+	input.ReviewPrompt = strings.TrimSpace(input.ReviewPrompt)
+	if input.MaxRounds < 1 || input.MaxRounds > maxAutomaticReviewRounds ||
+		input.TargetScore < minReviewTargetScore || input.TargetScore > maxReviewTargetScore ||
+		len(input.ReviewPrompt) > maxReviewCriteria || strings.ContainsRune(input.ReviewPrompt, 0) {
+		return projectReviewDefaults{}, false
+	}
+	return input, true
+}
+
+func saveProjectReviewDefaultsInTx(ctx context.Context, tx *sql.Tx, projectID string, defaults projectReviewDefaults) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO project_review_defaults(project_id, max_rounds, target_score, review_prompt)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(project_id) DO UPDATE SET max_rounds = excluded.max_rounds, target_score = excluded.target_score, review_prompt = excluded.review_prompt`,
+		projectID, defaults.MaxRounds, defaults.TargetScore, defaults.ReviewPrompt)
+	return err
+}
+
+func readProjectReviewDefaultsQuery(ctx context.Context, db workspaceQuery, projectID string) (projectReviewDefaults, error) {
+	defaults := defaultProjectReviewDefaults()
+	err := db.QueryRowContext(ctx, `SELECT max_rounds, target_score, review_prompt FROM project_review_defaults WHERE project_id = ?`,
+		projectID).Scan(&defaults.MaxRounds, &defaults.TargetScore, &defaults.ReviewPrompt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return defaultProjectReviewDefaults(), nil
+	}
+	if err != nil {
+		return projectReviewDefaults{}, err
+	}
+	return defaults, nil
+}
+
+func (s *Store) readProjectReviewDefaults(ctx context.Context, projectID string) (projectReviewDefaults, error) {
+	return readProjectReviewDefaultsQuery(ctx, s.db, projectID)
+}
 
 type automaticReviewOptions struct {
 	Target      string `json:"target"`

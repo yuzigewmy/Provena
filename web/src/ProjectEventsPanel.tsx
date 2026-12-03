@@ -52,16 +52,22 @@ export function ProjectEventsPanel({ projectId }: { projectId: string }) {
   const [connectionState, setConnectionState] = useState<ProjectEventsConnectionState>('idle')
   const [streamGeneration, setStreamGeneration] = useState(0)
   const latestSeqRef = useRef(0)
+  const manualFetchRef = useRef<AbortController | null>(null)
 
   const fetchSnapshot = useCallback(async (afterSeq: number, reset: boolean, signal?: AbortSignal) => {
+    let owned: AbortController | null = null
+    if (!signal) {
+      manualFetchRef.current?.abort()
+      owned = new AbortController()
+      manualFetchRef.current = owned
+    }
+    const activeSignal = signal ?? owned!.signal
     setLoading(true)
     setError(undefined)
     try {
-      const requestSignal = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-        : AbortSignal.timeout(10_000)
+      const requestSignal = AbortSignal.any([activeSignal, AbortSignal.timeout(10_000)])
       const snapshot = await getProjectEvents(projectId, afterSeq, 100, requestSignal)
-      if (signal?.aborted) return
+      if (activeSignal.aborted) return
       setItems((prev) => reset ? mergeEventsMonotonic([], snapshot.items) : mergeEventsMonotonic(prev, snapshot.items))
       setLatestSeq((prev) => {
         const next = reset ? snapshot.latestSeq : Math.max(prev, snapshot.latestSeq)
@@ -70,20 +76,28 @@ export function ProjectEventsPanel({ projectId }: { projectId: string }) {
       })
       setLoaded(true)
     } catch (cause: unknown) {
-      if (signal?.aborted) return
+      if (activeSignal.aborted) return
       setError(errorMessage(cause))
     } finally {
-      if (!signal?.aborted) setLoading(false)
+      if (owned && manualFetchRef.current === owned) manualFetchRef.current = null
+      if (!activeSignal.aborted) setLoading(false)
     }
   }, [projectId])
 
   useEffect(() => {
+    manualFetchRef.current?.abort()
+    manualFetchRef.current = null
+    setLoading(false)
     setItems([])
     setLatestSeq(0)
     latestSeqRef.current = 0
     setLoaded(false)
     setError(undefined)
     setConnectionState('idle')
+    return () => {
+      manualFetchRef.current?.abort()
+      manualFetchRef.current = null
+    }
   }, [projectId])
 
   useEffect(() => {

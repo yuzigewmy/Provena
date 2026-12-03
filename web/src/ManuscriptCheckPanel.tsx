@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { errorMessage, request } from './projects'
 import type { Document } from './workspace'
 
@@ -71,6 +71,8 @@ export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const active = useRef<AbortController | null>(null)
+
+  useEffect(() => () => active.current?.abort(), [])
 
   const stale = !!report && report.sourceSha256 !== file.sha256
 

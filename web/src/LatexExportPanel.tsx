@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { errorMessage, ProjectApiError, request } from './projects'
 import { readText, saveText } from './workspace'
 import type { Document } from './workspace'
@@ -136,6 +136,8 @@ export function LatexExportPanel({ projectId, file, dirty, onSavedTex, onJumpToL
   const [notice, setNotice] = useState('')
   const active = useRef<AbortController | null>(null)
 
+  useEffect(() => () => active.current?.abort(), [])
+
   const route = `/api/v1/projects/${encodeURIComponent(projectId)}/files/versions/${encodeURIComponent(file.versionId)}/latex`
 
   async function runExport(compilePdf: boolean) {
@@ -188,6 +190,7 @@ export function LatexExportPanel({ projectId, file, dirty, onSavedTex, onJumpToL
         throw new ProjectApiError(body?.error?.message || `无法下载 LaTeX ZIP（HTTP ${response.status}）。`, response.status)
       }
       const blob = await response.blob()
+      if (controller.signal.aborted) return
       const zipName = (result?.texFilename ?? 'manuscript.tex').replace(/\.tex$/i, '') + '-latex.zip'
       downloadBlob(blob, zipName)
       setNotice(`已下载 ${zipName}。`)

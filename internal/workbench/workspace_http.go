@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -11,15 +13,23 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"research-agent/internal/wordread"
 )
 
-const maxWorkspaceText = 512 << 10
+const (
+	maxWorkspaceText   = 5 << 20
+	maxWordImportBytes = 16 << 20
+)
 
 func (s *Store) registerWorkspace(mux *http.ServeMux, pdfFont string) {
 	path := projectsPath + "/{id}/files"
 	mux.HandleFunc("GET "+path, s.handleListWorkspace(false))
 	mux.HandleFunc("GET "+path+"/text", s.handleWorkspaceText)
 	mux.HandleFunc("PUT "+path+"/text", s.handleSaveWorkspace)
+	mux.HandleFunc("DELETE "+path+"/text", s.handleDeleteWorkspaceFile)
+	mux.HandleFunc("POST "+path+"/extract-word", s.handleExtractWordText)
+	mux.HandleFunc(path+"/extract-word", methodNotAllowed("POST"))
 	mux.HandleFunc("POST "+path+"/bundle", s.handleWorkspaceBundle)
 	mux.HandleFunc(path+"/bundle", methodNotAllowed("POST"))
 	mux.HandleFunc("GET "+path+"/versions", s.handleListWorkspace(true))
@@ -116,6 +126,81 @@ func (s *Store) handleListWorkspace(history bool) http.HandlerFunc {
 	}
 }
 
+func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if _, err := s.getProject(r.Context(), projectID); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "项目不存在。")
+		return
+	} else if err != nil {
+		writeStoreError(w, "check project before word extract", err)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWordImportBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Word 文件大小不能超过 16 MiB。")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "读取上传的 Word 文件失败。")
+		return
+	}
+	if len(raw) == 0 {
+		writeError(w, http.StatusBadRequest, "EMPTY_DOCUMENT", "上传的 Word 文件为空。")
+		return
+	}
+	result, err := wordread.ToMarkdown(r.Context(), bytes.NewReader(raw), int64(len(raw)), maxWorkspaceText, func(filename string, data []byte) (string, string, error) {
+		material, _, saveErr := s.saveMaterial(r.Context(), projectID, filename, bytes.NewReader(data))
+		if saveErr != nil {
+			return "", "", saveErr
+		}
+		return "material:" + material.MaterialID, "", nil
+	})
+	if err != nil {
+		if errors.Is(err, wordread.ErrDocument) {
+			writeError(w, http.StatusUnprocessableEntity, "INVALID_WORD_DOCUMENT", "无法解析此 Word 文件，请确认是有效的 .docx 或 .dotx 文档。")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "WORD_EXTRACT_FAILED", "解析 Word 文件失败，请重试。")
+		return
+	}
+	text := strings.TrimSpace(result.Markdown)
+	if text == "" {
+		writeError(w, http.StatusUnprocessableEntity, "EMPTY_DOCUMENT", "Word 文档中未提取到可编辑的文本、公式或图片内容。")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Content      string `json:"content"`
+		Truncated    bool   `json:"truncated,omitempty"`
+		ImageCount   int    `json:"imageCount,omitempty"`
+		FormulaCount int    `json:"formulaCount,omitempty"`
+	}{
+		Content:      text + "\n",
+		Truncated:    result.Truncated,
+		ImageCount:   result.ImageCount,
+		FormulaCount: result.FormulaCount,
+	})
+}
+
+func (s *Store) handleDeleteWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	filePath := r.URL.Query().Get("path")
+	if !validWorkspacePath(filePath) {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "文件路径无效。")
+		return
+	}
+	err := s.deleteWorkspaceFile(r.Context(), r.PathValue("id"), filePath)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "path": filePath})
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "工作区文件不存在。")
+	case errors.Is(err, errWorkspaceFileBusy):
+		writeError(w, http.StatusConflict, "FILE_BUSY", "该文件正被排队或运行中的任务使用，请先停止任务后再删除。")
+	default:
+		writeStoreError(w, "delete workspace file", err)
+	}
+}
+
 func (s *Store) handleWorkspaceText(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("path")
 	if !validWorkspacePath(name) {
@@ -157,7 +242,7 @@ func (s *Store) handleSaveWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Content == nil || len(*input.Content) > maxWorkspaceText || strings.ContainsRune(*input.Content, 0) || !validWorkspaceBase(input.BaseSHA256) {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提交 512 KiB 以内的正文和有效的基线摘要。")
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提交 5 MiB 以内的正文和有效的基线摘要。")
 		return
 	}
 	ctx, projectID := r.Context(), r.PathValue("id")

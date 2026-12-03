@@ -229,9 +229,25 @@ type taskResult struct {
 }
 
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
+	switch task.Kind {
+	case manuscriptCheckTask:
+		return s.runManuscriptCheck(ctx, projectID, task.Inputs[0])
+	case experimentComparisonTask:
+		if len(task.Inputs) != 1 {
+			return taskResult{}, experimentDataError(errExperimentInput.Error())
+		}
+		return s.runExperimentComparison(ctx, projectID, task.Inputs[0])
+	}
+	project, err := s.getProject(ctx, projectID)
+	if err != nil {
+		return taskResult{}, err
+	}
 	model = model.WithBeforeDispatch(func(ctx context.Context) error {
 		return s.recordModelDispatch(ctx, projectID, task.TaskID, "")
 	})
+	if project.MaxOutputTokens > 0 {
+		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+	}
 	switch task.Kind {
 	case imageReviewTask:
 		return s.runImageReview(ctx, model, projectID, task)
@@ -248,13 +264,6 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 		model = model.ForModel(task.model.Model, task.model.ReasoningEffort)
 	}
 	switch {
-	case task.Kind == manuscriptCheckTask:
-		return s.runManuscriptCheck(ctx, projectID, task.Inputs[0])
-	case task.Kind == experimentComparisonTask:
-		if len(task.Inputs) != 1 {
-			return taskResult{}, experimentDataError(errExperimentInput.Error())
-		}
-		return s.runExperimentComparison(ctx, projectID, task.Inputs[0])
 	case task.automaticReview:
 		return s.runAutomaticReview(ctx, model, projectID, task.TaskID)
 	case task.reviewVersionID != "":
@@ -268,13 +277,6 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	case task.selectionEdit:
 		markdown, err := s.generateSelectionEdit(ctx, model, projectID, task)
 		return taskResult{markdown: markdown}, err
-	}
-	project, err := s.getProject(ctx, projectID)
-	if err != nil {
-		return taskResult{}, err
-	}
-	if project.MaxOutputTokens > 0 {
-		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
 	}
 	if task.workflowRunID != "" {
 		return s.generateWorkflowResult(ctx, model, project, task)

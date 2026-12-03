@@ -78,6 +78,18 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
                 <dt>项目模板</dt>
                 <dd>{templates[data.project.templateId]}</dd>
               </div>
+              {data.reviewDefaults && (
+                <>
+                  <div>
+                    <dt>最多审稿轮次</dt>
+                    <dd>{data.reviewDefaults.maxRounds} 轮</dd>
+                  </div>
+                  <div>
+                    <dt>目标分数</dt>
+                    <dd>{data.reviewDefaults.targetScore} / 10 分</dd>
+                  </div>
+                </>
+              )}
               <div>
                 <dt>已核验文献</dt>
                 <dd>{data.verifiedCitationCount} 篇</dd>

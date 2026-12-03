@@ -55,6 +55,9 @@ func (s *Store) publishObject(staged *os.File, digest string) error {
 	}
 	destination := s.materialObject(digest)
 	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			_ = os.Remove(staged.Name())
+		}
 		return err
 	}
 	if err := os.Rename(staged.Name(), destination); err != nil {
@@ -62,6 +65,7 @@ func (s *Store) publishObject(staged *os.File, digest string) error {
 		if _, statErr := os.Stat(destination); statErr != nil {
 			return err
 		}
+		_ = os.Remove(staged.Name())
 	}
 	return nil
 }

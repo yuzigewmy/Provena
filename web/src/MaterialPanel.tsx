@@ -332,6 +332,7 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote,
   const folderInput = useRef<HTMLInputElement>(null)
   const queryInput = useRef<HTMLInputElement>(null)
   const uploadRequest = useRef<AbortController | null>(null)
+  const removeRequest = useRef<AbortController | null>(null)
   const appliedQuery = useRef(pageRequest.q)
   appliedQuery.current = pageRequest.q
   const referenceLimitReached = references.length >= turnReferenceLimit
@@ -351,7 +352,10 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote,
     return () => controller.abort()
   }, [projectId, pageRequest])
 
-  useEffect(() => () => uploadRequest.current?.abort(), [projectId])
+  useEffect(() => () => {
+    uploadRequest.current?.abort()
+    removeRequest.current?.abort()
+  }, [projectId])
 
   function loadPage(cursor?: string) {
     if (status.kind === 'loading') return
@@ -449,13 +453,15 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote,
   }
 
   async function confirmRemoveMaterial(material: Material) {
-    if (removingId) return
+    if (removingId || removeRequest.current) return
     const controller = new AbortController()
+    removeRequest.current = controller
     setRemovingId(material.materialId)
     setRemoveError(undefined)
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(readTimeout)])
       await deleteMaterial(projectId, material.materialId, signal)
+      if (controller.signal.aborted) return
       setItems((current) => current.filter((item) => item.materialId !== material.materialId))
       if (previewId === material.materialId) setPreviewId(undefined)
       if (docxPagesId === material.materialId) setDocxPagesId(undefined)
@@ -464,9 +470,10 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote,
       if (imageReviewId === material.materialId) setImageReviewId(undefined)
       setConfirmRemoveId(undefined)
     } catch (error) {
-      setRemoveError(errorMessage(error))
+      if (!controller.signal.aborted) setRemoveError(errorMessage(error))
     } finally {
-      setRemovingId(undefined)
+      if (removeRequest.current === controller) removeRequest.current = null
+      if (!controller.signal.aborted) setRemovingId(undefined)
     }
   }
 

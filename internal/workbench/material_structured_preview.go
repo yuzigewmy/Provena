@@ -144,7 +144,8 @@ func previewTarGzipStructured(file *os.File) (MaterialStructuredPreview, error) 
 		return MaterialStructuredPreview{}, errStructuredPreviewUnsupported
 	}
 	defer gz.Close()
-	reader := tar.NewReader(gz)
+	limited := &io.LimitedReader{R: gz, N: softwareArchiveBytes + 1}
+	reader := tar.NewReader(limited)
 	result := MaterialStructuredPreview{
 		Kind:    "archive",
 		Format:  "tar.gz",
@@ -152,6 +153,9 @@ func previewTarGzipStructured(file *os.File) (MaterialStructuredPreview, error) 
 	}
 	for scanned := 0; scanned < maxStructuredArchiveScan; scanned++ {
 		header, err := reader.Next()
+		if limited.N == 0 {
+			return MaterialStructuredPreview{}, errStructuredPreviewUnsupported
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}

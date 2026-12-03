@@ -55,6 +55,13 @@ sheet_name = sys.argv[4] if len(sys.argv) > 4 else ""
 def _fmt_cell(val):
     if val is None:
         return ""
+    if type(val).__name__ in ("NAType", "NaTType"):
+        return ""
+    try:
+        if val != val:
+            return ""
+    except Exception:
+        pass
     if isinstance(val, float):
         if math.isnan(val) or math.isinf(val):
             return ""
@@ -79,7 +86,16 @@ if ext == ".xls":
         sheet = wb.sheet_by_index(0)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     for row_idx in range(sheet.nrows):
-        writer.writerow([_fmt_cell(sheet.cell_value(row_idx, col_idx)) for col_idx in range(sheet.ncols)])
+        row = []
+        for col_idx in range(sheet.ncols):
+            cell = sheet.cell(row_idx, col_idx)
+            if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+                row.append("")
+            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                row.append("1" if cell.value else "0")
+            else:
+                row.append(_fmt_cell(cell.value))
+        writer.writerow(row)
     sys.exit(0)
 
 if ext == ".sav":

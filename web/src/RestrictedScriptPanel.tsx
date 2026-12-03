@@ -58,7 +58,10 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
   const [published, setPublished] = useState<Record<string, FileRecord>>({})
   const [publishErrors, setPublishErrors] = useState<Record<string, string>>({})
   const pendingRequestId = useRef('')
+  const refreshController = useRef<AbortController | null>(null)
   const mutationController = useRef<AbortController | null>(null)
+  const cancelController = useRef<AbortController | null>(null)
+  const publishController = useRef<AbortController | null>(null)
   const linkedRunCard = useRef<HTMLLIElement>(null)
   const hasFocusedLinkedRun = useRef(false)
 
@@ -99,6 +102,9 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
     setScriptVersionId('')
     setInputVersionId('')
     setConfirmed(false)
+    setSubmitting(false)
+    setCancellingId('')
+    setPublishingKey('')
     setActionError('')
     setLoadError('')
     setPublished({})
@@ -138,11 +144,20 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
     }
   }, [open, projectId, activeRun?.runId])
 
-  useEffect(() => () => mutationController.current?.abort(), [])
+  useEffect(() => () => {
+    refreshController.current?.abort()
+    mutationController.current?.abort()
+    cancelController.current?.abort()
+    publishController.current?.abort()
+  }, [projectId])
 
   function refresh() {
+    refreshController.current?.abort()
     const controller = new AbortController()
-    void loadAll(controller.signal)
+    refreshController.current = controller
+    void loadAll(controller.signal).finally(() => {
+      if (refreshController.current === controller) refreshController.current = null
+    })
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -181,24 +196,27 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
   }
 
   async function handleCancel(runId: string) {
-    if (cancellingId) return
+    if (cancellingId || cancelController.current) return
     const controller = new AbortController()
+    cancelController.current = controller
     setCancellingId(runId)
     setActionError('')
     try {
       const updated = await cancelScriptRun(projectId, runId, controller.signal)
-      setRuns((current) => mergeRun(current, updated))
+      if (!controller.signal.aborted) setRuns((current) => mergeRun(current, updated))
     } catch (cause: unknown) {
-      setActionError(errorMessage(cause))
+      if (!controller.signal.aborted) setActionError(errorMessage(cause))
     } finally {
-      setCancellingId('')
+      if (cancelController.current === controller) cancelController.current = null
+      if (!controller.signal.aborted) setCancellingId('')
     }
   }
 
   async function handlePublish(runId: string, name: string, sha256: string) {
     const key = `${runId}:${name}`
-    if (publishingKey) return
+    if (publishingKey || publishController.current) return
     const controller = new AbortController()
+    publishController.current = controller
     setPublishingKey(key)
     setPublishErrors((current) => {
       const next = { ...current }
@@ -207,12 +225,14 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
     })
     try {
       const file = await publishScriptArtifact(projectId, runId, name, sha256, controller.signal)
+      if (controller.signal.aborted) return
       setPublished((current) => ({ ...current, [key]: file }))
       onArtifactPublished?.(file.path)
     } catch (cause: unknown) {
-      setPublishErrors((current) => ({ ...current, [key]: errorMessage(cause) }))
+      if (!controller.signal.aborted) setPublishErrors((current) => ({ ...current, [key]: errorMessage(cause) }))
     } finally {
-      setPublishingKey('')
+      if (publishController.current === controller) publishController.current = null
+      if (!controller.signal.aborted) setPublishingKey('')
     }
   }
 

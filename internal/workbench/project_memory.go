@@ -21,6 +21,7 @@ const (
 
 type ProjectMemorySummary struct {
 	Project                  projectMemoryMeta            `json:"project"`
+	ReviewDefaults           *projectReviewDefaults       `json:"reviewDefaults,omitempty"`
 	ResearchBrief            *projectMemoryBrief          `json:"researchBrief,omitempty"`
 	VerifiedCitationCount    int                          `json:"verifiedCitationCount"`
 	CompletedComparisonCount int                          `json:"completedComparisonCount"`
@@ -162,6 +163,14 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 		AffectedClaims:       make([]projectAffectedClaim, 0),
 		MissingEvidenceFiles: make([]projectMissingEvidenceFile, 0),
 		ExperimentLogs:       make([]projectExperimentLog, 0),
+	}
+
+	if project.TemplateID == "automatic_review" {
+		defaults, readErr := readProjectReviewDefaultsQuery(ctx, tx, projectID)
+		if readErr != nil {
+			return ProjectMemorySummary{}, readErr
+		}
+		summary.ReviewDefaults = &defaults
 	}
 
 	if briefFile, err := currentWorkspaceFile(ctx, tx, projectID, "research/brief.md"); err == nil {

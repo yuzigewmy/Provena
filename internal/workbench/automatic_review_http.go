@@ -43,11 +43,17 @@ func (api manuscriptReviews) listAutomaticReviews(w http.ResponseWriter, r *http
 		next = strconv.FormatInt(items[limit-1].ordinal, 10)
 		items = items[:limit]
 	}
+	defaults, err := api.store.readProjectReviewDefaults(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, "read automatic review defaults", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
-		Items           []automaticReview `json:"items"`
-		NextCursor      string            `json:"nextCursor,omitempty"`
-		ModelConfigured bool              `json:"modelConfigured"`
-	}{items, next, api.model != nil})
+		Items           []automaticReview     `json:"items"`
+		NextCursor      string                `json:"nextCursor,omitempty"`
+		ModelConfigured bool                  `json:"modelConfigured"`
+		Defaults        projectReviewDefaults `json:"defaults"`
+	}{items, next, api.model != nil, defaults})
 }
 
 func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *http.Request) {
@@ -62,8 +68,8 @@ func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *htt
 	input.Criteria = strings.TrimSpace(input.Criteria)
 	if !validRequestID(input.RequestID) || input.Target == "" || utf8.RuneCountInString(input.Target) > 200 ||
 		strings.ContainsFunc(input.Target, unicode.IsControl) || input.MaxRounds < 1 || input.MaxRounds > maxAutomaticReviewRounds ||
-		input.TargetScore < 5 || input.TargetScore > 9 || len(input.Criteria) > maxReviewCriteria || strings.ContainsRune(input.Criteria, 0) {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请核对投稿目标、1 至 10 轮、5 至 9 分的目标分数和 4 KiB 以内的补充标准。")
+		input.TargetScore < minReviewTargetScore || input.TargetScore > maxReviewTargetScore || len(input.Criteria) > maxReviewCriteria || strings.ContainsRune(input.Criteria, 0) {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请核对投稿目标、1 至 10 轮、5 至 10 分的目标分数和 16 KiB 以内的审稿提示词。")
 		return
 	}
 	file, ok := api.source(w, r)
@@ -71,7 +77,7 @@ func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *htt
 		return
 	}
 	if file.Size > maxReviewSourceBytes {
-		writeError(w, http.StatusUnprocessableEntity, "SOURCE_TOO_LARGE", "多轮审稿支持 64 KiB 以内的稿件。")
+		writeError(w, http.StatusUnprocessableEntity, "SOURCE_TOO_LARGE", "多轮审稿支持 5 MiB 以内的稿件。")
 		return
 	}
 	doc, err := api.store.readWorkspaceDocument(file)

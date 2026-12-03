@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"research-agent/internal/inference"
@@ -85,9 +88,12 @@ func run(address, dataDir, webDir string) error {
 	if err != nil {
 		return fmt.Errorf("open Web assets: %w", err)
 	}
-	handler := workbench.NewHandler(store, webFS, workbench.HandlerConfig{
+	runScriptPath := resolveRunScriptPath()
+	handler := workbench.NewDynamicHandler(store, webFS, workbench.HandlerConfig{
 		ComputeNode:                 computeNode,
 		Model:                       model,
+		ModelBaseURL:                config.BaseURL,
+		ModelHasAPIKey:              config.APIKey != "",
 		ConversationModelName:       os.Getenv("RESEARCH_CONVERSATION_MODEL_NAME"),
 		ConversationReasoningEffort: os.Getenv("RESEARCH_CONVERSATION_MODEL_REASONING_EFFORT"),
 		WorkflowModelName:           os.Getenv("RESEARCH_WORKFLOW_MODEL_NAME"),
@@ -110,7 +116,7 @@ func run(address, dataDir, webDir string) error {
 		WebPushPrivateKey:           os.Getenv("RESEARCH_WEBPUSH_PRIVATE_KEY"),
 		WebPushSubject:              os.Getenv("RESEARCH_WEBPUSH_SUBJECT"),
 		DocxRenderer:                os.Getenv("RESEARCH_DOCX_RENDERER"),
-	})
+	}, config.APIKey, runScriptPath)
 	if err := store.ResumeQueuedTasks(context.Background(), model); err != nil {
 		return err
 	}
@@ -120,6 +126,44 @@ func run(address, dataDir, webDir string) error {
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveDone := make(chan struct{})
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		select {
+		case <-sigCtx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := server.Shutdown(shutdownCtx); err != nil {
+				_ = server.Close()
+			}
+		case <-serveDone:
+		}
+	}()
 	log.Printf("Listening at http://%s", listener.Addr())
-	return server.Serve(listener)
+	err = server.Serve(listener)
+	close(serveDone)
+	<-shutdownDone
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func resolveRunScriptPath() string {
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "run.sh"))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(wd, "dist", "run.sh"))
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
 }

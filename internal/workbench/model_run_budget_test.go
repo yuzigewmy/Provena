@@ -339,3 +339,88 @@ func TestModelRunBudgetV70PreservesStartedUsageAndExcludesQueuedWork(t *testing.
 		}
 	}
 }
+
+func TestProjectMaxOutputTokensAppliesToEarlyTaskBranches(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	proj, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:  "max-out-proj",
+		Title:      "输出上限全任务分支验证",
+		TemplateID: "paper",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE projects SET max_output_tokens = 768 WHERE project_id = ?`, proj.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "paper/draft.md", "", "# Title\n\nOriginal sentence to edit.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T',
+		0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+		0x0d, 0x0a, 0x2d, 0xb4,
+		0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
+	}
+	mat, _, err := store.saveMaterial(ctx, proj.ProjectID, "fig.png", bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var maxTokensSeen []int
+	model, _ := startFixtureModelServer(t, func(call int, body []byte) (int, string) {
+		var req struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return http.StatusBadRequest, ""
+		}
+		mu.Lock()
+		maxTokensSeen = append(maxTokensSeen, req.MaxTokens)
+		mu.Unlock()
+		return http.StatusOK, "Revised sentence."
+	})
+
+	handler := NewHandler(store, nil, HandlerConfig{
+		Model:           model,
+		VisionModelName: "vision-model",
+	})
+	postJSON := func(path, body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusAccepted {
+			t.Fatalf("POST %s: got %d %s", path, res.Code, res.Body)
+		}
+	}
+
+	postJSON(projectsPath+"/"+proj.ProjectID+"/materials/"+mat.MaterialID+"/image-review",
+		`{"requestId":"img-rev-cap"}`)
+	store.tasks.wg.Wait()
+
+	startIdx := strings.Index(doc.Content, "Original sentence")
+	endIdx := startIdx + len("Original sentence to edit.")
+	postJSON(fmt.Sprintf("%s/%s/files/versions/%s/edits", projectsPath, proj.ProjectID, doc.VersionID),
+		fmt.Sprintf(`{"requestId":"sel-edit-cap","startByte":%d,"endByte":%d,"instruction":"润色"}`, startIdx, endIdx))
+	store.tasks.wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(maxTokensSeen) != 2 || maxTokensSeen[0] != 768 || maxTokensSeen[1] != 768 {
+		t.Fatalf("expected max_tokens=768 for image review and selection edit, got %v", maxTokensSeen)
+	}
+}

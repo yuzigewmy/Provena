@@ -16,16 +16,63 @@ const modelConnectionPath = "/api/v1/model-connection"
 type modelConnectionInfo struct {
 	Configured bool `json:"configured"`
 	modelSnapshot
+	BaseURL      string        `json:"baseUrl,omitempty"`
+	HasAPIKey    bool          `json:"hasApiKey,omitempty"`
+	CanConfigure bool          `json:"canConfigure,omitempty"`
+	Persisted    bool          `json:"persisted,omitempty"`
 	ModelOptions []modelOption `json:"modelOptions,omitempty"`
 	Catalog      modelCatalog  `json:"catalog"`
 }
 
+func newModelConnectionInfo(config HandlerConfig, options []modelOption, workflows workflowModels) modelConnectionInfo {
+	return modelConnectionInfo{
+		Configured:    config.Model != nil,
+		modelSnapshot: snapshotModel(config.Model, "", ""),
+		BaseURL:       config.ModelBaseURL,
+		HasAPIKey:     config.ModelHasAPIKey,
+		CanConfigure:  config.OnModelConfigUpdate != nil,
+		ModelOptions:  options,
+		Catalog:       describeModelCatalog(options, workflows, config),
+	}
+}
+
+func buildModelConnectionInfo(config HandlerConfig) modelConnectionInfo {
+	editModel := snapshotModel(config.Model, config.EditModelName, config.EditReasoningEffort)
+	reviewModel := snapshotModel(config.Model, config.ReviewModelName, config.ReviewReasoningEffort)
+	var visionModel modelSnapshot
+	if name := strings.TrimSpace(config.VisionModelName); name != "" {
+		visionModel = snapshotModel(config.Model, name, config.VisionReasoningEffort)
+	}
+	var generationRole imageGenerationRole
+	if name := strings.TrimSpace(config.ImageModelName); config.Model != nil && name != "" {
+		quality := strings.TrimSpace(config.ImageModelQuality)
+		if quality == "" {
+			quality = "auto"
+		}
+		generationRole = imageGenerationRole{modelSnapshot: snapshotModel(config.Model, name, ""), quality: quality}
+	}
+	conversationOptions := configuredModelOptions(config.Model, alternateConversationModelID, config.ConversationModelName, config.ConversationReasoningEffort)
+	workflowOptions := configuredModelOptions(config.Model, alternateWorkflowModelID, config.WorkflowModelName, config.WorkflowReasoningEffort)
+	flowModels := configureWorkflowModels(workflowOptions, config.WorkflowModelTemplates)
+	var connectionOptions []modelOption
+	if config.Model != nil {
+		connectionOptions = append(connectionOptions, conversationOptions...)
+		connectionOptions = append(connectionOptions, workflowOptions[1:]...)
+		connectionOptions = append(connectionOptions, modelOption{ID: "review", modelSnapshot: reviewModel}, modelOption{ID: "edit", modelSnapshot: editModel})
+		if visionModel.Model != "" {
+			connectionOptions = append(connectionOptions, modelOption{ID: visionModelID, modelSnapshot: visionModel})
+		}
+		if generationRole.Model != "" {
+			connectionOptions = append(connectionOptions, modelOption{ID: imageGenerationModelID,
+				ImageQuality: generationRole.quality, modelSnapshot: generationRole.modelSnapshot})
+		}
+	}
+	return newModelConnectionInfo(config, connectionOptions, flowModels)
+}
+
 func registerModelConnection(mux *http.ServeMux, config HandlerConfig, options []modelOption, workflows workflowModels) {
 	model := config.Model
-	info := modelConnectionInfo{
-		Configured: model != nil, modelSnapshot: snapshotModel(model, "", ""), ModelOptions: options,
-		Catalog: describeModelCatalog(options, workflows, config),
-	}
+	info := newModelConnectionInfo(config, options, workflows)
 	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, info)
@@ -33,8 +80,54 @@ func registerModelConnection(mux *http.ServeMux, config HandlerConfig, options [
 	mux.HandleFunc("POST "+modelConnectionPath+"/test", func(w http.ResponseWriter, r *http.Request) {
 		testModelConnection(w, r, model, options)
 	})
+	mux.HandleFunc("POST "+modelConnectionPath+"/config", func(w http.ResponseWriter, r *http.Request) {
+		if config.OnModelConfigUpdate == nil {
+			writeError(w, http.StatusNotImplemented, "MODEL_CONFIG_UNSUPPORTED", "当前运行模式不支持在线修改模型配置。")
+			return
+		}
+		var input *ModelConfigInput
+		if !readJSON(w, r, &input, 4096) {
+			return
+		}
+		if input == nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提交有效的模型配置 JSON 对象。")
+			return
+		}
+		updated, status, code, msg := config.OnModelConfigUpdate(*input)
+		if status != http.StatusOK {
+			writeError(w, status, code, msg)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, updated)
+	})
+	mux.HandleFunc("POST "+modelConnectionPath+"/discover", func(w http.ResponseWriter, r *http.Request) {
+		if config.OnModelDiscover == nil {
+			writeError(w, http.StatusNotImplemented, "MODEL_DISCOVER_UNSUPPORTED", "当前运行模式不支持在线探测模型列表。")
+			return
+		}
+		var input *ModelDiscoverInput
+		if !readJSON(w, r, &input, 4096) {
+			return
+		}
+		if input == nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提交有效的探测参数 JSON 对象。")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		report, status, code, msg := config.OnModelDiscover(ctx, *input)
+		if status != http.StatusOK {
+			writeError(w, status, code, msg)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, report)
+	})
 	mux.HandleFunc(modelConnectionPath, methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc(modelConnectionPath+"/test", methodNotAllowed("POST"))
+	mux.HandleFunc(modelConnectionPath+"/config", methodNotAllowed("POST"))
+	mux.HandleFunc(modelConnectionPath+"/discover", methodNotAllowed("POST"))
 }
 
 func modelTestTimeout(id string) time.Duration {

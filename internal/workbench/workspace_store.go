@@ -210,3 +210,62 @@ func (s *Store) saveTextObject(digest, content string) error {
 	}
 	return s.publishObject(staged, digest)
 }
+
+var errWorkspaceFileBusy = errors.New("workspace file is referenced by an active task")
+
+func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := currentWorkspaceFile(ctx, tx, projectID, filePath); err != nil {
+		return err
+	}
+
+	var activeCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM tasks t
+		WHERE t.project_id = ? AND t.status IN ('QUEUED', 'RUNNING', 'CANCELLING')
+		  AND (
+			t.review_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
+			OR t.workflow_source_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
+			OR EXISTS (
+				SELECT 1 FROM automatic_reviews a
+				WHERE a.project_id = t.project_id AND a.task_id = t.task_id
+				  AND (a.source_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
+				    OR a.working_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?))
+			)
+		  )`, projectID, projectID, filePath, projectID, filePath, projectID, filePath, projectID, filePath).Scan(&activeCount); err != nil {
+		return err
+	}
+	if activeCount > 0 {
+		return errWorkspaceFileBusy
+	}
+
+	verSubquery := `SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?`
+	cleanup := []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM manuscript_pdf_citations WHERE project_id = ? AND link_id IN (SELECT link_id FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, projectID, filePath}},
+		{`DELETE FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM manuscript_comparison_links WHERE project_id = ? AND (manuscript_version_id IN (` + verSubquery + `) OR input_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
+		{`DELETE FROM finding_rechecks WHERE project_id = ? AND applied_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM batch_selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
+		{`DELETE FROM selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
+		{`DELETE FROM automatic_reviews WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR working_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
+		{`UPDATE tasks SET review_version_id = NULL WHERE project_id = ? AND review_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`UPDATE tasks SET workflow_source_version_id = NULL WHERE project_id = ? AND workflow_source_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM engineering_previews WHERE project_id = ? AND version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM word_exports WHERE version_id IN (` + verSubquery + `)`, []any{projectID, filePath}},
+		{`DELETE FROM workspace_versions WHERE project_id = ? AND path = ?`, []any{projectID, filePath}},
+	}
+	for _, stmt := range cleanup {
+		if _, err := tx.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

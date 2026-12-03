@@ -32,9 +32,14 @@ func (c *Client) StreamImage(ctx context.Context, prompt, format string, data []
 		{Type: "text", Text: prompt},
 		{Type: "image_url", ImageURL: &chatImageURL{URL: url}},
 	}}}
+	if c.maxOutputTokens > 0 && (outputTokens <= 0 || outputTokens > c.maxOutputTokens) {
+		outputTokens = c.maxOutputTokens
+	}
 	payload := chatRequest{Model: c.model, Messages: messages, Stream: true, ReasoningEffort: c.reasoningEffort}
 	if c.reasoningEffort == "" {
 		payload.MaxTokens = outputTokens
+	} else if c.maxOutputTokens > 0 {
+		payload.MaxCompletionTokens = outputTokens
 	} else {
 		payload.MaxCompletionTokens = max(4096, outputTokens+2048)
 	}

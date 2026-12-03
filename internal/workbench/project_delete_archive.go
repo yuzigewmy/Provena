@@ -276,6 +276,7 @@ func (s *Store) deleteProject(ctx context.Context, projectID string, input delet
 		`DELETE FROM batch_selection_edits WHERE project_id = ?`,
 		`DELETE FROM selection_edits WHERE project_id = ?`,
 		`DELETE FROM automatic_reviews WHERE project_id = ?`,
+		`DELETE FROM project_review_defaults WHERE project_id = ?`,
 		`DELETE FROM remote_comparisons WHERE project_id = ?`,
 		`DELETE FROM experiment_attempts WHERE project_id = ?`,
 		`DELETE FROM task_notifications WHERE project_id = ?`,
@@ -625,6 +626,7 @@ func readProjectArchiveUpload(w http.ResponseWriter, r *http.Request) (*os.File,
 		writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "项目归档不能超过 64 MiB。")
 		return nil, 0, false
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	upload, err := os.CreateTemp("", "research-project-import-*.zip")
 	if err != nil {
 		writeStoreError(w, "stage project archive upload", err)

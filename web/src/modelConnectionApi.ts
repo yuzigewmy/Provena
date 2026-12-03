@@ -51,8 +51,45 @@ export interface ModelConnectionStatus {
   configured: boolean
   model?: string
   reasoningEffort?: string
+  baseUrl?: string
+  hasApiKey?: boolean
+  canConfigure?: boolean
+  persisted?: boolean
   modelOptions?: ConnectionModelOption[]
   catalog?: ModelCapabilityCatalog
+}
+
+export interface ModelConfigUpdateInput {
+  baseUrl: string
+  apiKey: string
+  model: string
+  reasoningEffort?: string
+  keepApiKey?: boolean
+}
+
+export interface ModelDiscoverInput {
+  baseUrl: string
+  apiKey: string
+  reasoningEffort?: string
+  keepApiKey?: boolean
+  probeAll?: boolean
+  maxProbe?: number
+}
+
+export interface DiscoveredModel {
+  id: string
+  status: 'available' | 'unavailable' | 'skipped' | 'untested'
+  latencyMs?: number
+  message?: string
+}
+
+export interface ModelDiscoverResult {
+  resolvedBaseUrl: string
+  autoCompletedV1?: boolean
+  total: number
+  tested: number
+  availableCount: number
+  models: DiscoveredModel[]
 }
 
 const path = '/api/v1/model-connection'
@@ -72,6 +109,10 @@ function isModelConnectionResponse(value: unknown): value is ModelConnectionResp
   return !!status && typeof status.configured === 'boolean'
     && (status.model === undefined || typeof status.model === 'string')
     && (status.reasoningEffort === undefined || typeof status.reasoningEffort === 'string')
+    && (status.baseUrl === undefined || typeof status.baseUrl === 'string')
+    && (status.hasApiKey === undefined || typeof status.hasApiKey === 'boolean')
+    && (status.canConfigure === undefined || typeof status.canConfigure === 'boolean')
+    && (status.persisted === undefined || typeof status.persisted === 'boolean')
     && (status.modelOptions === undefined || (Array.isArray(status.modelOptions) && status.modelOptions.every(isModelOption)))
 }
 
@@ -116,5 +157,44 @@ export function testModelConnection(modelId: ConnectionModelId | undefined, sign
   return request(`${path}/test`, (value): value is { ok: true } =>
     (value as { ok?: unknown } | null)?.ok === true, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }), signal,
+  })
+}
+
+export async function saveModelConnectionConfig(input: ModelConfigUpdateInput, signal: AbortSignal): Promise<ModelConnectionStatus> {
+  const { catalog, ...status } = await request(`${path}/config`, isModelConnectionResponse, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+    cache: 'no-store',
+  })
+  return isModelCapabilityCatalog(catalog) ? { ...status, catalog } : status
+}
+
+function isDiscoveredModel(value: unknown): value is DiscoveredModel {
+  const item = value as Partial<DiscoveredModel> | null
+  return !!item && typeof item.id === 'string' && item.id.length > 0
+    && (item.status === 'available' || item.status === 'unavailable' || item.status === 'skipped' || item.status === 'untested')
+    && (item.latencyMs === undefined || typeof item.latencyMs === 'number')
+    && (item.message === undefined || typeof item.message === 'string')
+}
+
+function isModelDiscoverResult(value: unknown): value is ModelDiscoverResult {
+  const report = value as Partial<ModelDiscoverResult> | null
+  return !!report && typeof report.resolvedBaseUrl === 'string'
+    && (report.autoCompletedV1 === undefined || typeof report.autoCompletedV1 === 'boolean')
+    && typeof report.total === 'number'
+    && typeof report.tested === 'number'
+    && typeof report.availableCount === 'number'
+    && Array.isArray(report.models) && report.models.every(isDiscoveredModel)
+}
+
+export function discoverAvailableModels(input: ModelDiscoverInput, signal: AbortSignal): Promise<ModelDiscoverResult> {
+  return request(`${path}/discover`, isModelDiscoverResult, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+    cache: 'no-store',
   })
 }

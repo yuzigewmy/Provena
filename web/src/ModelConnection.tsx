@@ -1,12 +1,30 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { t, useLocale } from './i18n'
-import { connectionModelLabels, readModelConnection, testModelConnection } from './modelConnectionApi'
-import type { ConnectionModelId, ModelCapabilityCatalog, ModelConnectionStatus } from './modelConnectionApi'
+import {
+  connectionModelLabels,
+  discoverAvailableModels,
+  readModelConnection,
+  saveModelConnectionConfig,
+  testModelConnection,
+} from './modelConnectionApi'
+import type {
+  ConnectionModelId,
+  DiscoveredModel,
+  ModelCapabilityCatalog,
+  ModelConnectionStatus,
+  ModelDiscoverResult,
+} from './modelConnectionApi'
 import { errorMessage } from './projects'
 import './model-connection.css'
 
 type ConfigState = { kind: 'loading' } | { kind: 'ready'; status: ModelConnectionStatus } | { kind: 'error'; message: string }
 type TestState = { kind: 'testing' | 'success' } | { kind: 'error'; message: string }
+type SaveState = { kind: 'saving' } | { kind: 'saved'; message: string } | { kind: 'error'; message: string }
+type DiscoverState =
+  | { kind: 'probing' }
+  | { kind: 'ready'; report: ModelDiscoverResult }
+  | { kind: 'error'; message: string }
 
 export function ModelConnection() {
   const locale = useLocale()
@@ -19,6 +37,22 @@ export function ModelConnection() {
   </details>
 }
 
+function sameBaseOrigin(a?: string, b?: string): boolean {
+  if (!a || !b) return false
+  try {
+    const ua = new URL(a.trim())
+    const ub = new URL(b.trim())
+    return ua.protocol === ub.protocol && ua.host.toLowerCase() === ub.host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function formatLatency(ms?: number) {
+  if (!ms || ms <= 0) return ''
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
+}
+
 function ConnectionDetails() {
   const locale = useLocale()
   const id = useId()
@@ -26,8 +60,18 @@ function ConnectionDetails() {
   const [config, setConfig] = useState<ConfigState>({ kind: 'loading' })
   const [reload, setReload] = useState(0)
   const [result, setResult] = useState<TestState>()
+  const [saveState, setSaveState] = useState<SaveState>()
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [discoverState, setDiscoverState] = useState<DiscoverState>()
+  const [onlyAvailable, setOnlyAvailable] = useState(true)
+  const [baseUrl, setBaseUrl] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [modelName, setModelName] = useState('')
+  const [reasoningEffort, setReasoningEffort] = useState('')
   const [modelId, setModelId] = useState<ConnectionModelId>('default')
   const activeTest = useRef<AbortController | null>(null)
+  const activeSave = useRef<AbortController | null>(null)
+  const activeDiscover = useRef<AbortController | null>(null)
   const options = config.kind === 'ready' ? config.status.modelOptions ?? [] : []
   const selected = options.find((option) => option.id === modelId) ?? options[0]
   const modelInfo = selected ?? (config.kind === 'ready' ? config.status : undefined)
@@ -38,7 +82,12 @@ function ConnectionDetails() {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
     void readModelConnection(signal).then((status) => {
-      if (!controller.signal.aborted) setConfig({ kind: 'ready', status })
+      if (!controller.signal.aborted) {
+        setConfig({ kind: 'ready', status })
+        setBaseUrl(status.baseUrl ?? '')
+        setModelName(status.model ?? '')
+        setReasoningEffort(status.reasoningEffort ?? '')
+      }
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) {
         setConfig({ kind: 'error', message: signal.aborted ? '读取模型配置超时，请重试。' : errorMessage(cause) })
@@ -47,7 +96,144 @@ function ConnectionDetails() {
     return () => controller.abort()
   }, [reload])
 
-  useEffect(() => () => activeTest.current?.abort(), [])
+  useEffect(() => () => {
+    activeTest.current?.abort()
+    activeSave.current?.abort()
+    activeDiscover.current?.abort()
+  }, [])
+
+  async function applyConfig(nextBaseUrl: string, nextModelName: string) {
+    if (config.kind !== 'ready' || activeSave.current) return
+    const trimmedBase = nextBaseUrl.trim()
+    const trimmedKey = apiKey.trim()
+    const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+      setSaveState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。' })
+      return
+    }
+    const controller = new AbortController()
+    activeSave.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+    setSaveState({ kind: 'saving' })
+    setConfirmClear(false)
+    setResult(undefined)
+    try {
+      const updated = await saveModelConnectionConfig({
+        baseUrl: trimmedBase,
+        apiKey: trimmedKey,
+        model: nextModelName.trim(),
+        reasoningEffort: reasoningEffort.trim(),
+        keepApiKey: canReuseKey,
+      }, signal)
+      signal.throwIfAborted()
+      setConfig({ kind: 'ready', status: updated })
+      setBaseUrl(updated.baseUrl ?? '')
+      setModelName(updated.model ?? '')
+      setReasoningEffort(updated.reasoningEffort ?? '')
+      setApiKey('')
+      const persistHint = updated.persisted ? '（已同步写入本地启动脚本）' : '（当前服务会话内生效）'
+      setSaveState({ kind: 'saved', message: `已将默认模型设为 ${updated.model || nextModelName.trim()} 并立即生效${persistHint}。` })
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setSaveState({ kind: 'error', message: signal.aborted ? '保存配置超时，请重试。' : errorMessage(cause) })
+      }
+    } finally {
+      activeSave.current = null
+    }
+  }
+
+  async function saveConfig(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    await applyConfig(baseUrl, modelName)
+  }
+
+  async function clearConfig() {
+    if (config.kind !== 'ready' || activeSave.current) return
+    const controller = new AbortController()
+    activeSave.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+    setSaveState({ kind: 'saving' })
+    setConfirmClear(false)
+    setResult(undefined)
+    try {
+      const updated = await saveModelConnectionConfig({
+        baseUrl: '',
+        apiKey: '',
+        model: '',
+        reasoningEffort: '',
+        keepApiKey: false,
+      }, signal)
+      signal.throwIfAborted()
+      setConfig({ kind: 'ready', status: updated })
+      setBaseUrl('')
+      setApiKey('')
+      setModelName('')
+      setReasoningEffort('')
+      setDiscoverState(undefined)
+      const persistHint = updated.persisted ? '并同步清理了本地启动脚本' : '（当前服务会话内已生效）'
+      setSaveState({ kind: 'saved', message: `已清空模型配置${persistHint}。` })
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setSaveState({ kind: 'error', message: signal.aborted ? '清空配置超时，请重试。' : errorMessage(cause) })
+      }
+    } finally {
+      activeSave.current = null
+    }
+  }
+
+  async function runDiscover(probeAll: boolean) {
+    if (config.kind !== 'ready' || activeDiscover.current) return
+    const trimmedBase = baseUrl.trim()
+    if (!trimmedBase) {
+      setDiscoverState({ kind: 'error', message: '请先填写接口地址（例如 https://api.example.com/v1）。' })
+      return
+    }
+    const trimmedKey = apiKey.trim()
+    const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+      setDiscoverState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥后再探测。' })
+      return
+    }
+    const controller = new AbortController()
+    activeDiscover.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(probeAll ? 95_000 : 20_000)])
+    setDiscoverState({ kind: 'probing' })
+    setSaveState(undefined)
+    setConfirmClear(false)
+    try {
+      const report = await discoverAvailableModels({
+        baseUrl: trimmedBase,
+        apiKey: trimmedKey,
+        reasoningEffort: reasoningEffort.trim(),
+        keepApiKey: canReuseKey,
+        probeAll,
+        maxProbe: probeAll ? 20 : undefined,
+      }, signal)
+      signal.throwIfAborted()
+      setDiscoverState({ kind: 'ready', report })
+      if (report.resolvedBaseUrl && report.resolvedBaseUrl !== trimmedBase) {
+        setBaseUrl(report.resolvedBaseUrl)
+      }
+      const available = report.models.filter((item) => item.status === 'available')
+      setOnlyAvailable(available.length > 0)
+      const preferred = available[0] ?? report.models[0]
+      if (preferred && !report.models.some((item) => item.id === modelName.trim())) {
+        setModelName(preferred.id)
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setDiscoverState({ kind: 'error', message: signal.aborted ? '探测可用模型超时，请重试。' : errorMessage(cause) })
+      }
+    } finally {
+      activeDiscover.current = null
+    }
+  }
+
+  function cancelDiscover() {
+    activeDiscover.current?.abort()
+    activeDiscover.current = null
+    setDiscoverState(undefined)
+  }
 
   async function test() {
     if (config.kind !== 'ready' || !config.status.configured || activeTest.current) return
@@ -68,10 +254,14 @@ function ConnectionDetails() {
     }
   }
 
+  const busy = saveState?.kind === 'saving' || discoverState?.kind === 'probing'
+  const discoveredModels: DiscoveredModel[] = discoverState?.kind === 'ready' ? discoverState.report.models : []
+  const availableModels = discoveredModels.filter((item) => item.status === 'available')
+  const visibleModels = onlyAvailable && availableModels.length > 0 ? availableModels : discoveredModels
+
   return <div className="model-connection-body">
     <p className="model-connection-note">
-      在服务端设置 <code>RESEARCH_MODEL_BASE_URL</code> 和 <code>RESEARCH_MODEL_NAME</code>。
-      按模型服务要求设置 <code>RESEARCH_MODEL_API_KEY</code>，可用 <code>RESEARCH_MODEL_REASONING_EFFORT</code> 指定推理档。修改后请重启服务。
+      填写接口地址与 API 密钥后，点击「自动探测并测试可用模型」即可拉取并逐一测活网关下所有可用模型，直接点选即可使用。
     </p>
     {config.kind === 'loading' && <p className="model-connection-note" role="status">正在读取模型配置…</p>}
     {config.kind === 'error' && <>
@@ -81,6 +271,132 @@ function ConnectionDetails() {
         setReload((value) => value + 1)
       }}>重试读取配置</button>
     </>}
+    {config.kind === 'ready' && config.status.canConfigure && <form className="model-config-form" onSubmit={(event) => void saveConfig(event)}>
+      <h3 className="model-config-heading">API 接口配置</h3>
+      <p className="model-connection-note">
+        配置保存后将自动写入本地启动配置并立即热更新生效，无需手动重启服务。
+      </p>
+      <div className="model-config-grid">
+        <div className="field">
+          <label htmlFor={`${id}-base-url`}>接口地址</label>
+          <input id={`${id}-base-url`} type="url" value={baseUrl} placeholder="https://api.example.com/v1"
+            disabled={busy} autoComplete="off"
+            onChange={(event) => setBaseUrl(event.currentTarget.value)} required />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-api-key`}>API 密钥</label>
+          <input id={`${id}-api-key`} type="password" value={apiKey}
+            placeholder={config.status.hasApiKey && sameBaseOrigin(baseUrl, config.status.baseUrl)
+              ? '已配置密钥（留空则保持不变）'
+              : 'sk-...'}
+            disabled={busy} autoComplete="new-password"
+            onChange={(event) => setApiKey(event.currentTarget.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-model-name`}>默认模型</label>
+          <input id={`${id}-model-name`} type="text" value={modelName} placeholder="点击下方「探测可用模型」后点选，或手动输入"
+            disabled={busy} autoComplete="off"
+            onChange={(event) => setModelName(event.currentTarget.value)} required />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-reasoning-effort`}>推理档（可选）</label>
+          <input id={`${id}-reasoning-effort`} type="text" value={reasoningEffort} placeholder="留空默认，或填 low / medium / high"
+            disabled={busy} autoComplete="off"
+            onChange={(event) => setReasoningEffort(event.currentTarget.value)} />
+        </div>
+      </div>
+      <div className="model-config-actions">
+        <button className="button outline" type="button" disabled={busy || baseUrl.trim() === ''}
+          onClick={() => void runDiscover(false)}>
+          仅拉取模型列表
+        </button>
+        <button className="button outline" type="button" disabled={busy || baseUrl.trim() === ''}
+          onClick={() => void runDiscover(true)}>
+          {discoverState?.kind === 'probing' ? '正在探测并测试模型…' : '拉取并测活（前 20 个）'}
+        </button>
+        {discoverState?.kind === 'probing' && <button className="button outline" type="button" onClick={cancelDiscover}>取消探测</button>}
+        <button className="button primary" type="submit" disabled={busy || baseUrl.trim() === '' || modelName.trim() === ''}>
+          {saveState?.kind === 'saving' ? '正在保存…' : '保存并生效'}
+        </button>
+        {config.status.configured && (confirmClear ? <>
+          <button className="button outline" type="button" style={{ color: 'var(--error)', borderColor: 'var(--error)' }}
+            disabled={busy} onClick={() => void clearConfig()}>确认清空</button>
+          <button className="button outline" type="button" disabled={busy}
+            onClick={() => setConfirmClear(false)}>取消</button>
+        </> : <button className="button outline" type="button" disabled={busy}
+          onClick={() => setConfirmClear(true)}>清空配置</button>)}
+      </div>
+      {saveState?.kind === 'saved' && <p className="model-config-saved" role="status">{saveState.message}</p>}
+      {saveState?.kind === 'error' && <p className="form-error" role="alert">{saveState.message}</p>}
+
+      {discoverState && <div className="model-discover-panel">
+        <div className="model-discover-header">
+          <h4>可用模型测试与选择</h4>
+          {discoverState.kind === 'ready' && discoverState.report.total > 0 && <div className="model-discover-filters">
+            <button type="button" className={`model-discover-filter${onlyAvailable ? ' active' : ''}`}
+              disabled={availableModels.length === 0}
+              onClick={() => setOnlyAvailable(true)}>
+              仅看可用（{discoverState.report.availableCount}）
+            </button>
+            <button type="button" className={`model-discover-filter${!onlyAvailable ? ' active' : ''}`}
+              onClick={() => setOnlyAvailable(false)}>
+              全部（{discoverState.report.total}）
+            </button>
+          </div>}
+        </div>
+
+        {discoverState.kind === 'probing' && <p className="model-connection-note" role="status">
+          正在请求网关模型列表并并发测试每个模型的流式回复，请稍候…
+        </p>}
+
+        {discoverState.kind === 'error' && <p className="form-error" role="alert">{discoverState.message}</p>}
+
+        {discoverState.kind === 'ready' && <>
+          <p className="model-connection-note" role="status">
+            共发现 <strong>{discoverState.report.total}</strong> 个模型，已实测 <strong>{discoverState.report.tested}</strong> 个，
+            其中 <strong>{discoverState.report.availableCount}</strong> 个可用。
+            {discoverState.report.autoCompletedV1 && <> 已自动补全接口路径为 <code>{discoverState.report.resolvedBaseUrl}</code>。</>}
+          </p>
+          {discoverState.report.total === 0
+            ? <p className="model-connection-note">网关返回了空模型列表，请手动填写模型名称。</p>
+            : <ul className="model-discover-list">
+              {visibleModels.map((item) => {
+                const isSelected = modelName.trim() === item.id
+                const isCurrentActive = config.status.configured && config.status.model === item.id
+                const isAvailable = item.status === 'available'
+                const latency = formatLatency(item.latencyMs)
+                return <li key={item.id} className={`model-discover-item status-${item.status}${isSelected ? ' selected' : ''}`}>
+                  <div className="model-discover-info">
+                    <span className="model-discover-name"><bdi>{item.id}</bdi></span>
+                    <span className={`model-discover-badge status-${item.status}`}>
+                      {isAvailable ? `可用${latency ? ` · ${latency}` : ''}`
+                        : item.status === 'skipped' ? '未测活'
+                          : item.status === 'untested' ? '未测试'
+                            : `不可用${item.message ? ` · ${item.message}` : ''}`}
+                    </span>
+                    {isCurrentActive && <span className="model-discover-badge status-current">当前生效</span>}
+                  </div>
+                  <div className="model-discover-item-actions">
+                    <button type="button" className="button outline model-discover-btn" disabled={busy}
+                      onClick={() => setModelName(item.id)}>
+                      {isSelected ? '已选中' : '选中'}
+                    </button>
+                    {(isAvailable || item.status === 'untested' || item.status === 'skipped') && <button type="button" className="button primary model-discover-btn" disabled={busy}
+                      onClick={() => {
+                        const targetBase = discoverState.report.resolvedBaseUrl || baseUrl
+                        setBaseUrl(targetBase)
+                        setModelName(item.id)
+                        void applyConfig(targetBase, item.id)
+                      }}>
+                      选用并生效
+                    </button>}
+                  </div>
+                </li>
+              })}
+            </ul>}
+        </>}
+      </div>}
+    </form>}
     {config.kind === 'ready' && (config.status.configured ? <>
       {options.length > 1 && <div className="field model-connection-role">
         <label htmlFor={`${id}-role`}>模型用途</label>
@@ -95,7 +411,7 @@ function ConnectionDetails() {
         </select>
       </div>}
       <dl className="model-connection-settings">
-        <div><dt>模型</dt><dd><bdi>{modelInfo?.model || '未提供'}</bdi></dd></div>
+        <div><dt>当前模型</dt><dd><bdi>{modelInfo?.model || '未提供'}</bdi></dd></div>
         {generation
           ? <div><dt>图片质量</dt><dd><bdi>{selected?.imageQuality}</bdi></dd></div>
           : <div><dt>推理档</dt><dd><bdi>{modelInfo?.reasoningEffort || '默认'}</bdi></dd></div>}

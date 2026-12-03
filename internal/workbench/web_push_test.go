@@ -644,3 +644,59 @@ func TestWebPushServerDeliveryRetryExpiryDedupAndMigrationV70(t *testing.T) {
 		t.Fatalf("expected web_push_deliveries cleaned on project delete, got %d (%v)", remainingDeliveries, err)
 	}
 }
+
+func TestWebPushSameBatchShortCircuitsAfter410(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := t.Context()
+
+	var hits atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer gateway.Close()
+
+	project, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:  "wp-batch-410-proj",
+		Title:      "同批 410 短路测试",
+		TemplateID: "freeform",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		sampleP256dh = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+		sampleAuth   = "BTBZMqHH6r4Tts7J_aSIgg"
+	)
+	if _, _, err := store.upsertPushSubscription(ctx, gateway.URL+"/sub/gone", sampleP256dh, sampleAuth); err != nil {
+		t.Fatal(err)
+	}
+	for _, eventKey := range []string{"task:t-0:SUCCEEDED", "task:t-1:SUCCEEDED", "task:t-2:SUCCEEDED"} {
+		if inserted, err := store.enqueueWebPush(ctx, project.ProjectID, eventKey, map[string]any{"status": "SUCCEEDED"}); err != nil || inserted != 1 {
+			t.Fatalf("enqueue %s failed: inserted=%d err=%v", eventKey, inserted, err)
+		}
+	}
+
+	store.push.mu.Lock()
+	store.push.cfg = webPushConfig{
+		HTTPClient:    gateway.Client(),
+		fixtureClient: true,
+		MaxAttempts:   3,
+		RetryBackoff:  5 * time.Millisecond,
+	}
+	store.push.mu.Unlock()
+	if err := store.dispatchWebPushDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 HTTP request before short-circuiting same batch, got %d", hits.Load())
+	}
+	stats, err := store.readPushDeliveryStats(ctx)
+	if err != nil || stats.Pending != 0 || stats.Expired != 3 {
+		t.Fatalf("expected all 3 deliveries expired after 410, got %+v (%v)", stats, err)
+	}
+}

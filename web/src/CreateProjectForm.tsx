@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { t, useLocale } from './i18n'
-import { ProjectTemplatePicker } from './ProjectTemplatePicker'
+import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
+import type { ReviewDraftOptions } from './ProjectTemplatePicker'
 import { createProject, errorMessage, projectStartModeHelp, projectStartModeLabels } from './projects'
 import type { CreateProject, Project, ProjectStartMode, TemplateId } from './projects'
 import type { ProjectTemplate } from './projectTemplates'
@@ -28,6 +29,23 @@ export function CreateProjectForm({ templateItems, onCreated }: {
   const [preferredTemplate, setTemplate] = useState<TemplateId>('freeform')
   const [startMode, setStartMode] = useState<ProjectStartMode>('save_only')
   const [preferredContestId, setContestId] = useState('')
+  const reviewTemplate = templateItems.find((item) => item.id === 'automatic_review')
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraftOptions>(() => ({
+    maxRounds: String(reviewTemplate?.defaults.maxRounds ?? 4),
+    targetScore: String(reviewTemplate?.defaults.targetScore ?? 6),
+    reviewPrompt: reviewTemplate?.defaults.reviewPrompt ?? '',
+  }))
+  const reviewDraftEdited = useRef(false)
+
+  useEffect(() => {
+    if (!reviewTemplate || reviewDraftEdited.current) return
+    setReviewDraft({
+      maxRounds: String(reviewTemplate.defaults.maxRounds ?? 4),
+      targetScore: String(reviewTemplate.defaults.targetScore ?? 6),
+      reviewPrompt: reviewTemplate.defaults.reviewPrompt ?? '',
+    })
+  }, [reviewTemplate])
+
   const selectedTemplate = templateItems.find((item) => item.id === preferredTemplate) ?? templateItems[0]
   const template = selectedTemplate?.id
   const isWorkflowTemplate = selectedTemplate?.kind === 'workflow'
@@ -66,11 +84,23 @@ export function CreateProjectForm({ templateItems, onCreated }: {
     const payloadWorkflowOptions = payloadStartMode === 'start_workflow' && contest?.id
       ? { contestId: contest.id }
       : undefined
+    let payloadReviewOptions: CreateProject['reviewOptions']
+    if (template === 'automatic_review') {
+      const normalized = normalizeReviewDraft(reviewDraft)
+      if (!normalized) {
+        setSubmitError('请核对多轮审稿设置：轮次须为 1 至 10 的整数，目标分数须为 5 至 10 的整数，默认审稿提示词须在 16 KiB 以内。')
+        return
+      }
+      payloadReviewOptions = normalized
+    }
     // The same payload can be retried if the server stored it before the response was lost.
     const input: CreateProject = previous?.title === trimmed
       && previous.templateId === template
       && previous.startMode === payloadStartMode
       && previous.workflowOptions?.contestId === payloadWorkflowOptions?.contestId
+      && previous.reviewOptions?.maxRounds === payloadReviewOptions?.maxRounds
+      && previous.reviewOptions?.targetScore === payloadReviewOptions?.targetScore
+      && previous.reviewOptions?.reviewPrompt === payloadReviewOptions?.reviewPrompt
       ? previous
       : {
           requestId: newRequestId(),
@@ -78,6 +108,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
           templateId: template,
           startMode: payloadStartMode,
           workflowOptions: payloadWorkflowOptions,
+          reviewOptions: payloadReviewOptions,
         }
     attempt.current = input
     saving.current = true
@@ -93,6 +124,12 @@ export function CreateProjectForm({ templateItems, onCreated }: {
       setTemplate('freeform')
       setStartMode('save_only')
       setContestId('')
+      reviewDraftEdited.current = false
+      setReviewDraft({
+        maxRounds: String(reviewTemplate?.defaults.maxRounds ?? 4),
+        targetScore: String(reviewTemplate?.defaults.targetScore ?? 6),
+        reviewPrompt: reviewTemplate?.defaults.reviewPrompt ?? '',
+      })
       onCreated(project, launch)
     } catch (error) {
       setSubmitError(errorMessage(error))
@@ -125,6 +162,12 @@ export function CreateProjectForm({ templateItems, onCreated }: {
         {titleError && <p className="form-error" id="project-title-error" role="alert">{titleError}</p>}
       </div>
       <ProjectTemplatePicker id="project-template" items={templateItems} value={template} disabled={pending}
+        reviewDraft={reviewDraft}
+        onReviewDraftChange={(next) => {
+          reviewDraftEdited.current = true
+          setReviewDraft(next)
+          setSubmitError('')
+        }}
         onChange={(next) => {
           setTemplate(next)
           setTitleError('')

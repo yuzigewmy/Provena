@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -50,6 +51,10 @@ type HandlerConfig struct {
 	WebPushSubject              string
 	WebPushHTTPClient           *http.Client
 	DocxRenderer                string
+	ModelBaseURL                string
+	ModelHasAPIKey              bool
+	OnModelConfigUpdate         func(ModelConfigInput) (modelConnectionInfo, int, string, string)
+	OnModelDiscover             func(context.Context, ModelDiscoverInput) (ModelDiscoverResult, int, string, string)
 	literature                  literatureSource
 }
 
@@ -265,6 +270,18 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 				writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择启动本轮工作流所用的模型。")
 				return
 			}
+		}
+		if input.ReviewOptions != nil {
+			if input.TemplateID != "automatic_review" {
+				writeError(w, http.StatusBadRequest, "INVALID_INPUT", "仅多轮审稿模板支持设置默认审稿参数。")
+				return
+			}
+			normalized, ok := normalizeProjectReviewDefaults(*input.ReviewOptions)
+			if !ok {
+				writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请核对 1 至 10 轮、5 至 10 分的目标分数和 16 KiB 以内的默认审稿提示词。")
+				return
+			}
+			input.ReviewOptions = &normalized
 		}
 
 		project, run, created, err := s.createProjectWithWorkflow(r.Context(), input, model != nil, models)

@@ -21,7 +21,7 @@ import (
 
 const (
 	workspaceDatabase      = "projects.sqlite3"
-	workspaceSchemaVersion = 71
+	workspaceSchemaVersion = 72
 	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
@@ -41,9 +41,10 @@ type Project struct {
 	Goal            string `json:"goal,omitempty"`
 	Deliverables    string `json:"deliverables,omitempty"`
 	DefaultTurnMode string `json:"defaultTurnMode"`
-	MaxModelRuns    int    `json:"maxModelRuns"`
-	MaxOutputTokens int    `json:"maxOutputTokens"`
-	ModelRunsUsed   int    `json:"modelRunsUsed"`
+	MaxModelRuns    int                   `json:"maxModelRuns"`
+	MaxOutputTokens int                   `json:"maxOutputTokens"`
+	ModelRunsUsed   int                   `json:"modelRunsUsed"`
+	ReviewOptions   projectReviewDefaults `json:"reviewOptions,omitzero"`
 }
 
 const (
@@ -53,11 +54,12 @@ const (
 )
 
 type createProjectInput struct {
-	RequestID       string           `json:"requestId"`
-	Title           string           `json:"title"`
-	TemplateID      string           `json:"templateId"`
-	StartMode       string           `json:"startMode,omitempty"`
-	WorkflowOptions *workflowRequest `json:"workflowOptions,omitempty"`
+	RequestID       string                 `json:"requestId"`
+	Title           string                 `json:"title"`
+	TemplateID      string                 `json:"templateId"`
+	StartMode       string                 `json:"startMode,omitempty"`
+	WorkflowOptions *workflowRequest       `json:"workflowOptions,omitempty"`
+	ReviewOptions   *projectReviewDefaults `json:"reviewOptions,omitempty"`
 }
 
 type projectCreateLaunchReceipt struct {
@@ -514,6 +516,11 @@ func migrate(db *sql.DB, target int) error {
 			return err
 		}
 	}
+	if version < 72 && target >= 72 {
+		if _, err := tx.Exec(automaticReviewScoreAndDefaultsSchema); err != nil {
+			return err
+		}
+	}
 	if err := recoverDraftPlans(tx); err != nil {
 		return err
 	}
@@ -677,6 +684,14 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 		return Project{}, nil, false, err
 	}
 	if inserted == 1 {
+		if input.ReviewOptions != nil {
+			if err := saveProjectReviewDefaultsInTx(ctx, tx, project.ProjectID, *input.ReviewOptions); err != nil {
+				return Project{}, nil, false, err
+			}
+			project.ReviewOptions = *input.ReviewOptions
+		} else if project.TemplateID == "automatic_review" {
+			project.ReviewOptions = defaultProjectReviewDefaults()
+		}
 		var launchedRun *WorkflowRun
 		if startMode == projectStartWorkflow {
 			wfReq := projectCreateWorkflowRequest(input, models)
@@ -726,6 +741,12 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 	if err != nil {
 		return Project{}, nil, false, err
 	}
+	if project.TemplateID == "automatic_review" {
+		project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, tx, project.ProjectID)
+		if err != nil {
+			return Project{}, nil, false, err
+		}
+	}
 
 	var payloadJSON string
 	receiptErr := tx.QueryRowContext(ctx, `SELECT payload_json FROM project_events
@@ -772,6 +793,12 @@ func (s *Store) getProject(ctx context.Context, id string) (Project, error) {
 		return Project{}, err
 	}
 	project.ModelRunsUsed = used
+	if project.TemplateID == "automatic_review" {
+		project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, s.db, id)
+		if err != nil {
+			return Project{}, err
+		}
+	}
 	return project, nil
 }
 
