@@ -895,22 +895,28 @@ func (s *Store) dispatchWebPushDeliveries(ctx context.Context) error {
 		return err
 	}
 
+	expiredSubs := make(map[string]bool)
 	for _, item := range pending {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.deliverOneWebPush(ctx, cfg, item)
+		if expiredSubs[item.subscriptionID] {
+			item.active = false
+		}
+		if s.deliverOneWebPush(ctx, cfg, item) {
+			expiredSubs[item.subscriptionID] = true
+		}
 	}
 	return nil
 }
 
-func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item pendingPushDelivery) {
+func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item pendingPushDelivery) bool {
 	nowStr := func() string { return time.Now().UTC().Format(createdAtLayout) }
 	if !item.active {
 		_, _ = s.db.ExecContext(ctx, `UPDATE web_push_deliveries
 			SET status = ?, last_error = 'subscription inactive', updated_at = ?
 			WHERE delivery_id = ?`, webPushDeliveryExpired, nowStr(), item.deliveryID)
-		return
+		return false
 	}
 
 	fail := func(message string) {
@@ -921,12 +927,12 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 	endpoint, ok := webPushDeliveryEndpoint(item.endpoint, cfg.fixtureClient)
 	if !ok {
 		fail("unsupported browser push endpoint")
-		return
+		return false
 	}
 	payload, err := encryptWebPushPayload([]byte(item.payloadJSON), item.p256dh, item.auth)
 	if err != nil {
 		fail(err.Error())
-		return
+		return false
 	}
 
 	var authHeader string
@@ -934,14 +940,14 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 		authHeader, err = signVAPIDAuthHeader(endpoint, cfg.Subject, cfg.PublicKey, cfg.PrivateKey, time.Now().UTC())
 		if err != nil {
 			fail(err.Error())
-			return
+			return false
 		}
 	}
 
 	attempts := item.attempts
 	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		attempts++
 		reqCtx, cancel := context.WithTimeout(ctx, defaultWebPushHTTPTimeout)
@@ -951,7 +957,7 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 			_, _ = s.db.ExecContext(ctx, `UPDATE web_push_deliveries
 				SET status = ?, attempts = ?, last_error = ?, updated_at = ?
 				WHERE delivery_id = ?`, webPushDeliveryFailed, attempts, err.Error(), nowStr(), item.deliveryID)
-			return
+			return false
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Content-Encoding", "aes128gcm")
@@ -974,7 +980,7 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 			if attempt < cfg.MaxAttempts && sleepWithContext(ctx, cfg.RetryBackoff*time.Duration(attempt)) {
 				continue
 			}
-			return
+			return false
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		_ = resp.Body.Close()
@@ -987,13 +993,13 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 			_, _ = s.db.ExecContext(ctx, `UPDATE web_push_deliveries
 				SET status = ?, attempts = ?, http_status = ?, last_error = '', updated_at = ?, delivered_at = ?
 				WHERE delivery_id = ?`, webPushDeliverySent, attempts, code, ts, ts, item.deliveryID)
-			return
+			return false
 		case code == http.StatusNotFound || code == http.StatusGone:
 			_, _ = s.db.ExecContext(ctx, `UPDATE push_subscriptions SET active = 0 WHERE subscription_id = ?`, item.subscriptionID)
 			_, _ = s.db.ExecContext(ctx, `UPDATE web_push_deliveries
 				SET status = ?, attempts = ?, http_status = ?, last_error = ?, updated_at = ?
 				WHERE delivery_id = ?`, webPushDeliveryExpired, attempts, code, fmt.Sprintf("push endpoint returned HTTP %d", code), ts, item.deliveryID)
-			return
+			return true
 		case code == http.StatusTooManyRequests || code >= 500:
 			status := webPushDeliveryPending
 			if attempt >= cfg.MaxAttempts {
@@ -1005,14 +1011,15 @@ func (s *Store) deliverOneWebPush(ctx context.Context, cfg webPushConfig, item p
 			if attempt < cfg.MaxAttempts && sleepWithContext(ctx, cfg.RetryBackoff*time.Duration(attempt)) {
 				continue
 			}
-			return
+			return false
 		default:
 			_, _ = s.db.ExecContext(ctx, `UPDATE web_push_deliveries
 				SET status = ?, attempts = ?, http_status = ?, last_error = ?, updated_at = ?
 				WHERE delivery_id = ?`, webPushDeliveryFailed, attempts, code, fmt.Sprintf("push endpoint returned HTTP %d", code), ts, item.deliveryID)
-			return
+			return false
 		}
 	}
+	return false
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {

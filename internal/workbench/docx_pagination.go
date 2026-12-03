@@ -246,6 +246,7 @@ $doc = $null
 try {
     try { $app = New-Object -ComObject KWPS.Application } catch { $app = New-Object -ComObject Word.Application }
     $app.Visible = $false
+    try { $app.DisplayAlerts = 0 } catch {}
     $doc = $app.Documents.Open($env:RESEARCH_DOCX_IN, $false, $true)
     $doc.ExportAsFixedFormat($env:RESEARCH_DOCX_OUT, 17)
 } finally {

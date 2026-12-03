@@ -279,7 +279,15 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 		}
 		choice := event.Choices[0]
 		if toolName != "" {
-			if len(event.Choices) != 1 || choice.Index != 0 || finishReason != "" {
+			if len(event.Choices) != 1 || choice.Index != 0 {
+				return nil, errInvalidToolCall
+			}
+			if finishReason != "" {
+				trimmedTools := bytes.TrimSpace(choice.Delta.ToolCalls)
+				emptyTools := len(trimmedTools) == 0 || bytes.Equal(trimmedTools, []byte("null")) || bytes.Equal(trimmedTools, []byte("[]"))
+				if choice.Delta.Content == "" && emptyTools && choice.FinishReason == "" {
+					continue
+				}
 				return nil, errInvalidToolCall
 			}
 			if err := call.addFragments(toolName, choice.Delta.ToolCalls); err != nil {

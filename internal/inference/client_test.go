@@ -87,6 +87,8 @@ func TestChatStreamWithOptionalTool(t *testing.T) {
 		fail   bool
 	}{
 		{name: "text and fragmented tool", events: []string{first, rest, toolFinish, `{"choices":[]}`, done}, args: expected},
+		{name: "trailing empty usage choice", events: []string{first, rest, toolFinish, `{"choices":[{"index":0,"delta":{},"finish_reason":null}]}`, `{"choices":[{"index":0,"delta":{"tool_calls":null},"finish_reason":null}]}`, done}, args: expected},
+		{name: "trailing content after finish", events: []string{first, rest, toolFinish, `{"choices":[{"index":0,"delta":{"content":"extra"},"finish_reason":null}]}`, done}, fail: true},
 		{name: "text only", events: []string{stop, done}},
 		{name: "missing DONE", events: []string{first, rest, toolFinish}, fail: true},
 		{name: "missing tool finish", events: []string{first, rest, done}, fail: true},
