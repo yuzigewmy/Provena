@@ -680,31 +680,53 @@ export function subscribeProjectEvents({
           }
         }
 
-        while (!signal.aborted) {
-          const { value, done } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          let newlineIndex = buffer.indexOf('\n')
-          while (newlineIndex !== -1) {
-            const rawLine = buffer.slice(0, newlineIndex)
-            buffer = buffer.slice(newlineIndex + 1)
-            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-            if (line === '') {
-              dispatchFrame()
-            } else if (!line.startsWith(':')) {
-              const colonIndex = line.indexOf(':')
-              const field = colonIndex === -1 ? line : line.slice(0, colonIndex)
-              let fieldValue = colonIndex === -1 ? '' : line.slice(colonIndex + 1)
-              if (fieldValue.startsWith(' ')) fieldValue = fieldValue.slice(1)
-              if (field === 'event') currentEvent = fieldValue
-              else if (field === 'id') currentId = fieldValue
-              else if (field === 'data') dataLines.push(fieldValue)
-            }
-            newlineIndex = buffer.indexOf('\n')
+        const processLine = (rawLine: string) => {
+          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+          if (line === '') {
+            dispatchFrame()
+          } else if (!line.startsWith(':')) {
+            const colonIndex = line.indexOf(':')
+            const field = colonIndex === -1 ? line : line.slice(0, colonIndex)
+            let fieldValue = colonIndex === -1 ? '' : line.slice(colonIndex + 1)
+            if (fieldValue.startsWith(' ')) fieldValue = fieldValue.slice(1)
+            if (field === 'event') currentEvent = fieldValue
+            else if (field === 'id') currentId = fieldValue
+            else if (field === 'data') dataLines.push(fieldValue)
           }
         }
-        if (buffer.length > 0 && !signal.aborted) {
-          dispatchFrame()
+
+        try {
+          while (!signal.aborted) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            let newlineIndex = buffer.indexOf('\n')
+            while (newlineIndex !== -1) {
+              const rawLine = buffer.slice(0, newlineIndex)
+              buffer = buffer.slice(newlineIndex + 1)
+              processLine(rawLine)
+              newlineIndex = buffer.indexOf('\n')
+            }
+          }
+          if (!signal.aborted) {
+            buffer += decoder.decode()
+            let newlineIndex = buffer.indexOf('\n')
+            while (newlineIndex !== -1) {
+              const rawLine = buffer.slice(0, newlineIndex)
+              buffer = buffer.slice(newlineIndex + 1)
+              processLine(rawLine)
+              newlineIndex = buffer.indexOf('\n')
+            }
+            if (buffer.length > 0) {
+              processLine(buffer)
+              buffer = ''
+            }
+            if (dataLines.length > 0) {
+              dispatchFrame()
+            }
+          }
+        } finally {
+          void reader.cancel().catch(() => {})
         }
         if (signal.aborted) return
       } catch (cause: unknown) {

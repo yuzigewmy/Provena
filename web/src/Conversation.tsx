@@ -63,13 +63,33 @@ function readAttempt(key: string): TurnInput | null {
   }
 }
 
-function readModelPreference(key: string): ConversationModelId | undefined {
+function readSessionItem(key: string): string | null {
   try {
-    const value = sessionStorage.getItem(key)
-    return isConversationModelId(value) ? value : undefined
+    return sessionStorage.getItem(key)
   } catch {
-    return undefined
+    return null
   }
+}
+
+function writeSessionItem(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    // Live draft and retry state still work when session storage is unavailable or full.
+  }
+}
+
+function removeSessionItem(key: string) {
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // Ignore storage removal errors when session storage is restricted.
+  }
+}
+
+function readModelPreference(key: string): ConversationModelId | undefined {
+  const value = readSessionItem(key)
+  return isConversationModelId(value) ? value : undefined
 }
 
 function matchesSentReference(input: TurnInput, reference: TurnReference) {
@@ -162,7 +182,7 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
   const [modelOptions, setModelOptions] = useState<ConversationModelOption[]>([])
   const [preferredModelId, setPreferredModelId] = useState(() => readModelPreference(modelPreferenceKey))
   const [attempt, setAttempt] = useState(() => readAttempt(attemptKey))
-  const [draft, setDraft] = useState(() => sessionStorage.getItem(draftKey) ?? attempt?.text ?? '')
+  const [draft, setDraft] = useState(() => readSessionItem(draftKey) ?? attempt?.text ?? '')
   const [modeOverride, setModeOverride] = useState<TurnMode>()
   const [loading, setLoading] = useState(true)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -186,7 +206,7 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
 
   function discardAttempt() {
     setAttempt(null)
-    sessionStorage.removeItem(attemptKey)
+    removeSessionItem(attemptKey)
   }
 
   function discardAttemptKeepingDraft() {
@@ -200,16 +220,12 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     setPreferredModelId(modelId)
     if (attempt) discardAttemptKeepingDraft()
     setError('')
-    try {
-      sessionStorage.setItem(modelPreferenceKey, modelId)
-    } catch {
-      // The selection still applies while this project is open.
-    }
+    writeSessionItem(modelPreferenceKey, modelId)
   }
 
   function finishAttempt(input: TurnInput) {
     discardAttempt()
-    if (sessionStorage.getItem(draftKey) === input.text) sessionStorage.removeItem(draftKey)
+    if (readSessionItem(draftKey) === input.text) removeSessionItem(draftKey)
     setDraft((current) => current === input.text ? '' : current)
     setModeOverride(undefined)
     if (input.referenceIds?.length) onClearReferences((reference) => matchesSentReference(input, reference))
@@ -271,7 +287,12 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
       }
     }
     source.onmessage = (message) => {
-      const event = JSON.parse(message.data) as TurnEvent
+      let event: TurnEvent
+      try {
+        event = JSON.parse(message.data) as TurnEvent
+      } catch {
+        return
+      }
       setTurns((items) => items.map((turn) => {
         if (turn.turnId !== streamId || turn.status !== 'RUNNING' || event.seq <= turn.afterSeq) return turn
         if (event.kind === 'delta') return { ...turn, answer: turn.answer + event.text, afterSeq: event.seq }
@@ -320,7 +341,7 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
       manuscriptSelections: selections.length > 1 ? selections : undefined,
     }
     setAttempt(input)
-    sessionStorage.setItem(attemptKey, JSON.stringify(input))
+    writeSessionItem(attemptKey, JSON.stringify(input))
     const controller = new AbortController()
     submission.current = controller
     setSending(true)
@@ -388,7 +409,7 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
   }
 
   function updateDraft(text: string) {
-    sessionStorage.setItem(draftKey, text)
+    writeSessionItem(draftKey, text)
     setDraft(text)
   }
 

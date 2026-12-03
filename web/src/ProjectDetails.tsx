@@ -279,8 +279,12 @@ export function ProjectDetails({
   }
 
   useEffect(() => {
-    if (references.length) sessionStorage.setItem(referenceKey, JSON.stringify(references))
-    else sessionStorage.removeItem(referenceKey)
+    try {
+      if (references.length) sessionStorage.setItem(referenceKey, JSON.stringify(references))
+      else sessionStorage.removeItem(referenceKey)
+    } catch {
+      // The selected references remain available when session storage is restricted.
+    }
   }, [referenceKey, references])
 
   useEffect(() => {
