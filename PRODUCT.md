@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Academic researchers, graduate students, lab engineers, and competition teams using Research-Agent as a local-first web workbench during multi-hour focus sessions — drafting papers, managing PDFs and citations, executing statistical analyses and restricted scripts, running multi-step workflows, and exporting publication-ready Word/LaTeX deliverables.
+Academic researchers, graduate students, lab engineers, and competition teams using Provena as a local-first web workbench during multi-hour focus sessions — drafting papers, managing PDFs and citations, executing statistical analyses and restricted scripts, running multi-step workflows, and exporting publication-ready Word/LaTeX deliverables.
 
 ## Product Purpose
 

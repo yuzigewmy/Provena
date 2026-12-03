@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Research-Agent Design System (OKLCH, Light-First + Obsidian Dark)
+   Provena Design System (OKLCH, Light-First + Obsidian Dark)
    Three-Pane Modern Workbench — Linear / Notion / Cursor Discipline
    ========================================================================== */
 
@@ -436,8 +436,9 @@ textarea[readonly] {
   inline-size: 1.625rem;
   block-size: 1.625rem;
   border-radius: var(--radius-sm);
-  background: var(--primary);
-  color: var(--primary-ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
   flex-shrink: 0;
 }
 .sidebar-create-wrap {

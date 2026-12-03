@@ -1,4 +1,4 @@
-/* Service Worker for Research Workbench background notifications */
+/* Service Worker for Provena background notifications */
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -35,7 +35,7 @@ self.addEventListener('push', (event) => {
 
   const title = typeof payload.title === 'string' && payload.title.trim()
     ? payload.title.trim()
-    : '研究工作台'
+    : 'Provena'
   const body = typeof payload.body === 'string' && payload.body.trim()
     ? payload.body.trim()
     : '收到一条新的研究任务通知，点击查看详情。'
