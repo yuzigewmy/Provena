@@ -530,6 +530,40 @@ func TestWave3BStructuredPreview(t *testing.T) {
 		t.Fatalf("unexpected tar.gz structured preview: %+v", tgzPrev)
 	}
 
+	// 2b. Oversized tar.gz decompressed stream (gzip bomb) must be rejected without hanging.
+	var bombBuf bytes.Buffer
+	bombGz := gzip.NewWriter(&bombBuf)
+	bombTar := tar.NewWriter(bombGz)
+	bombChunk := make([]byte, 1<<20)
+	const bombMiB = 18
+	if err := bombTar.WriteHeader(&tar.Header{Name: "bomb.bin", Mode: 0o644, Size: bombMiB << 20}); err != nil {
+		t.Fatal(err)
+	}
+	for range bombMiB {
+		if _, err := bombTar.Write(bombChunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bombTar.WriteHeader(&tar.Header{Name: "after.txt", Mode: 0o644, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bombTar.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	_ = bombTar.Close()
+	_ = bombGz.Close()
+
+	bombMat, _, err := store.saveMaterial(ctx, proj.ProjectID, "bomb.tar.gz", bytes.NewReader(bombBuf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet,
+		"http://127.0.0.1"+projectsPath+"/"+proj.ProjectID+"/materials/"+bombMat.MaterialID+"/structured-preview", nil))
+	if res.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected oversized tar.gz preview to be rejected with 422, got %d %s", res.Code, res.Body)
+	}
+
 	// 3. LaTeX (.tex) preview.
 	texContent := "\\documentclass{article}\n\\begin{document}\nHello LaTeX\n\\end{document}\n"
 	texMat, _, err := store.saveMaterial(ctx, proj.ProjectID, "template.tex", strings.NewReader(texContent))

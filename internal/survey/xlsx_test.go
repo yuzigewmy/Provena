@@ -3,6 +3,7 @@ package survey
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,40 @@ func TestWorkbookSheetAndTextLimits(t *testing.T) {
 	)
 	if _, err := AnalyzeWorkbook(bytes.NewReader(workbook), int64(len(workbook)), Options{Sheet: "Samples"}); err == nil || !strings.Contains(err.Error(), "解码后的答卷文本") {
 		t.Fatalf("repeated references to an oversized shared string total: %v", err)
+	}
+}
+
+func TestXLSXOpenRejectsForgedUncompressedSize(t *testing.T) {
+	const actualSize = 2 << 20
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("response.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Repeat([]byte("a"), actualSize)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a forged ZIP header claiming a tiny uncompressed size below the part limit.
+	zr.File[0].UncompressedSize64 = 16
+	rc, err := (xlsxArchive{"response.xml": zr.File[0]}).open("response.xml", maxXLSXMetadata)
+	if err != nil {
+		t.Fatalf("open failed unexpectedly: %v", err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err == nil {
+		t.Fatalf("expected error on forged uncompressed size, got %d bytes", len(data))
+	}
+	if len(data) > 64 {
+		t.Fatalf("expected archive/zip to abort early before inflating bomb, read %d bytes", len(data))
 	}
 }
 

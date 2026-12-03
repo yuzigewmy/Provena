@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -972,5 +973,42 @@ func TestLatexRealXeLaTeXDeliveryWithImageCiteTOC(t *testing.T) {
 	if download.Code != http.StatusOK || download.Header().Get("X-Artifact-ID") != resp.ArtifactID ||
 		download.Header().Get("X-PDF-SHA256") != resp.PdfSHA256 || !bytes.Equal(download.Body.Bytes(), pdfData) {
 		t.Fatalf("latest PDF download changed after failed compiles: status=%d headers=%v", download.Code, download.Header())
+	}
+}
+
+func TestLatexCompileEnforcesParanoidFileAccessEnv(t *testing.T) {
+	t.Setenv("openin_any", "a")
+	t.Setenv("openout_any", "a")
+	envLog := filepath.Join(t.TempDir(), "tex-env.log")
+	stub := createLatexStubScript(t, "fake-xelatex",
+		fmt.Sprintf("echo xelatex:%%openin_any%%:%%openout_any%%>>%q\r\necho \\citation{k1}>main.aux\r\necho %%%%PDF-1.4 ok>main.pdf", envLog),
+		fmt.Sprintf("printf 'xelatex:%%s:%%s\\n' \"$openin_any\" \"$openout_any\" >> %q\nprintf '%%s\\n' '\\citation{k1}' > main.aux\nprintf '%%%%PDF-1.4 ok' > main.pdf", envLog),
+	)
+	bibName, bibBody := "bibtex", fmt.Sprintf("#!/bin/sh\nprintf 'bibtex:%%s:%%s\\n' \"$openin_any\" \"$openout_any\" >> %q\nprintf 'ok' > main.bbl\n", envLog)
+	if runtime.GOOS == "windows" {
+		bibName, bibBody = "bibtex.cmd", fmt.Sprintf("@echo off\r\necho bibtex:%%openin_any%%:%%openout_any%%>>%q\r\necho ok>main.bbl\r\n", envLog)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(stub), bibName), []byte(bibBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(stub))
+
+	pdf, diags, err := compileLatexSource(t.Context(), stub, `\cite{k1}`, "@misc{k1, title={T}}", nil)
+	if err != nil || len(pdf) == 0 {
+		t.Fatalf("compile failed: err=%v diags=%+v", err, diags)
+	}
+	logged, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected xelatex and bibtex env logs, got %q", string(logged))
+	}
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if !strings.HasSuffix(line, ":p:p") {
+			t.Fatalf("expected paranoid TeX env (p:p), got %q", line)
+		}
 	}
 }

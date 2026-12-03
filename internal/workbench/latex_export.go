@@ -773,6 +773,9 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 		}
 	}
 
+	// 限制 TeX/BibTeX 仅能读写临时编译目录内的相对路径，禁止通过公式或代码块逃逸读取宿主机任意文件。
+	texEnv := append(os.Environ(), "openin_any=p", "openout_any=p")
+
 	runTexPass := func() (string, error) {
 		// 严格禁止 -shell-escape，强制传入 -no-shell-escape。
 		cmd := exec.CommandContext(ctx, latexBin,
@@ -783,6 +786,7 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 			texPath,
 		)
 		cmd.Dir = tmpDir
+		cmd.Env = texEnv
 		var combined bytes.Buffer
 		cmd.Stdout = &combined
 		cmd.Stderr = &combined
@@ -839,6 +843,7 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 		}
 		bibCmd := exec.CommandContext(ctx, bibtexBin, "main")
 		bibCmd.Dir = tmpDir
+		bibCmd.Env = texEnv
 		if err := bibCmd.Run(); err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return bibFailure("BibTeX 处理参考文献超时，已中止 PDF 编译。")
