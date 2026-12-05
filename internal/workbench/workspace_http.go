@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -135,6 +137,20 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "check project before word extract", err)
 		return
 	}
+	if targetPath := r.URL.Query().Get("path"); targetPath != "" {
+		if !validWorkspacePath(targetPath) {
+			writeError(w, http.StatusBadRequest, "INVALID_PATH", "请输入项目内的相对路径，例如 paper/main.md。")
+			return
+		}
+		if _, err := s.workspaceFile(r.Context(), projectID, targetPath); err == nil {
+			writeError(w, http.StatusConflict, "REVISION_CONFLICT", "同名稿件已存在，请更换文件名后重新导入。")
+			return
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			writeStoreError(w, "check target path before word extract", err)
+			return
+		}
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWordImportBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -149,14 +165,33 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "EMPTY_DOCUMENT", "上传的 Word 文件为空。")
 		return
 	}
-	result, err := wordread.ToMarkdown(r.Context(), bytes.NewReader(raw), int64(len(raw)), maxWorkspaceText, func(filename string, data []byte) (string, string, error) {
-		material, _, saveErr := s.saveMaterial(r.Context(), projectID, filename, bytes.NewReader(data))
+	var createdMaterials []string
+	rollbackMaterials := func() {
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), taskDBLimit)
+		defer stop()
+		for _, id := range createdMaterials {
+			_ = s.deleteMaterial(cleanupCtx, projectID, id)
+		}
+	}
+	result, err := wordread.ToMarkdown(r.Context(), bytes.NewReader(raw), int64(len(raw)), maxWorkspaceText-1, func(filename string, data []byte) (string, string, error) {
+		format := materialImageType(filename)
+		if format == "" || len(data) == 0 || len(data) > maxMaterialImageBytes {
+			return "", "", errMaterialImage
+		}
+		if valErr := validateMaterialImage(r.Context(), format, data); valErr != nil {
+			return "", "", valErr
+		}
+		material, created, saveErr := s.saveMaterial(r.Context(), projectID, filename, bytes.NewReader(data))
 		if saveErr != nil {
 			return "", "", saveErr
+		}
+		if created {
+			createdMaterials = append(createdMaterials, material.MaterialID)
 		}
 		return "material:" + material.MaterialID, "", nil
 	})
 	if err != nil {
+		rollbackMaterials()
 		if errors.Is(err, wordread.ErrDocument) {
 			writeError(w, http.StatusUnprocessableEntity, "INVALID_WORD_DOCUMENT", "无法解析此 Word 文件，请确认是有效的 .docx 或 .dotx 文档。")
 			return
@@ -166,6 +201,7 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 	}
 	text := strings.TrimSpace(result.Markdown)
 	if text == "" {
+		rollbackMaterials()
 		writeError(w, http.StatusUnprocessableEntity, "EMPTY_DOCUMENT", "Word 文档中未提取到可编辑的文本、公式或图片内容。")
 		return
 	}
@@ -229,6 +265,7 @@ func (s *Store) writeWorkspaceText(w http.ResponseWriter, file WorkspaceFile, er
 }
 
 func (s *Store) handleSaveWorkspace(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	var input struct {
 		Path       string  `json:"path"`
 		Content    *string `json:"content"`

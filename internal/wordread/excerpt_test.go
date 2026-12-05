@@ -5,6 +5,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -112,4 +116,91 @@ func wordZIP(t *testing.T, document string) *bytes.Reader {
 		t.Fatal(err)
 	}
 	return bytes.NewReader(buf.Bytes())
+}
+
+func TestToMarkdownImageHandlingAndFallback(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var pngBuf, gifBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := gif.Encode(&gifBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("word/_rels/document.xml.rels", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Target="/word/media/img1.png"/>
+  <Relationship Id="rId2" Target="media/img2.gif"/>
+  <Relationship Id="rId3" Target="media/img3.webp"/>
+  <Relationship Id="rId4" Target="media/img4.png"/>
+</Relationships>`))
+	add("word/media/img1.png", pngBuf.Bytes())
+	add("word/media/img2.gif", gifBuf.Bytes())
+	add("word/media/img3.webp", []byte("RIFFxxxxWEBPVP8 "))
+	add("word/media/img4.png", pngBuf.Bytes())
+	add("word/document.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:v="urn:schemas-microsoft-com:vml">
+  <w:body>
+    <w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>
+    <w:p><w:r>
+      <mc:AlternateContent>
+        <mc:Choice Requires="wps"><w:t></w:t></mc:Choice>
+        <mc:Fallback><w:pict><v:shape><v:imagedata id="_x0000_i1" r:id="rId2"/></v:shape></w:pict></mc:Fallback>
+      </mc:AlternateContent>
+    </w:r></w:p>
+    <w:p><w:r><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r></w:p>
+    <w:p><w:r><w:drawing><a:blip r:embed="rId4"/></w:drawing></w:r></w:p>
+  </w:body>
+</w:document>`))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var savedNames []string
+	res, err := ToMarkdown(context.Background(), bytes.NewReader(buf.Bytes()), int64(buf.Len()), 64<<10, func(filename string, data []byte) (string, string, error) {
+		savedNames = append(savedNames, filename)
+		if len(savedNames) == 3 {
+			return "", "", errors.New("save rejected")
+		}
+		if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+			t.Errorf("saved image %s is not valid PNG: %v", filename, err)
+		}
+		return "material:mat-" + filename, "", nil
+	})
+	if err != nil {
+		t.Fatalf("ToMarkdown failed: %v", err)
+	}
+	if res.ImageCount != 2 {
+		t.Fatalf("ImageCount = %d, want 2 (only succeeded saves); markdown:\n%s", res.ImageCount, res.Markdown)
+	}
+	if strings.Join(savedNames, ",") != "word-figure-01.png,word-figure-02.png,word-figure-03.png" {
+		t.Fatalf("unexpected saveImage calls: %v", savedNames)
+	}
+	for _, want := range []string{
+		"![图 1](material:mat-word-figure-01.png)",
+		"![图 2](material:mat-word-figure-02.png)",
+		"［嵌入图形（webp 格式，建议转为 PNG/JPG 后上传）］",
+		"［嵌入图形（未通过图片预览校验，建议转为 8 MiB 且 400 万像素以内的静态 PNG/JPG 后上传）］",
+	} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Fatalf("markdown missing %q:\n%s", want, res.Markdown)
+		}
+	}
 }
