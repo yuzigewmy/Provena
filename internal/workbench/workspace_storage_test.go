@@ -66,3 +66,70 @@ func TestWorkspaceStorageReportsManagedFileSizes(t *testing.T) {
 		t.Fatalf("workspace storage did not measure the database and single stored object: %+v", usage)
 	}
 }
+
+func TestWorkspaceStorageAndCacheClearCoversAllCaches(t *testing.T) {
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := t.Context()
+
+	digest := strings.Repeat("a", 64)
+	cacheFiles := map[string][]byte{
+		filepath.Join(directory, softwarePDFCacheDirectory, digest+softwarePDFCacheSuffix): []byte("%PDF-1.4 software"),
+		filepath.Join(directory, wordVariantCacheDir, digest+".docx"):                      []byte("PK\x03\x04wordcache"),
+		filepath.Join(directory, docxPagesCacheDir, digest+".pdf"):                         []byte("%PDF-1.4 docxpages"),
+	}
+	var wantBytes int64
+	for path, data := range cacheFiles {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantBytes += int64(len(data))
+	}
+
+	handler := NewHandler(store, nil, HandlerConfig{})
+	getUsage := func() workspaceStorage {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/api/v1/workspace-storage", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET workspace-storage = %d: %s", rec.Code, rec.Body)
+		}
+		var out workspaceStorage
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	before := getUsage()
+	if before.CacheBytes != wantBytes || before.CacheCount != len(cacheFiles) || before.CacheUnavailable {
+		t.Fatalf("unexpected cache usage before clear: %+v (want bytes=%d count=%d)", before, wantBytes, len(cacheFiles))
+	}
+
+	clearRec := httptest.NewRecorder()
+	handler.ServeHTTP(clearRec, httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/v1/workspace-cache/clear", nil))
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("POST workspace-cache/clear = %d: %s", clearRec.Code, clearRec.Body)
+	}
+	var cleared struct {
+		RemovedCount int   `json:"removedCount"`
+		RemovedBytes int64 `json:"removedBytes"`
+	}
+	if err := json.Unmarshal(clearRec.Body.Bytes(), &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.RemovedCount != len(cacheFiles) || cleared.RemovedBytes != wantBytes {
+		t.Fatalf("unexpected cache clear result: %+v (want count=%d bytes=%d)", cleared, len(cacheFiles), wantBytes)
+	}
+	after := getUsage()
+	if after.CacheBytes != 0 || after.CacheCount != 0 {
+		t.Fatalf("expected zero cache after clear, got %+v", after)
+	}
+}

@@ -234,7 +234,12 @@ func renderDocxToPDF(ctx context.Context, mode, resolved string, docxBytes []byt
 	var expectedPDF string
 	switch mode {
 	case "libreoffice":
-		cmd = exec.CommandContext(renderCtx, resolved, "--headless", "--convert-to", "pdf", "--outdir", tmpDir, inputPath)
+		profilePath := filepath.ToSlash(filepath.Join(tmpDir, "lo-profile"))
+		if !strings.HasPrefix(profilePath, "/") {
+			profilePath = "/" + profilePath
+		}
+		profileArg := "-env:UserInstallation=" + (&url.URL{Scheme: "file", Path: profilePath}).String()
+		cmd = exec.CommandContext(renderCtx, resolved, profileArg, "--headless", "--convert-to", "pdf", "--outdir", tmpDir, inputPath)
 		expectedPDF = filepath.Join(tmpDir, "input.pdf")
 	case "wps-com":
 		if runtime.GOOS != "windows" {

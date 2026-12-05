@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestComputeWorkerUpgradesExistingReceipts(t *testing.T) {
@@ -194,5 +195,55 @@ func TestComputeWorkerKeepsJobAndResultAcrossRestart(t *testing.T) {
 	if err != nil || scatter.Body.String() != wantPlot || manifest.Items[1] != (computeArtifact{computeScatterName, len(wantPlot), computeDigest([]byte(wantPlot))}) ||
 		scatter.Header().Get("X-Result-SHA256") != manifest.Items[1].SHA256 {
 		t.Fatalf("unexpected scatter artifact: %+v (%v)", manifest.Items[1], err)
+	}
+}
+
+func TestComputeWorkerCloseCancelsInFlightJob(t *testing.T) {
+	const token = "close-cancel-worker-token-2026"
+	worker, err := OpenComputeWorker(t.TempDir(), "close-node", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	worker.runJob = func(ctx context.Context, job computeJob, _ string) (computeJob, string, string) {
+		close(started)
+		<-ctx.Done()
+		job.Status = taskCancelled
+		job.FinishedAt = time.Now().UTC().Format(createdAtLayout)
+		return job, "", ""
+	}
+
+	const source = "baseline,variant\n1,2\n"
+	digest := computeDigest([]byte(source))
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		req := httptest.NewRequest(http.MethodPut, "http://127.0.0.1"+computeJobsPath+"0123456789abcdef0123456789abcdef", strings.NewReader(source))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "text/csv")
+		req.Header.Set("X-Input-SHA256", digest)
+		worker.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for compute job to start")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- worker.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("worker.Close returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker.Close hung instead of cancelling in-flight job")
+	}
+	select {
+	case <-reqDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight compute HTTP handler did not exit after Close")
 	}
 }
