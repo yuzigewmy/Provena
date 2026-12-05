@@ -305,6 +305,17 @@ func (s *Store) deleteMaterial(ctx context.Context, projectID, materialID string
 	if _, err := lookupMaterial(ctx, tx, projectID, materialID); err != nil {
 		return err
 	}
+	var activeCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM tasks t
+		JOIN image_reviews ir ON ir.project_id = t.project_id AND ir.task_id = t.task_id
+		WHERE t.project_id = ? AND ir.material_id = ? AND t.status IN ('QUEUED', 'RUNNING', 'CANCELLING')`,
+		projectID, materialID).Scan(&activeCount); err != nil {
+		return err
+	}
+	if activeCount > 0 {
+		return errWorkspaceFileBusy
+	}
 	statements := []string{
 		`DELETE FROM manuscript_pdf_citations WHERE project_id = ? AND link_id IN (
 			SELECT link_id FROM manuscript_pdf_links WHERE project_id = ? AND material_id = ?
@@ -335,6 +346,8 @@ func (s *Store) handleDeleteMaterial(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "materialId": materialID})
 	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "该项目或资料不存在。")
+	case errors.Is(err, errWorkspaceFileBusy):
+		writeError(w, http.StatusConflict, "MATERIAL_BUSY", "该资料正被排队或运行中的任务使用，请先停止任务后再删除。")
 	default:
 		writeStoreError(w, "delete material", err)
 	}

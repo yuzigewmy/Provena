@@ -35,25 +35,30 @@ type taskWorkers struct {
 type taskWorker struct {
 	taskID string
 	stop   context.CancelFunc
+	model  *inference.Client
 }
 
 func (s *Store) kickTaskQueue(projectID string, model *inference.Client) {
 	workers := &s.tasks
 	workers.mu.Lock()
 	defer workers.mu.Unlock()
-	if workers.closing || workers.active[projectID] != nil {
+	if workers.closing {
+		return
+	}
+	if existing := workers.active[projectID]; existing != nil {
+		existing.model = model
 		return
 	}
 	if workers.active == nil {
 		workers.active = make(map[string]*taskWorker)
 	}
-	worker := &taskWorker{}
+	worker := &taskWorker{model: model}
 	workers.active[projectID] = worker
 	workers.wg.Add(1)
-	go s.drainTaskQueue(projectID, worker, model)
+	go s.drainTaskQueue(projectID, worker)
 }
 
-func (s *Store) drainTaskQueue(projectID string, worker *taskWorker, model *inference.Client) {
+func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 	workers := &s.tasks
 	defer workers.wg.Done()
 	for {
@@ -63,6 +68,7 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker, model *infe
 			workers.mu.Unlock()
 			return
 		}
+		model := worker.model
 		// Hold the lock through the claim so cancellation can always find
 		// the new context and a concurrent confirmation cannot lose its wakeup.
 		claimCtx, stopClaim := context.WithTimeout(context.Background(), taskDBLimit)

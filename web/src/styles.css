@@ -407,6 +407,7 @@ textarea[readonly] {
   min-inline-size: 0;
 }
 .app-sidebar[hidden] { display: none; }
+.sidebar-backdrop { display: none; }
 
 .sidebar-brand {
   display: flex;
@@ -683,6 +684,9 @@ textarea[readonly] {
   display: flex;
   flex-direction: column;
 }
+.project-stage-host {
+  display: contents;
+}
 
 /* ==========================================================================
    Home / New Project Creation View & Template Gallery
@@ -924,13 +928,11 @@ textarea[readonly] {
 /* Horizontal Domain Tab Rail */
 .domain-tabbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.125rem;
-  overflow-x: auto;
-  scrollbar-width: none;
   margin-block-end: -1px;
 }
-.domain-tabbar::-webkit-scrollbar { display: none; }
 
 .domain-tab {
   position: relative;
@@ -1289,6 +1291,17 @@ textarea[readonly] {
     inline-size: min(86vw, var(--sidebar-width));
     z-index: var(--z-drawer);
     box-shadow: var(--shadow-popover);
+  }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-drawer) - 1);
+    background: oklch(0 0 0 / 0.32);
+  }
+  .domain-tab {
+    padding: 0.4375rem 0.5rem;
+    font-size: 0.78125rem;
   }
   .home-canvas,
   .system-canvas {

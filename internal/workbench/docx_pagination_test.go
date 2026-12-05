@@ -203,13 +203,13 @@ func TestDocxPaginationRenderCacheRangeAndIsolation(t *testing.T) {
 		var sofficeStub string
 		if runtime.GOOS == "windows" {
 			sofficeStub = filepath.Join(fixtureDir, "soffice.cmd")
-			script := fmt.Sprintf("@echo off\r\necho %%* | findstr /C:\"--headless\" >nul || exit /b 2\r\necho %%* | findstr /C:\"--convert-to\" >nul || exit /b 3\r\ncopy /Y %q \"%%~5\\input.pdf\" >nul\r\nexit /b 0\r\n", fixturePDF)
+			script := fmt.Sprintf("@echo off\r\necho %%* | findstr /C:\"-env:UserInstallation=\" >nul || exit /b 4\r\necho %%* | findstr /C:\"--headless\" >nul || exit /b 2\r\necho %%* | findstr /C:\"--convert-to\" >nul || exit /b 3\r\ncopy /Y %q \"%%~6\\input.pdf\" >nul\r\nexit /b 0\r\n", fixturePDF)
 			if err := os.WriteFile(sofficeStub, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		} else {
 			sofficeStub = filepath.Join(fixtureDir, "soffice")
-			script := fmt.Sprintf("#!/bin/sh\necho \"$*\" | grep -q -- '--headless' || exit 2\ncp %q \"$5/input.pdf\"\nexit 0\n", fixturePDF)
+			script := fmt.Sprintf("#!/bin/sh\necho \"$*\" | grep -q -- '-env:UserInstallation=' || exit 4\necho \"$*\" | grep -q -- '--headless' || exit 2\ncp %q \"$6/input.pdf\"\nexit 0\n", fixturePDF)
 			if err := os.WriteFile(sofficeStub, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

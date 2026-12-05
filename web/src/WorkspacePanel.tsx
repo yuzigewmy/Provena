@@ -157,9 +157,9 @@ async function extractPdfText(file: File, signal: AbortSignal): Promise<string> 
   }
 }
 
-async function readManuscript(projectId: string, file: File, signal: AbortSignal) {
+async function readManuscript(projectId: string, file: File, signal: AbortSignal, targetPath?: string) {
   if (wordExtension.test(file.name)) {
-    const extracted = await extractWordText(projectId, file, signal)
+    const extracted = await extractWordText(projectId, file, signal, targetPath)
     return extracted.content
   }
   if (pdfExtension.test(file.name)) {
@@ -368,6 +368,7 @@ const progress: Record<Operation, string> = {
 type WorkspaceProps = {
   projectId: string
   publishedPaths: string[]
+  onFileDeleted?: (path: string) => void
   manuscriptIntake?: boolean
   manuscriptSelections: readonly ManuscriptSelection[]
   onManuscriptSelection: (selection: ManuscriptSelection) => void
@@ -379,7 +380,7 @@ export function WorkspacePanel(props: WorkspaceProps) {
   return <ProjectWorkspace key={props.projectId} {...props} />
 }
 
-function ProjectWorkspace({ projectId, publishedPaths, manuscriptIntake, manuscriptSelections, onManuscriptSelection, pdfReferences, bundleSelection }: WorkspaceProps) {
+function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscriptIntake, manuscriptSelections, onManuscriptSelection, pdfReferences, bundleSelection }: WorkspaceProps) {
   const locale = useLocale()
   const id = useId()
   const load = useCallback((signal: AbortSignal, { cursor, kind, search }: FileQuery) => listFiles(projectId, signal, cursor, kind, search), [projectId])
@@ -557,7 +558,7 @@ function ProjectWorkspace({ projectId, publishedPaths, manuscriptIntake, manuscr
     const { kind, path } = next
     void run(kind, async (signal) => {
       if (kind === 'open') return readText(projectId, path, signal)
-      const content = kind === 'import' ? await readManuscript(projectId, next.file, signal) : next.content
+      const content = kind === 'import' ? await readManuscript(projectId, next.file, signal, path) : next.content
       signal.throwIfAborted()
       return saveText(projectId, path, content, '', signal)
     })
@@ -638,6 +639,7 @@ function ProjectWorkspace({ projectId, publishedPaths, manuscriptIntake, manuscr
       if (controller.signal.aborted) return
       setConfirmDeletePath(undefined)
       setCreatedPaths((current) => current.filter((item) => item !== path))
+      onFileDeleted?.(path)
       if (currentPath === path) {
         setDocument(undefined)
         setDraft('')

@@ -1012,3 +1012,16 @@ func TestLatexCompileEnforcesParanoidFileAccessEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitMarkdownTableRowEscapedPipe(t *testing.T) {
+	cells := splitMarkdownTableRow(`| $a \| b$ | $x \\ y$ | 98.5% |`)
+	want := []string{`$a | b$`, `$x \\ y$`, `98.5%`}
+	if len(cells) != len(want) {
+		t.Fatalf("got %d cells %q, want %d %q", len(cells), cells, len(want), want)
+	}
+	for i := range want {
+		if cells[i] != want[i] {
+			t.Fatalf("cell %d = %q, want %q", i, cells[i], want[i])
+		}
+	}
+}

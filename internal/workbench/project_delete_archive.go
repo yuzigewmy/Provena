@@ -74,22 +74,24 @@ type projectArchiveManifest struct {
 }
 
 type projectArchiveProjectMeta struct {
-	SourceProjectID string `json:"sourceProjectId"`
-	Title           string `json:"title"`
-	DisplayName     string `json:"displayName,omitempty"`
-	TemplateID      string `json:"templateId"`
-	Status          string `json:"status"`
-	Goal            string `json:"goal,omitempty"`
-	Deliverables    string `json:"deliverables,omitempty"`
-	DefaultTurnMode string `json:"defaultTurnMode,omitempty"`
+	SourceProjectID string                 `json:"sourceProjectId"`
+	Title           string                 `json:"title"`
+	DisplayName     string                 `json:"displayName,omitempty"`
+	TemplateID      string                 `json:"templateId"`
+	Status          string                 `json:"status"`
+	Goal            string                 `json:"goal,omitempty"`
+	Deliverables    string                 `json:"deliverables,omitempty"`
+	DefaultTurnMode string                 `json:"defaultTurnMode,omitempty"`
+	ReviewOptions   *projectReviewDefaults `json:"reviewOptions,omitempty"`
 }
 
 type projectArchiveMaterial struct {
-	Name      string `json:"name"`
-	SHA256    string `json:"sha256"`
-	Size      int64  `json:"size"`
-	Kind      string `json:"kind"`
-	CreatedAt string `json:"createdAt"`
+	MaterialID string `json:"materialId,omitempty"`
+	Name       string `json:"name"`
+	SHA256     string `json:"sha256"`
+	Size       int64  `json:"size"`
+	Kind       string `json:"kind"`
+	CreatedAt  string `json:"createdAt"`
 }
 
 type projectArchiveFile struct {
@@ -370,6 +372,14 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 		Artifacts:      make([]projectArchiveArtifact, 0),
 	}
 
+	if project.TemplateID == "automatic_review" {
+		defaults, readErr := readProjectReviewDefaultsQuery(ctx, tx, projectID)
+		if readErr != nil {
+			return "", readErr
+		}
+		manifest.Project.ReviewOptions = &defaults
+	}
+
 	objectDigests := make([]string, 0)
 	seenObjects := make(map[string]bool)
 	inlineObjects := make(map[string][]byte)
@@ -380,14 +390,14 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 		}
 	}
 
-	matRows, err := tx.QueryContext(ctx, `SELECT name, sha256, size, kind, created_at FROM materials
+	matRows, err := tx.QueryContext(ctx, `SELECT material_id, name, sha256, size, kind, created_at FROM materials
 		WHERE project_id = ? ORDER BY ordinal ASC`, projectID)
 	if err != nil {
 		return "", err
 	}
 	for matRows.Next() {
 		var m projectArchiveMaterial
-		if err := matRows.Scan(&m.Name, &m.SHA256, &m.Size, &m.Kind, &m.CreatedAt); err != nil {
+		if err := matRows.Scan(&m.MaterialID, &m.Name, &m.SHA256, &m.Size, &m.Kind, &m.CreatedAt); err != nil {
 			matRows.Close()
 			return "", err
 		}
@@ -725,6 +735,13 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 	} else if manifest.Project.Status != projectReady && manifest.Project.Status != projectArchived {
 		return nil, fmt.Errorf("%w: invalid project status", errInvalidProjectArchive)
 	}
+	if manifest.Project.ReviewOptions != nil {
+		normalized, ok := normalizeProjectReviewDefaults(*manifest.Project.ReviewOptions)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid review options", errInvalidProjectArchive)
+		}
+		manifest.Project.ReviewOptions = &normalized
+	}
 
 	expectedSizes := make(map[string]int64)
 	registerExpected := func(digest string, sz int64) error {
@@ -909,6 +926,11 @@ func resolveArchiveArtifactWorkflow(artifacts []projectArchiveArtifact, template
 }
 
 func (s *Store) replayedArchiveImport(ctx context.Context, db workspaceQuery, existing Project, archiveSHA256 string) (ProjectArchiveImportResult, error) {
+	if existing.TemplateID == "automatic_review" {
+		if defaults, err := readProjectReviewDefaultsQuery(ctx, db, existing.ProjectID); err == nil {
+			existing.ReviewOptions = defaults
+		}
+	}
 	var payloadJSON string
 	err := db.QueryRowContext(ctx, `SELECT payload_json FROM project_events
 		WHERE project_id = ? AND kind = ? ORDER BY seq ASC LIMIT 1`,
@@ -1015,20 +1037,50 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		return s.replayedArchiveImport(ctx, tx, existing, parsed.archiveSHA256)
 	}
 
+	if meta.ReviewOptions != nil {
+		if err := saveProjectReviewDefaultsInTx(ctx, tx, newProjectID, *meta.ReviewOptions); err != nil {
+			return ProjectArchiveImportResult{}, err
+		}
+	}
+
 	importedMaterials := 0
+	materialIDMap := make(map[string]string, len(parsed.manifest.Materials))
 	for _, m := range parsed.manifest.Materials {
 		createdAt := m.CreatedAt
 		if _, err := time.Parse(createdAtLayout, createdAt); err != nil {
 			createdAt = now
 		}
+		newMatID := rand.Text()
 		r, err := tx.ExecContext(ctx, `INSERT INTO materials (material_id, project_id, name, sha256, size, kind, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name, sha256) DO NOTHING`,
-			rand.Text(), newProjectID, m.Name, m.SHA256, m.Size, m.Kind, createdAt)
+			newMatID, newProjectID, m.Name, m.SHA256, m.Size, m.Kind, createdAt)
 		if err != nil {
 			return ProjectArchiveImportResult{}, err
 		}
 		if rows, _ := r.RowsAffected(); rows > 0 {
 			importedMaterials++
+			if m.MaterialID != "" {
+				materialIDMap[m.MaterialID] = newMatID
+			}
+		} else if m.MaterialID != "" {
+			var existingID string
+			if tx.QueryRowContext(ctx, `SELECT material_id FROM materials WHERE project_id = ? AND name = ? AND sha256 = ?`,
+				newProjectID, m.Name, m.SHA256).Scan(&existingID) == nil && existingID != "" {
+				materialIDMap[m.MaterialID] = existingID
+			}
+		}
+	}
+
+	var materialReplacer *strings.Replacer
+	if len(materialIDMap) > 0 {
+		pairs := make([]string, 0, len(materialIDMap)*2)
+		for oldID, newID := range materialIDMap {
+			if oldID != newID {
+				pairs = append(pairs, "material:"+oldID, "material:"+newID)
+			}
+		}
+		if len(pairs) > 0 {
+			materialReplacer = strings.NewReplacer(pairs...)
 		}
 	}
 
@@ -1038,9 +1090,26 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		if _, err := time.Parse(createdAtLayout, createdAt); err != nil {
 			createdAt = now
 		}
+		cleanPath := path.Clean(f.Path)
+		fileDigest, fileSize := f.SHA256, f.Size
+		if materialReplacer != nil {
+			lowerPath := strings.ToLower(cleanPath)
+			if strings.HasSuffix(lowerPath, ".md") || strings.HasSuffix(lowerPath, ".markdown") {
+				if raw, readErr := s.readObject(f.SHA256); readErr == nil && bytes.Contains(raw, []byte("material:")) {
+					rewritten := materialReplacer.Replace(string(raw))
+					if rewritten != string(raw) && len(rewritten) <= maxWorkspaceText {
+						newDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(rewritten)))
+						if err := s.saveTextObject(newDigest, rewritten); err != nil {
+							return ProjectArchiveImportResult{}, err
+						}
+						fileDigest, fileSize = newDigest, len(rewritten)
+					}
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_versions (version_id, project_id, path, sha256, size, created_at)
 			VALUES (?, ?, ?, ?, ?, ?)`,
-			rand.Text(), newProjectID, path.Clean(f.Path), f.SHA256, f.Size, createdAt); err != nil {
+			rand.Text(), newProjectID, cleanPath, fileDigest, fileSize, createdAt); err != nil {
 			return ProjectArchiveImportResult{}, err
 		}
 		importedFiles++
@@ -1151,6 +1220,13 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	project, err := scanProject(tx.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM projects WHERE project_id = ?`, newProjectID))
 	if err != nil {
 		return ProjectArchiveImportResult{}, err
+	}
+	if project.TemplateID == "automatic_review" {
+		if meta.ReviewOptions != nil {
+			project.ReviewOptions = *meta.ReviewOptions
+		} else {
+			project.ReviewOptions = defaultProjectReviewDefaults()
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return ProjectArchiveImportResult{}, err

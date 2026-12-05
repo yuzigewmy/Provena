@@ -107,12 +107,12 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	clearing := baseURL == "" && modelName == "" && rawKey == "" && !input.KeepAPIKey
 	apiKey := rawKey
 	if !clearing && input.KeepAPIKey && apiKey == "" {
 		if d.apiKey != "" && !sameModelOrigin(baseURL, d.config.ModelBaseURL) {
+			d.mu.Unlock()
 			return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", "接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。"
 		}
 		apiKey = d.apiKey
@@ -128,6 +128,7 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 			ReasoningEffort: effort,
 		})
 		if err != nil {
+			d.mu.Unlock()
 			return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", err.Error()
 		}
 	} else {
@@ -140,6 +141,7 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 		var err error
 		persisted, err = updateRunScriptModelEnv(d.runScriptPath, baseURL, apiKey, modelName, effort)
 		if err != nil {
+			d.mu.Unlock()
 			return modelConnectionInfo{}, http.StatusInternalServerError, "RUN_SCRIPT_UPDATE_FAILED",
 				fmt.Sprintf("更新启动脚本失败：%v", err)
 		}
@@ -160,6 +162,17 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	d.config = nextConfig
 	d.apiKey = apiKey
 	d.current = NewHandler(d.store, d.webFS, nextConfig)
+
+	d.store.tasks.mu.Lock()
+	for _, worker := range d.store.tasks.active {
+		worker.model = nextModel
+	}
+	d.store.tasks.mu.Unlock()
+	d.mu.Unlock()
+
+	if nextModel != nil {
+		_ = d.store.ResumeQueuedTasks(context.Background(), nextModel)
+	}
 
 	info := buildModelConnectionInfo(nextConfig)
 	info.Persisted = persisted
@@ -420,6 +433,12 @@ func updateRunScriptModelEnv(scriptPath, baseURL, apiKey, modelName, effort stri
 	if err == nil {
 		perm = info.Mode().Perm()
 	}
+	if apiKey != "" {
+		perm &= 0o700
+		if perm == 0 {
+			perm = 0o700
+		}
+	}
 
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	filtered := make([]string, 0, len(lines)+4)
@@ -487,6 +506,7 @@ func updateRunScriptModelEnv(scriptPath, baseURL, apiKey, modelName, effort stri
 		return false, err
 	}
 	if err := os.Rename(tmpPath, scriptPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return false, err
 	}
 	return true, nil

@@ -144,7 +144,11 @@ func initializeComputeWorker(db *sql.DB) error {
 func (worker *ComputeWorker) Close() error {
 	worker.mu.Lock()
 	worker.closing = true
+	cancel := worker.cancel
 	worker.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	worker.active.Wait()
 	return worker.db.Close()
 }
@@ -300,7 +304,7 @@ func readComputeSource(w http.ResponseWriter, r *http.Request, digest string) ([
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "INPUT_TOO_LARGE", "CSV 超过 512 KiB。")
+			writeError(w, http.StatusRequestEntityTooLarge, "INPUT_TOO_LARGE", "CSV 超过 5 MiB。")
 		} else {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "无法读取 CSV 输入。")
 		}

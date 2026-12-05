@@ -786,3 +786,79 @@ func TestPublishObjectRemovesStagedTempOnDuplicate(t *testing.T) {
 		t.Fatalf("expected only %s in objectsDir with no leaked staged files, got %v", digest, names)
 	}
 }
+
+func TestProjectArchivePreservesReviewDefaultsAndRewritesMaterialLinks(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	handler := NewHandler(store, nil, HandlerConfig{})
+
+	wantOpts := projectReviewDefaults{
+		MaxRounds:    7,
+		TargetScore:  9,
+		ReviewPrompt: "归档回归自定义审稿准则",
+	}
+	src, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:     "archive-review-src",
+		Title:         "多轮审稿归档回归",
+		TemplateID:    "automatic_review",
+		ReviewOptions: &wantOpts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origMat, _, err := store.saveMaterial(ctx, src.ProjectID, "figure1.png", strings.NewReader("fake-image-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.saveWorkspaceDocument(ctx, src.ProjectID, "paper/draft.md", "",
+		"# 论文初稿\n\n![实验图](material:"+origMat.MaterialID+")\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	expRes := httptest.NewRecorder()
+	handler.ServeHTTP(expRes, httptest.NewRequestWithContext(ctx, http.MethodPost,
+		"http://127.0.0.1"+projectsPath+"/"+src.ProjectID+"/archive-export", nil))
+	if expRes.Code != http.StatusOK {
+		t.Fatalf("archive export failed: %d %s", expRes.Code, expRes.Body)
+	}
+
+	impReq := httptest.NewRequestWithContext(ctx, http.MethodPost,
+		"http://127.0.0.1"+projectsPath+"/archive-import", bytes.NewReader(expRes.Body.Bytes()))
+	impReq.Header.Set("Content-Type", "application/zip")
+	impReq.Header.Set("X-Request-Id", "archive-review-imp-1")
+	impRes := httptest.NewRecorder()
+	handler.ServeHTTP(impRes, impReq)
+	if impRes.Code != http.StatusCreated {
+		t.Fatalf("archive import failed: %d %s", impRes.Code, impRes.Body)
+	}
+	var imported ProjectArchiveImportResult
+	if err := json.Unmarshal(impRes.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if imported.Project.ReviewOptions != wantOpts {
+		t.Fatalf("imported response ReviewOptions = %+v, want %+v", imported.Project.ReviewOptions, wantOpts)
+	}
+	persistedProj, err := store.getProject(ctx, imported.Project.ProjectID)
+	if err != nil || persistedProj.ReviewOptions != wantOpts {
+		t.Fatalf("persisted ReviewOptions = %+v (err=%v), want %+v", persistedProj.ReviewOptions, err, wantOpts)
+	}
+	newMats, err := store.listMaterials(ctx, imported.Project.ProjectID, "", 0, 10)
+	if err != nil || len(newMats) != 1 || newMats[0].MaterialID == origMat.MaterialID {
+		t.Fatalf("unexpected imported materials: %+v (err=%v)", newMats, err)
+	}
+	draftFile, err := store.workspaceFile(ctx, imported.Project.ProjectID, "paper/draft.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := store.readWorkspaceDocument(draftFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(draft.Content, "material:"+newMats[0].MaterialID) || strings.Contains(draft.Content, "material:"+origMat.MaterialID) {
+		t.Fatalf("imported markdown did not rewrite material link to %s:\n%s", newMats[0].MaterialID, draft.Content)
+	}
+}

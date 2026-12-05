@@ -3,10 +3,13 @@ package wordread
 import (
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image/gif"
+	"image/png"
 	"io"
 	"path"
 	"regexp"
@@ -15,7 +18,7 @@ import (
 )
 
 const (
-	maxMediaFileBytes = 10 << 20
+	maxMediaFileBytes = 8 << 20
 	maxTotalImages    = 80
 )
 
@@ -109,7 +112,11 @@ func parseXMLTree(ctx context.Context, r io.Reader) (*xmlNode, error) {
 			if len(t.Attr) > 0 {
 				node.Attrs = make(map[string]string, len(t.Attr))
 				for _, a := range t.Attr {
-					node.Attrs[a.Name.Local] = a.Value
+					// Relationship-namespaced attributes (e.g. r:id on v:imagedata) must not be
+					// overwritten by unnamespaced attributes with the same local name.
+					if _, exists := node.Attrs[a.Name.Local]; !exists || strings.Contains(a.Name.Space, "relationships") {
+						node.Attrs[a.Name.Local] = a.Value
+					}
 				}
 			}
 			if len(stack) > 0 {
@@ -279,7 +286,13 @@ func readDocumentRels(ctx context.Context, relsFile *zip.File) map[string]string
 		if id == "" || target == "" || strings.EqualFold(rel.attr("TargetMode"), "External") {
 			continue
 		}
-		resolved := path.Clean(path.Join("word", strings.ReplaceAll(target, `\`, "/")))
+		normTarget := strings.ReplaceAll(target, `\`, "/")
+		var resolved string
+		if strings.HasPrefix(normTarget, "/") {
+			resolved = path.Clean(strings.TrimPrefix(normTarget, "/"))
+		} else {
+			resolved = path.Clean(path.Join("word", normTarget))
+		}
 		if !strings.HasPrefix(resolved, "word/") {
 			continue
 		}
@@ -386,11 +399,15 @@ func (c *wordMarkdownConverter) appendRun(buf *strings.Builder, run *xmlNode) {
 		case "object":
 			c.appendEmbeddedImage(buf, child)
 		case "AlternateContent":
-			// Prefer Choice if it has drawing, else Fallback.
+			// Prefer Choice when it produces output; otherwise fall back to Fallback.
+			before := buf.Len()
 			if choice := child.child("Choice"); choice != nil {
 				c.appendRun(buf, choice)
-			} else if fb := child.child("Fallback"); fb != nil {
-				c.appendRun(buf, fb)
+			}
+			if buf.Len() == before {
+				if fb := child.child("Fallback"); fb != nil {
+					c.appendRun(buf, fb)
+				}
 			}
 		}
 	}
@@ -421,9 +438,9 @@ func (c *wordMarkdownConverter) appendEmbeddedImage(buf *strings.Builder, node *
 	}
 	ext := strings.ToLower(path.Ext(mediaPath))
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
+	case ".png", ".jpg", ".jpeg", ".gif":
 	default:
-		// Non-web image format (e.g. EMF/WMF/OLE preview) cannot render directly in browser img.
+		// Formats unsupported by workbench image preview (e.g. EMF/WMF/SVG/WEBP/BMP).
 		buf.WriteString("［嵌入图形（" + strings.TrimPrefix(ext, ".") + " 格式，建议转为 PNG/JPG 后上传）］")
 		return
 	}
@@ -439,6 +456,7 @@ func (c *wordMarkdownConverter) appendEmbeddedImage(buf *strings.Builder, node *
 
 	entry := c.files[mediaPath]
 	if entry == nil || entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > maxMediaFileBytes {
+		buf.WriteString("［嵌入图形（超过 8 MiB 限制或原件缺失，建议压缩后上传）］")
 		return
 	}
 	rc, err := entry.Open()
@@ -448,12 +466,33 @@ func (c *wordMarkdownConverter) appendEmbeddedImage(buf *strings.Builder, node *
 	data, readErr := io.ReadAll(io.LimitReader(rc, maxMediaFileBytes+1))
 	_ = rc.Close()
 	if readErr != nil || len(data) == 0 || len(data) > maxMediaFileBytes {
+		buf.WriteString("［嵌入图形（超过 8 MiB 限制或读取失败，建议压缩后上传）］")
 		return
 	}
+	saveExt := ext
+	if ext == ".gif" {
+		cfg, cfgErr := gif.DecodeConfig(bytes.NewReader(data))
+		if cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || cfg.Width*cfg.Height > 4_000_000 {
+			buf.WriteString("［嵌入图形（gif 格式超出尺寸限制或无效，建议转为 PNG/JPG 后上传）］")
+			return
+		}
+		img, decErr := gif.Decode(bytes.NewReader(data))
+		if decErr != nil {
+			buf.WriteString("［嵌入图形（gif 格式无法解码，建议转为 PNG/JPG 后上传）］")
+			return
+		}
+		var converted bytes.Buffer
+		if encErr := png.Encode(&converted, img); encErr != nil || converted.Len() > maxMediaFileBytes {
+			buf.WriteString("［嵌入图形（gif 转换 PNG 失败，建议转为 PNG/JPG 后上传）］")
+			return
+		}
+		data = converted.Bytes()
+		saveExt = ".png"
+	}
 
-	c.imageCount++
-	filename := fmt.Sprintf("word-figure-%02d%s", c.imageCount, ext)
-	altText := fmt.Sprintf("图 %d", c.imageCount)
+	nextIdx := c.imageCount + 1
+	filename := fmt.Sprintf("word-figure-%02d%s", nextIdx, saveExt)
+	altText := fmt.Sprintf("图 %d", nextIdx)
 	if docPr := node.findFirst("docPr"); docPr != nil {
 		if descr := strings.TrimSpace(docPr.attr("descr")); descr != "" && !strings.ContainsAny(descr, "\r\n[]()") {
 			altText = descr
@@ -461,8 +500,10 @@ func (c *wordMarkdownConverter) appendEmbeddedImage(buf *strings.Builder, node *
 	}
 	target, customAlt, err := c.saveImage(filename, data)
 	if err != nil || target == "" {
+		buf.WriteString("［嵌入图形（未通过图片预览校验，建议转为 8 MiB 且 400 万像素以内的静态 PNG/JPG 后上传）］")
 		return
 	}
+	c.imageCount = nextIdx
 	if customAlt != "" {
 		altText = customAlt
 	}

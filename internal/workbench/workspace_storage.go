@@ -3,10 +3,12 @@ package workbench
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type workspaceStorage struct {
@@ -71,6 +73,79 @@ func (s *Store) workspaceStorage(ctx context.Context) (workspaceStorage, error) 
 		usage.CacheUnavailable = true
 	} else {
 		usage.CacheBytes, usage.CacheCount = cache.bytes, cache.count
+	}
+	if root, rootErr := os.OpenRoot(directory); rootErr == nil {
+		defer root.Close()
+		for _, spec := range []struct {
+			dir      string
+			suffixes []string
+			lock     bool
+		}{
+			{wordVariantCacheDir, []string{".docx", ".json"}, false},
+			{docxPagesCacheDir, []string{".pdf", ".json", ".receipt"}, true},
+		} {
+			if err := ctx.Err(); err != nil {
+				return workspaceStorage{}, err
+			}
+			if spec.lock {
+				s.docxPagesMu.Lock()
+			}
+			info, statErr := root.Lstat(spec.dir)
+			if errors.Is(statErr, os.ErrNotExist) {
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				continue
+			}
+			if statErr != nil || !info.IsDir() {
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				usage.CacheUnavailable = true
+				continue
+			}
+			sub, openErr := root.OpenRoot(spec.dir)
+			if openErr != nil {
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				usage.CacheUnavailable = true
+				continue
+			}
+			subEntries, readErr := fs.ReadDir(sub.FS(), ".")
+			if readErr != nil {
+				_ = sub.Close()
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				usage.CacheUnavailable = true
+				continue
+			}
+			for _, entry := range subEntries {
+				if !entry.Type().IsRegular() {
+					continue
+				}
+				name := entry.Name()
+				matched := false
+				for _, suffix := range spec.suffixes {
+					if key, ok := strings.CutSuffix(name, suffix); ok && validObjectDigest(key) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				if fi, fiErr := sub.Lstat(name); fiErr == nil && fi.Mode().IsRegular() {
+					usage.CacheBytes += fi.Size()
+					usage.CacheCount++
+				}
+			}
+			_ = sub.Close()
+			if spec.lock {
+				s.docxPagesMu.Unlock()
+			}
+		}
 	}
 	usage.TotalBytes = usage.DatabaseBytes + usage.ObjectBytes + usage.CacheBytes
 	return usage, nil

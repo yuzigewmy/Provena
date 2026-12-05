@@ -106,8 +106,13 @@ function ConnectionDetails() {
     if (config.kind !== 'ready' || activeSave.current) return
     const trimmedBase = nextBaseUrl.trim()
     const trimmedKey = apiKey.trim()
+    let isLoopback = false
+    try {
+      const host = new URL(trimmedBase).hostname.toLowerCase()
+      isLoopback = host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host)
+    } catch { /* invalid URL will be validated on submit */ }
     const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
-    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey && !isLoopback) {
       setSaveState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。' })
       return
     }
@@ -189,8 +194,13 @@ function ConnectionDetails() {
       return
     }
     const trimmedKey = apiKey.trim()
+    let isLoopback = false
+    try {
+      const host = new URL(trimmedBase).hostname.toLowerCase()
+      isLoopback = host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host)
+    } catch { /* backend validates URL format */ }
     const canReuseKey = trimmedKey === '' && !!config.status.hasApiKey && sameBaseOrigin(trimmedBase, config.status.baseUrl)
-    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey) {
+    if (trimmedKey === '' && config.status.hasApiKey && !canReuseKey && !isLoopback) {
       setDiscoverState({ kind: 'error', message: '接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥后再探测。' })
       return
     }
@@ -261,7 +271,7 @@ function ConnectionDetails() {
 
   return <div className="model-connection-body">
     <p className="model-connection-note">
-      填写接口地址与 API 密钥后，点击「自动探测并测试可用模型」即可拉取并逐一测活网关下所有可用模型，直接点选即可使用。
+      填写接口地址与 API 密钥后，点击「仅拉取模型列表」或「拉取并测活（前 20 个）」即可获取可用模型，直接点选即可使用。
     </p>
     {config.kind === 'loading' && <p className="model-connection-note" role="status">正在读取模型配置…</p>}
     {config.kind === 'error' && <>
@@ -288,13 +298,13 @@ function ConnectionDetails() {
           <input id={`${id}-api-key`} type="password" value={apiKey}
             placeholder={config.status.hasApiKey && sameBaseOrigin(baseUrl, config.status.baseUrl)
               ? '已配置密钥（留空则保持不变）'
-              : 'sk-...'}
+              : 'sk-...（本地服务可留空）'}
             disabled={busy} autoComplete="new-password"
             onChange={(event) => setApiKey(event.currentTarget.value)} />
         </div>
         <div className="field">
           <label htmlFor={`${id}-model-name`}>默认模型</label>
-          <input id={`${id}-model-name`} type="text" value={modelName} placeholder="点击下方「探测可用模型」后点选，或手动输入"
+          <input id={`${id}-model-name`} type="text" value={modelName} placeholder="点击下方「仅拉取模型列表」或「拉取并测活」后点选，或手动输入"
             disabled={busy} autoComplete="off"
             onChange={(event) => setModelName(event.currentTarget.value)} required />
         </div>

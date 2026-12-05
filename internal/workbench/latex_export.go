@@ -1345,11 +1345,31 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 func splitMarkdownTableRow(row string) []string {
 	trimmed := strings.TrimSpace(row)
 	trimmed = strings.TrimPrefix(trimmed, "|")
-	trimmed = strings.TrimSuffix(trimmed, "|")
-	parts := strings.Split(trimmed, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+	if strings.HasSuffix(trimmed, "|") {
+		slashes := 0
+		for i := len(trimmed) - 2; i >= 0 && trimmed[i] == '\\'; i-- {
+			slashes++
+		}
+		if slashes%2 == 0 {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
 	}
+	var parts []string
+	var cell strings.Builder
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == '\\' && i+1 < len(trimmed) && trimmed[i+1] == '|' {
+			cell.WriteByte('|')
+			i++
+			continue
+		}
+		if trimmed[i] == '|' {
+			parts = append(parts, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			continue
+		}
+		cell.WriteByte(trimmed[i])
+	}
+	parts = append(parts, strings.TrimSpace(cell.String()))
 	return parts
 }
 

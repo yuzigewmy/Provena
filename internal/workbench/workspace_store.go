@@ -224,27 +224,55 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 		return err
 	}
 
+	verSubquery := `SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?`
 	var activeCount int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM tasks t
 		WHERE t.project_id = ? AND t.status IN ('QUEUED', 'RUNNING', 'CANCELLING')
 		  AND (
-			t.review_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
-			OR t.workflow_source_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
+			t.review_version_id IN (`+verSubquery+`)
+			OR t.workflow_source_version_id IN (`+verSubquery+`)
 			OR EXISTS (
 				SELECT 1 FROM automatic_reviews a
 				WHERE a.project_id = t.project_id AND a.task_id = t.task_id
-				  AND (a.source_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?)
-				    OR a.working_version_id IN (SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?))
+				  AND (a.source_version_id IN (`+verSubquery+`)
+				    OR a.working_version_id IN (`+verSubquery+`))
 			)
-		  )`, projectID, projectID, filePath, projectID, filePath, projectID, filePath, projectID, filePath).Scan(&activeCount); err != nil {
+			OR EXISTS (
+				SELECT 1 FROM selection_edits se
+				WHERE se.project_id = t.project_id AND se.task_id = t.task_id
+				  AND (se.source_version_id IN (`+verSubquery+`)
+				    OR se.applied_version_id IN (`+verSubquery+`))
+			)
+			OR EXISTS (
+				SELECT 1 FROM batch_selection_edits bse
+				WHERE bse.project_id = t.project_id AND bse.task_id = t.task_id
+				  AND (bse.source_version_id IN (`+verSubquery+`)
+				    OR bse.applied_version_id IN (`+verSubquery+`))
+			)
+			OR EXISTS (
+				SELECT 1 FROM finding_rechecks fr
+				WHERE fr.project_id = t.project_id AND fr.task_id = t.task_id
+				  AND fr.applied_version_id IN (`+verSubquery+`)
+			)
+		  )`,
+		projectID,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+		projectID, filePath,
+	).Scan(&activeCount); err != nil {
 		return err
 	}
 	if activeCount > 0 {
 		return errWorkspaceFileBusy
 	}
 
-	verSubquery := `SELECT version_id FROM workspace_versions WHERE project_id = ? AND path = ?`
 	cleanup := []struct {
 		query string
 		args  []any
@@ -252,7 +280,7 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 		{`DELETE FROM manuscript_pdf_citations WHERE project_id = ? AND link_id IN (SELECT link_id FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, projectID, filePath}},
 		{`DELETE FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
 		{`DELETE FROM manuscript_comparison_links WHERE project_id = ? AND (manuscript_version_id IN (` + verSubquery + `) OR input_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
-		{`DELETE FROM finding_rechecks WHERE project_id = ? AND applied_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM finding_rechecks WHERE project_id = ? AND (applied_version_id IN (` + verSubquery + `) OR edit_id IN (SELECT task_id FROM selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))))`, []any{projectID, projectID, filePath, projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM batch_selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM automatic_reviews WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR working_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
@@ -260,6 +288,7 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 		{`UPDATE tasks SET workflow_source_version_id = NULL WHERE project_id = ? AND workflow_source_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
 		{`DELETE FROM engineering_previews WHERE project_id = ? AND version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
 		{`DELETE FROM word_exports WHERE version_id IN (` + verSubquery + `)`, []any{projectID, filePath}},
+		{`DELETE FROM latex_pdf_artifacts WHERE project_id = ? AND source_path = ?`, []any{projectID, filePath}},
 		{`DELETE FROM workspace_versions WHERE project_id = ? AND path = ?`, []any{projectID, filePath}},
 	}
 	for _, stmt := range cleanup {

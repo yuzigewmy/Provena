@@ -337,11 +337,108 @@ func (s *Store) softwarePDFCacheUsage(ctx context.Context, clear bool) (pdfCache
 }
 
 func (s *Store) handleWorkspaceCacheClear(w http.ResponseWriter, r *http.Request) {
-	removed, err := s.softwarePDFCacheUsage(r.Context(), true)
+	ctx := r.Context()
+	removed, err := s.softwarePDFCacheUsage(ctx, true)
 	if err != nil {
 		slog.Warn("software PDF cache clear failed", "error", err, "removed_count", removed.count)
 		writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
 		return
+	}
+	root, rootErr := os.OpenRoot(filepath.Dir(s.objectsDir))
+	if rootErr != nil {
+		slog.Warn("workspace cache root open failed", "error", rootErr)
+		writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+		return
+	}
+	defer root.Close()
+	for _, spec := range []struct {
+		dir      string
+		suffixes []string
+		lock     bool
+	}{
+		{wordVariantCacheDir, []string{".docx", ".json"}, false},
+		{docxPagesCacheDir, []string{".pdf", ".json", ".receipt"}, true},
+	} {
+		if spec.lock {
+			s.docxPagesMu.Lock()
+		}
+		info, statErr := root.Lstat(spec.dir)
+		if errors.Is(statErr, os.ErrNotExist) {
+			if spec.lock {
+				s.docxPagesMu.Unlock()
+			}
+			continue
+		}
+		if statErr != nil || !info.IsDir() {
+			if spec.lock {
+				s.docxPagesMu.Unlock()
+			}
+			slog.Warn("workspace cache directory invalid", "dir", spec.dir, "error", statErr)
+			writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+			return
+		}
+		sub, openErr := root.OpenRoot(spec.dir)
+		if openErr != nil {
+			if spec.lock {
+				s.docxPagesMu.Unlock()
+			}
+			slog.Warn("workspace cache open failed", "dir", spec.dir, "error", openErr)
+			writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+			return
+		}
+		entries, readErr := fs.ReadDir(sub.FS(), ".")
+		if readErr != nil {
+			_ = sub.Close()
+			if spec.lock {
+				s.docxPagesMu.Unlock()
+			}
+			slog.Warn("workspace cache read failed", "dir", spec.dir, "error", readErr)
+			writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+			return
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				_ = sub.Close()
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+				return
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			name := entry.Name()
+			matched := false
+			for _, suffix := range spec.suffixes {
+				if key, ok := strings.CutSuffix(name, suffix); ok && validObjectDigest(key) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			fi, fiErr := sub.Lstat(name)
+			if fiErr != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			if rmErr := sub.Remove(name); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+				_ = sub.Close()
+				if spec.lock {
+					s.docxPagesMu.Unlock()
+				}
+				slog.Warn("workspace cache remove failed", "dir", spec.dir, "file", name, "error", rmErr)
+				writeError(w, http.StatusInternalServerError, "CACHE_CLEAR_FAILED", "清理未完成。请刷新用量后重试。")
+				return
+			}
+			removed.bytes += fi.Size()
+			removed.count++
+		}
+		_ = sub.Close()
+		if spec.lock {
+			s.docxPagesMu.Unlock()
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		RemovedBytes int64 `json:"removedBytes"`
