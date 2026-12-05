@@ -186,8 +186,9 @@ export async function deleteWorkspaceFile(projectId: string, path: string, signa
   }, { method: 'DELETE', signal })
 }
 
-export async function extractWordText(projectId: string, file: File, signal: AbortSignal) {
-  return request(`${filesPath(projectId)}/extract-word`, (value): value is { content: string; truncated?: boolean } => {
+export async function extractWordText(projectId: string, file: File, signal: AbortSignal, targetPath?: string) {
+  const query = targetPath ? `?${new URLSearchParams({ path: targetPath })}` : ''
+  return request(`${filesPath(projectId)}/extract-word${query}`, (value): value is { content: string; truncated?: boolean } => {
     const result = value as { content?: unknown; truncated?: unknown } | null
     return !!result && typeof result.content === 'string'
       && (result.truncated === undefined || typeof result.truncated === 'boolean')

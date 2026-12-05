@@ -196,7 +196,9 @@ function Workbench() {
   }
 
   function openSystem(section: SystemSection) {
-    setSystemSection((current) => (current === section ? null : section))
+    const opening = systemSection !== section
+    setSystemSection(opening ? section : null)
+    if (!opening) return
     window.setTimeout(() => {
       const selector = section === 'model' ? '.model-connection'
         : section === 'compute' ? '.compute-node'
@@ -295,6 +297,12 @@ function Workbench() {
             </button>
           </nav>
         </aside>
+        <div
+          className="sidebar-backdrop"
+          hidden={preferences.sidebarHidden}
+          onClick={preferences.toggleSidebar}
+          aria-hidden="true"
+        />
 
         {/* Main Right Column: Topbar + Stage */}
         <div className="app-main-col">
@@ -410,24 +418,26 @@ function Workbench() {
               </div>
             </section>
 
-            {/* Selected Project Workspace (Tabbed Domains + Optional Right AI Copilot Split Pane) */}
-            {selectedId !== null && systemSection === null && (
-              <ProjectDetails
-                key={selectedId}
-                projectId={selectedId}
-                launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
-                taskLink={target?.taskId ? target : undefined}
-                workflowRunLink={target?.workflowRunId ? target : undefined}
-                reviewLink={target?.reviewId ? target : undefined}
-                copilotOpen={copilotOpen}
-                onToggleCopilot={toggleCopilot}
-                requestedTab={requestedTab}
-                onUpdated={list.refresh}
-                onDeleted={() => {
-                  list.refresh()
-                  navigate(null)
-                }}
-              />
+            {/* Selected Project Workspace (kept mounted when hidden to preserve tabs & unsaved drafts) */}
+            {selectedId !== null && (
+              <div className="project-stage-host" hidden={systemSection !== null}>
+                <ProjectDetails
+                  key={selectedId}
+                  projectId={selectedId}
+                  launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
+                  taskLink={target?.taskId ? target : undefined}
+                  workflowRunLink={target?.workflowRunId ? target : undefined}
+                  reviewLink={target?.reviewId ? target : undefined}
+                  copilotOpen={copilotOpen}
+                  onToggleCopilot={toggleCopilot}
+                  requestedTab={requestedTab}
+                  onUpdated={list.refresh}
+                  onDeleted={() => {
+                    list.refresh()
+                    navigate(null)
+                  }}
+                />
+              </div>
             )}
           </main>
         </div>

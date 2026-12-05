@@ -38,7 +38,12 @@ export function useWorkbenchPreferences() {
     const saved = storedPreference(themeKey)
     return saved === 'light' || saved === 'dark' ? saved : 'system'
   })
-  const [sidebarHidden, setSidebarHidden] = useState(() => storedPreference(sidebarKey) === 'hidden')
+  const [sidebarHidden, setSidebarHidden] = useState(() => {
+    const saved = storedPreference(sidebarKey)
+    if (saved === 'hidden') return true
+    if (saved === 'visible') return false
+    return typeof window !== 'undefined' && window.innerWidth <= 896
+  })
   const [language, setLanguage] = useState<WorkbenchLanguage>(() => {
     const saved = storedPreference(languageKey)
     return saved === 'en' ? 'en' : 'zh-CN'

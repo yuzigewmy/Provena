@@ -515,6 +515,7 @@ export function ProjectDetails({
             <WorkspacePanel
               projectId={project.projectId}
               publishedPaths={publishedPaths}
+              onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
               manuscriptIntake={project.templateId === 'automatic_review'}
               manuscriptSelections={manuscriptSelections}
               onManuscriptSelection={addManuscriptSelection}
