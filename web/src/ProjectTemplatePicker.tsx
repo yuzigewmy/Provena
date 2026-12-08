@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { t, useLocale } from './i18n'
-import { isTemplateId, templates } from './projects'
+import { templates } from './projects'
 import type { CreateProjectReviewOptions, TemplateId } from './projects'
 import type { ProjectTemplate, TemplateDefaults } from './projectTemplates'
 import { courseDisciplineLabels, courseMethodLabels, courseReportTypeLabels } from './workflow'
@@ -250,7 +250,7 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
   return (
     <div className="field template-gallery-section">
       <div className="template-gallery-bar">
-        <label htmlFor={id}>项目模板</label>
+        <span id={id} className="template-gallery-title">项目模板</span>
         {items.length > 0 && (
           <div className="template-cat-pills" role="group" aria-label="模板分类">
             {categories.map(([cat, label]) => (
@@ -268,26 +268,19 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
         )}
       </div>
 
-      {/* Synchronized native select for keyboard/form ergonomics */}
-      <select
-        id={id}
-        name="templateId"
-        value={value ?? ''}
-        disabled={disabled || items.length === 0}
-        aria-describedby={selected ? summaryId : undefined}
-        onChange={(event) => {
-          const next = event.currentTarget.value
-          if (isTemplateId(next) && items.some((item) => item.id === next)) onChange(next)
-        }}
-      >
-        {value === undefined && <option value="" disabled>暂无可选模板</option>}
-        {value !== undefined && !selected && <option value={value} disabled>{templates[value]}</option>}
-        {items.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-      </select>
+      {items.length === 0 && <p className="workflow-note">暂无可选模板</p>}
+      {items.length > 0 && value !== undefined && !selected && (
+        <p className="workflow-note">当前模板：{templates[value]}</p>
+      )}
 
       {/* Interactive visual template gallery */}
       {visibleItems.length > 0 && (
-        <div className="template-card-grid" role="group" aria-label="模板画廊">
+        <div
+          className="template-card-grid"
+          role="group"
+          aria-labelledby={id}
+          aria-describedby={selected ? summaryId : undefined}
+        >
           {visibleItems.map((item) => {
             const active = item.id === value
             const badgeText = item.steps.length > 0

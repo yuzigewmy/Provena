@@ -62,7 +62,7 @@
 .workspace-filter-select {
   flex: 0 0 auto;
   inline-size: auto;
-  min-inline-size: 7.5rem;
+  min-inline-size: 8.5rem;
 }
 .workspace-filter-bar input[type='search'] {
   flex: 1 1 12rem;
@@ -193,6 +193,31 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4375rem 0.625rem;
+}
+.workspace-actions:has(> .field) {
+  align-items: end;
+}
+.workspace-actions > .field {
+  min-inline-size: 0;
+  flex: 1 1 13rem;
+  max-inline-size: 22rem;
+}
+.workspace-actions > .field :is(input, select) {
+  min-block-size: 2.25rem;
+  font-size: 0.8125rem;
+}
+.workspace-actions > .field select {
+  block-size: 2.25rem;
+  line-height: 1.25rem;
+  max-inline-size: none;
+  padding: 0.4375rem 2.125rem 0.4375rem 0.6875rem;
+  background-position: right 0.6875rem center;
+  background-size: 0.875rem 0.875rem;
+}
+.workspace-word-export {
+  display: grid;
+  gap: 0.625rem;
+  min-inline-size: 0;
 }
 
 .workspace-heading { justify-content: space-between; }
@@ -427,7 +452,7 @@ pre.workspace-text { max-block-size: 18rem; overflow: auto; border-color: var(--
   min-inline-size: 0;
 }
 .workspace-subpanel .workspace-actions { align-items: end; }
-.workspace-subpanel .workspace-actions > .field { min-inline-size: 0; flex: 0 1 14rem; }
+.workspace-subpanel .workspace-actions > .field { min-inline-size: 0; flex: 1 1 13rem; max-inline-size: 22rem; }
 
 .workspace-stale-banner {
   padding: 0.5625rem 0.75rem;
@@ -496,6 +521,11 @@ pre.workspace-text { max-block-size: 18rem; overflow: auto; border-color: var(--
   background: var(--surface);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
+}
+.workspace-diagnostic-list > li select {
+  flex: 1 1 16rem;
+  max-inline-size: 28rem;
+  min-inline-size: 0;
 }
 .workspace-line-jump {
   min-block-size: 1.75rem;

@@ -50,6 +50,8 @@
   --line-strong: oklch(0.855 0.026 228);
   --control-line: oklch(0.830 0.030 228);
   --focus: oklch(0.620 0.135 230);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%234f6172' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --select-chevron-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%232b8ac6' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
 
   /* Meteor shower palette (r, g, b | …) — sky, celadon, periwinkle, jade, wisteria */
   --meteor-palette: 43, 138, 198 | 24, 160, 176 | 92, 118, 214 | 38, 168, 148 | 126, 104, 206 | 56, 182, 222;
@@ -131,6 +133,8 @@
   --line-strong: oklch(0.360 0.032 242);
   --control-line: oklch(0.405 0.034 240);
   --focus: oklch(0.760 0.120 224);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23adc0d4' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --select-chevron-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%237cc4ec' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   --meteor-palette: 130, 204, 244 | 110, 226, 222 | 156, 178, 255 | 120, 230, 196 | 186, 164, 255 | 236, 246, 255;
 
   --brand-gradient: linear-gradient(135deg, oklch(0.640 0.115 212) 0%, oklch(0.545 0.130 238) 100%);
@@ -344,10 +348,53 @@ h4 {
 .create-form, .field { display: grid; }
 .create-form { gap: 1.125rem; }
 .field { gap: 0.4375rem; }
-.field label {
+.field label,
+label.field > span,
+.template-gallery-title {
   font-size: 0.8125rem;
   font-weight: 620;
   color: var(--ink-secondary);
+}
+
+/* Unified custom dropdown chevron & overflow control across all <select> elements */
+select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  line-height: 1.25rem;
+  align-content: center;
+  vertical-align: middle;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 0.6875rem center;
+  background-size: 0.875rem 0.875rem;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+select::picker-icon {
+  display: none;
+}
+select::-ms-expand {
+  display: none;
+}
+select:hover:not(:disabled),
+select:focus:not(:disabled) {
+  background-image: var(--select-chevron-hover);
+}
+select:disabled {
+  background-color: var(--bg-subtle);
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+select option {
+  background-color: var(--surface);
+  color: var(--ink);
+  line-height: 1.5;
 }
 
 .field input,
@@ -360,9 +407,17 @@ textarea {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--ink);
   font-size: 0.875rem;
+}
+.field select {
+  block-size: 2.375rem;
+  line-height: 1.25rem;
+  max-inline-size: min(100%, 32rem);
+  padding: 0.5rem 2.25rem 0.5rem 0.75rem;
+  background-position: right 0.75rem center;
+  background-size: 0.9375rem 0.9375rem;
 }
 .field input::placeholder,
 textarea::placeholder {
@@ -388,7 +443,7 @@ textarea:focus {
 .field input[readonly],
 .field select:disabled,
 textarea[readonly] {
-  background: var(--bg-subtle);
+  background-color: var(--bg-subtle);
   color: var(--muted);
   opacity: 1;
 }
@@ -397,13 +452,18 @@ textarea[readonly] {
 /* Zero-specificity baseline for bare inputs/selects used across component panels
    (search bars, filters, toolbars). Any class-based rule still wins. */
 :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='hidden'], [type='submit'], [type='button'], [type='reset'], [type='image']), select) {
-  min-block-size: 2.125rem;
-  padding: 0.3125rem 0.625rem;
+  min-block-size: 2.25rem;
+  padding: 0.3125rem 0.6875rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
   background-color: var(--surface);
   color: var(--ink);
   font-size: 0.8125rem;
+}
+:where(select) {
+  block-size: 2.25rem;
+  line-height: 1.25rem;
+  padding: 0.4375rem 2.125rem 0.4375rem 0.6875rem;
 }
 :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='hidden'], [type='submit'], [type='button'], [type='reset'], [type='image']), select):hover:not(:disabled) {
   border-color: var(--primary-border);
@@ -804,13 +864,17 @@ textarea[readonly] {
 }
 .workbench-theme select {
   inline-size: auto;
+  block-size: 2.125rem;
   min-block-size: 2.125rem;
-  padding: 0.25rem 0.625rem;
+  line-height: 1.125rem;
+  padding: 0.4375rem 1.875rem 0.4375rem 0.75rem;
   font-size: 0.75rem;
   font-weight: 560;
   border-color: var(--line);
   border-radius: var(--radius-pill);
-  background: var(--surface);
+  background-color: var(--surface);
+  background-position: right 0.625rem center;
+  background-size: 0.8125rem 0.8125rem;
   color: var(--ink-secondary);
 }
 .workbench-theme select:hover {
@@ -932,10 +996,6 @@ textarea[readonly] {
 .template-gallery-section {
   display: grid;
   gap: 0.875rem;
-}
-/* Native select stays for keyboard/form use but no longer dominates the gallery. */
-.template-gallery-section > select {
-  max-inline-size: 24rem;
 }
 .template-gallery-bar {
   display: flex;
@@ -1553,7 +1613,8 @@ textarea[readonly] {
   .sidebar-nav-btn,
   .domain-tab,
   .cat-pill,
-  .segmented-tab {
+  .segmented-tab,
+  select {
     transition: background-color 160ms var(--ease-out),
                 border-color 160ms var(--ease-out),
                 color 160ms var(--ease-out),
@@ -1593,7 +1654,8 @@ textarea[readonly] {
     display: none;
   }
   .workbench-theme select {
-    padding: 0.25rem 0.375rem;
+    padding: 0.4375rem 1.625rem 0.4375rem 0.625rem;
+    background-position: right 0.5rem center;
   }
   .notifications > summary {
     padding-inline: 0.5rem;
@@ -1703,8 +1765,12 @@ textarea[readonly] {
     display: none;
   }
   .workbench-theme select {
-    max-inline-size: 6.5rem;
-    padding: 0.2rem 0.375rem;
+    block-size: 2rem;
+    min-block-size: 2rem;
+    line-height: 1.125rem;
+    max-inline-size: 7.5rem;
+    padding: 0.375rem 1.5rem 0.375rem 0.5625rem;
+    background-position: right 0.4375rem center;
     font-size: 0.75rem;
   }
   .notifications > summary {

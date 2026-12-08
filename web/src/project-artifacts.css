@@ -33,8 +33,20 @@
 }
 
 .project-artifacts-filters { align-items: end; }
-.project-artifacts-filters > .field { flex: 1 1 8rem; min-inline-size: 0; }
-.project-artifacts-filters > .project-artifacts-search { flex-basis: 16rem; }
+.project-artifacts-filters > .field { flex: 1 1 10.5rem; max-inline-size: 16rem; min-inline-size: 0; }
+.project-artifacts-filters > .project-artifacts-search { flex: 2 1 16rem; max-inline-size: none; }
+.project-artifacts-filters .field :is(input, select) {
+  min-block-size: 2.25rem;
+  font-size: 0.8125rem;
+}
+.project-artifacts-filters .field select {
+  block-size: 2.25rem;
+  line-height: 1.25rem;
+  max-inline-size: none;
+  padding: 0.4375rem 2.125rem 0.4375rem 0.6875rem;
+  background-position: right 0.6875rem center;
+  background-size: 0.875rem 0.875rem;
+}
 .project-artifacts-filters > label { font-size: 0.8125rem; font-weight: 600; }
 .project-artifacts-search-controls > input { flex: 1 1 8rem; }
 
