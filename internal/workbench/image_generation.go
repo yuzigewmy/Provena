@@ -207,12 +207,14 @@ func lookupImageGeneration(ctx context.Context, db workspaceQuery, projectID, ge
 		&generation.Message, &materialID, &generation.SourceGenerationID); err != nil {
 		return nil, err
 	}
-	if generation.Status == taskSucceeded {
+	if generation.Status == taskSucceeded && materialID != "" {
 		material, err := lookupMaterial(ctx, db, projectID, materialID)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		generation.Material = &material
+		if err == nil {
+			generation.Material = &material
+		}
 	}
 	return &generation, nil
 }
