@@ -217,7 +217,7 @@ func (a *conjointAccumulator) finish() *Conjoint {
 		dy := y[i] - meanY
 		tss += dy * dy
 	}
-	if math.IsNaN(rss) || math.IsInf(rss, 0) {
+	if math.IsNaN(rss) || math.IsInf(rss, 0) || math.IsNaN(betas[0]) || math.IsInf(betas[0], 0) {
 		result.UnavailableReason = "OUT_OF_RANGE"
 		return result
 	}
@@ -239,6 +239,10 @@ func (a *conjointAccumulator) finish() *Conjoint {
 			} else {
 				u = -sumFirst
 			}
+			if math.IsNaN(u) || math.IsInf(u, 0) || math.IsNaN(sumFirst) || math.IsInf(sumFirst, 0) {
+				result.UnavailableReason = "OUT_OF_RANGE"
+				return result
+			}
 			if j == 0 || u < minU {
 				minU = u
 			}
@@ -254,6 +258,10 @@ func (a *conjointAccumulator) finish() *Conjoint {
 		offset += k - 1
 		rng := maxU - minU
 		totalRange += rng
+		if math.IsNaN(rng) || math.IsInf(rng, 0) || math.IsNaN(totalRange) || math.IsInf(totalRange, 0) {
+			result.UnavailableReason = "OUT_OF_RANGE"
+			return result
+		}
 		attributes[i] = ConjointAttributeResult{
 			Column: a.AttributeColumns[i],
 			Range:  rng,
@@ -262,7 +270,12 @@ func (a *conjointAccumulator) finish() *Conjoint {
 	}
 	for i := range numAttrs {
 		if totalRange > 0 {
-			attributes[i].ImportancePercent = attributes[i].Range / totalRange * 100.0
+			imp := attributes[i].Range / totalRange * 100.0
+			if math.IsNaN(imp) || math.IsInf(imp, 0) {
+				result.UnavailableReason = "OUT_OF_RANGE"
+				return result
+			}
+			attributes[i].ImportancePercent = imp
 		} else {
 			attributes[i].ImportancePercent = 100.0 / float64(numAttrs)
 		}

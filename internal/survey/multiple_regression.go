@@ -280,32 +280,37 @@ func fitLinearRegression(rows [][]float64, yValues []float64, weights []float64,
 	dfModel := k
 	dfResidual := n - k - 1
 	sigmaSq := rss / float64(dfResidual)
-
-	// Unscaled (Z^T Z)^{-1} = R^{-1} R^{-T}; C = S^{-1} (Z^T Z)^{-1} S^{-1}.
-	cov := make([][]float64, k)
-	for i := range k {
-		cov[i] = make([]float64, k)
-	}
-	for i := range k {
-		for j := i; j < k; j++ {
-			var dot float64
-			for m := j; m < k; m++ {
-				dot += rInv[i][m] * rInv[j][m]
-			}
-			val := dot / (scaleX[i] * scaleX[j])
-			cov[i][j] = val
-			cov[j][i] = val
-		}
+	sigma := math.Sqrt(max(0, sigmaSq))
+	if math.IsNaN(sigma) || math.IsInf(sigma, 0) {
+		return nil, "OUT_OF_RANGE"
 	}
 
-	// Var(intercept) = sigma^2 * (1/wSum + meanX^T * C * meanX).
-	var quadForm float64
+	// Avoid forming S^{-1} (R^{-1} R^{-T}) S^{-1} directly (which squares small
+	// scaleX or multiplies large sigmaSq before taking sqrt):
+	//   SE(beta_j) = (sigma / scaleX[j]) * ||rInv[j][j..k-1]||_2
+	//   SE(intercept) = sigma * hypot(1/sqrt(wSum), ||R^{-T} S^{-1} meanX||_2)
+	u := make([]float64, k)
 	for i := range k {
-		for j := range k {
-			quadForm += meanX[i] * cov[i][j] * meanX[j]
+		u[i] = meanX[i] / scaleX[i]
+		if math.IsNaN(u[i]) || math.IsInf(u[i], 0) {
+			return nil, "OUT_OF_RANGE"
 		}
 	}
-	interceptSE := math.Sqrt(max(0, sigmaSq*(1.0/wSum+quadForm)))
+	var quadNorm float64
+	for m := range k {
+		var vm float64
+		for i := 0; i <= m; i++ {
+			vm += u[i] * rInv[i][m]
+		}
+		if math.IsNaN(vm) || math.IsInf(vm, 0) {
+			return nil, "OUT_OF_RANGE"
+		}
+		quadNorm = math.Hypot(quadNorm, vm)
+	}
+	interceptSE := sigma * math.Hypot(1.0/math.Sqrt(wSum), quadNorm)
+	if math.IsNaN(interceptSE) || math.IsInf(interceptSE, 0) {
+		return nil, "OUT_OF_RANGE"
+	}
 	interceptCoef := MultipleRegressionCoefficient{
 		Name:        "截距",
 		Coefficient: intercept,
@@ -320,7 +325,14 @@ func fitLinearRegression(rows [][]float64, yValues []float64, weights []float64,
 
 	predictors := make([]MultipleRegressionCoefficient, k)
 	for j := range k {
-		se := math.Sqrt(max(0, sigmaSq*cov[j][j]))
+		var rowNorm float64
+		for m := j; m < k; m++ {
+			rowNorm = math.Hypot(rowNorm, rInv[j][m])
+		}
+		se := (sigma / scaleX[j]) * rowNorm
+		if math.IsNaN(se) || math.IsInf(se, 0) {
+			return nil, "OUT_OF_RANGE"
+		}
 		entry := MultipleRegressionCoefficient{
 			Name:        predictorNames[j],
 			Coefficient: betas[j],
