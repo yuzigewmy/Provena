@@ -79,19 +79,41 @@ func reviewSourcesMarkdown(sources []reviewSource) string {
 	return out.String()
 }
 
-var reviewCitation = regexp.MustCompile(`\[@([^\]\s]+)\]`)
+var reviewCitation = regexp.MustCompile(`\[(@[^\]\r\n]+)\]`)
+
+func extractReviewCitationKeys(text string) (keys []string, invalid bool) {
+	for _, match := range reviewCitation.FindAllStringSubmatch(text, -1) {
+		for _, part := range strings.Split(match[1], ";") {
+			part = strings.TrimSpace(part)
+			if !strings.HasPrefix(part, "@") {
+				invalid = true
+				continue
+			}
+			key := strings.TrimPrefix(part, "@")
+			if key == "" || strings.ContainsAny(key, " \t\r\n") {
+				invalid = true
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys, invalid
+}
 
 func checkWorkflowCitations(markdown string, sources []reviewSource, requireCitation bool) error {
 	allowed := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		allowed[source.Key] = true
 	}
-	matches := reviewCitation.FindAllStringSubmatch(markdown, -1)
-	if requireCitation && len(matches) == 0 {
+	keys, invalid := extractReviewCitationKeys(markdown)
+	if invalid {
+		return errors.New("稿件引用了本轮来源清单之外的文献键。")
+	}
+	if requireCitation && len(keys) == 0 {
 		return errors.New("综述结果缺少文献引用。")
 	}
-	for _, match := range matches {
-		if !allowed[match[1]] {
+	for _, key := range keys {
+		if !allowed[key] {
 			return errors.New("稿件引用了本轮来源清单之外的文献键。")
 		}
 	}

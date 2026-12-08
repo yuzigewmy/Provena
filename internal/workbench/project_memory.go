@@ -199,15 +199,30 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 	}
 
 	var wf projectMemoryWorkflow
-	err = tx.QueryRowContext(ctx, `SELECT run_id, workflow_key, status, created_at FROM workflow_runs
+	var wfOptionsJSON string
+	err = tx.QueryRowContext(ctx, `SELECT run_id, workflow_key, status, created_at, COALESCE(options_json, '') FROM workflow_runs
 		WHERE project_id = ? ORDER BY ordinal DESC LIMIT 1`, projectID).
-		Scan(&wf.RunID, &wf.WorkflowKey, &wf.Status, &wf.CreatedAt)
+		Scan(&wf.RunID, &wf.WorkflowKey, &wf.Status, &wf.CreatedAt, &wfOptionsJSON)
 	if err == nil {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'SUCCEEDED' THEN 1 ELSE 0 END), 0)
-			FROM tasks WHERE project_id = ? AND workflow_run_id = ? AND workflow_superseded = 0`,
-			projectID, wf.RunID).Scan(&wf.TotalSteps, &wf.SucceededSteps); err != nil {
+		stages := workflowStagesForRun(wf.WorkflowKey, wfOptionsJSON)
+		runCfg := parseWorkflowRunConfig(wfOptionsJSON)
+		totalSteps := 0
+		for _, st := range stages {
+			if !slices.Contains(runCfg.SkippedSteps, st.key) {
+				totalSteps++
+			}
+		}
+		var succeededSteps int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT workflow_step)
+			FROM tasks WHERE project_id = ? AND workflow_run_id = ? AND workflow_superseded = 0 AND status = 'SUCCEEDED'`,
+			projectID, wf.RunID).Scan(&succeededSteps); err != nil {
 			return ProjectMemorySummary{}, err
 		}
+		if totalSteps == 0 {
+			totalSteps = max(succeededSteps, 1)
+		}
+		wf.TotalSteps = totalSteps
+		wf.SucceededSteps = succeededSteps
 		wf.Status = workflowRunStatus(wf.Status)
 		summary.LatestWorkflow = &wf
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -303,9 +318,7 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 	}
 	pdfRows.Close()
 
-	linkedPaths := make(map[string]bool)
 	for _, item := range summary.EvidenceChain {
-		linkedPaths[item.ManuscriptPath] = true
 		if item.SourceChanged {
 			claim := projectAffectedClaim{
 				Kind:                item.Kind,
@@ -326,7 +339,32 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 		}
 	}
 
-	verifiedDOIs := make([]string, 0)
+	currentLinkedVersionIDs := make(map[string]bool)
+	linkedRows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT manuscript_version_id FROM manuscript_comparison_links WHERE project_id = ?
+		UNION
+		SELECT DISTINCT manuscript_version_id FROM manuscript_pdf_links WHERE project_id = ?
+	`, projectID, projectID)
+	if err != nil {
+		return ProjectMemorySummary{}, err
+	}
+	for linkedRows.Next() {
+		var versionID string
+		if err := linkedRows.Scan(&versionID); err != nil {
+			linkedRows.Close()
+			return ProjectMemorySummary{}, err
+		}
+		if versionID != "" {
+			currentLinkedVersionIDs[versionID] = true
+		}
+	}
+	if err := linkedRows.Err(); err != nil {
+		linkedRows.Close()
+		return ProjectMemorySummary{}, err
+	}
+	linkedRows.Close()
+
+	verifiedTokens := make([]string, 0)
 	citRows, err := tx.QueryContext(ctx, `SELECT doi FROM literature_citations WHERE project_id = ?`, projectID)
 	if err != nil {
 		return ProjectMemorySummary{}, err
@@ -338,7 +376,10 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 			return ProjectMemorySummary{}, err
 		}
 		if doi != "" {
-			verifiedDOIs = append(verifiedDOIs, strings.ToLower(doi))
+			verifiedTokens = append(verifiedTokens, strings.ToLower(doi))
+			if key := strings.ToLower(citationKey(doi)); key != "" {
+				verifiedTokens = append(verifiedTokens, key)
+			}
 		}
 	}
 	if err := citRows.Err(); err != nil {
@@ -373,15 +414,15 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 	mdRows.Close()
 
 	for _, file := range mdFiles {
-		if linkedPaths[file.Path] {
+		if currentLinkedVersionIDs[file.VersionID] {
 			continue
 		}
 		hasVerifiedRef := false
-		if len(verifiedDOIs) > 0 {
+		if len(verifiedTokens) > 0 {
 			if doc, readErr := s.readWorkspaceDocument(file); readErr == nil {
 				lowerContent := strings.ToLower(doc.Content)
-				for _, doi := range verifiedDOIs {
-					if strings.Contains(lowerContent, doi) {
+				for _, token := range verifiedTokens {
+					if strings.Contains(lowerContent, token) {
 						hasVerifiedRef = true
 						break
 					}

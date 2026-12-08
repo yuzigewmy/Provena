@@ -152,8 +152,17 @@ func (a *factorAnalysisAccumulator) finish() *FactorAnalysis {
 				continue
 			}
 			r2 := corr[i][j] * corr[i][j]
-			partial := -inv[i][j] / math.Sqrt(inv[i][i]*inv[j][j])
+			denom := math.Sqrt(inv[i][i]) * math.Sqrt(inv[j][j])
+			if denom == 0 || math.IsNaN(denom) || math.IsInf(denom, 0) {
+				result.UnavailableReason = "OUT_OF_RANGE"
+				return result
+			}
+			partial := -inv[i][j] / denom
 			p2 := partial * partial
+			if math.IsNaN(p2) || math.IsInf(p2, 0) {
+				result.UnavailableReason = "OUT_OF_RANGE"
+				return result
+			}
 			r2Sum += r2
 			p2Sum += p2
 		}

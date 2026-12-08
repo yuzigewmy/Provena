@@ -199,8 +199,9 @@ func appendCitedWorkflowReferences(manuscript *strings.Builder, sections []strin
 	cited := make(map[string]bool)
 	for _, markdown := range sections {
 		for _, line := range proposalLines(markdown) {
-			for _, match := range reviewCitation.FindAllStringSubmatch(line, -1) {
-				cited[match[1]] = true
+			keys, _ := extractReviewCitationKeys(line)
+			for _, key := range keys {
+				cited[key] = true
 			}
 		}
 	}

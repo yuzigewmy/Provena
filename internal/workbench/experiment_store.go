@@ -762,15 +762,15 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			return err
 		}
 	}
-	var finalRunStatus, workflowKey string
+	var finalRunStatus, workflowKey, runOptionsJSON string
 	if err := tx.QueryRowContext(ctx, `UPDATE workflow_runs SET
 		status = CASE WHEN ? = 'CANCELLED' AND status = 'PAUSING' THEN 'PAUSED' ELSE ? END,
-		step_no = ?, revision = revision + 1 WHERE run_id = ? RETURNING status, workflow_key`,
-		status, status, step, task.workflowRunID).Scan(&finalRunStatus, &workflowKey); err != nil {
+		step_no = ?, revision = revision + 1 WHERE run_id = ? RETURNING status, workflow_key, COALESCE(options_json, '')`,
+		status, status, step, task.workflowRunID).Scan(&finalRunStatus, &workflowKey, &runOptionsJSON); err != nil {
 		return err
 	}
 	if len(stages) == 0 {
-		stages = workflowStages[workflowKey]
+		stages = workflowStagesForRun(workflowKey, runOptionsJSON)
 	}
 	completedStepKey := ""
 	if completedStep >= 0 && completedStep < len(stages) {
