@@ -1,5 +1,8 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import { t, useLocale, workflowTitle } from './i18n'
+import {
+  t, useLocale, workflowRunStatusLabel, workflowStepMessage,
+  workflowStepStatusLabel, workflowStepTitle, workflowTitle,
+} from './i18n'
 import { errorMessage, ProjectApiError } from './projects'
 import type { TemplateId } from './projects'
 import { WorkflowArtifactHistory } from './WorkflowArtifactHistory'
@@ -20,7 +23,7 @@ import { WorkflowSelectedTopic, WorkflowTopicChoice } from './WorkflowTopicChoic
 import type { TopicSelectionTarget } from './WorkflowTopicChoice'
 import {
   acceptWorkflow, cancelWorkflow, continueWorkflow, getWorkflow, isSoftwarePdfStep, isWorkflowActive, pauseWorkflow, rerunWorkflow,
-  runStatusLabels, saveManuscript, selectWorkflowTopic, skipWorkflow, startWorkflow, stepStatusLabels, workflowArtifactPath,
+  saveManuscript, selectWorkflowTopic, skipWorkflow, startWorkflow, workflowArtifactPath,
 } from './workflow'
 import type {
   AcceptWorkflowInput, ContinueWorkflowInput, RerunWorkflowInput, SelectWorkflowTopicInput, SkipWorkflowInput,
@@ -59,22 +62,37 @@ function requestSignal(controller: AbortController) {
 }
 
 function WorkflowRunContext({ run }: { run: WorkflowRun }) {
+  const locale = useLocale()
+  const en = locale === 'en'
+  const skippedList = run.skippedSteps?.length
+    ? (en ? ` · Skipped at start: ${run.skippedSteps.join(', ')}` : ` · 启动时跳过步骤：${run.skippedSteps.join('、')}`)
+    : ''
+  const customOrderList = run.stepOrder?.length
+    ? (en
+        ? ` · Custom step order: ${run.steps.map((s) => workflowStepTitle(locale, s.title)).join(' → ')}`
+        : ` · 自定义步骤顺序：${run.steps.map((s) => s.title).join(' → ')}`)
+    : ''
   return <>
-    {run.projectTitle && <p className="workflow-note">本轮研究题目 <bdi>{run.projectTitle}</bdi></p>}
+    {run.projectTitle && <p className="workflow-note">{en ? 'Research title' : '本轮研究题目'} <bdi>{run.projectTitle}</bdi></p>}
     {run.contest && <p className="workflow-note">
-      竞赛规格 <bdi>{run.contest.name}</bdi>（{run.contest.language === 'en' ? '英文' : '中文'} · 规则校验 {run.contest.verifiedAt}）
+      {en ? 'Contest spec' : '竞赛规格'} <bdi>{run.contest.name}</bdi>
+      {en
+        ? ` (${run.contest.language === 'en' ? 'English' : 'Chinese'} · Rules verified ${run.contest.verifiedAt})`
+        : `（${run.contest.language === 'en' ? '英文' : '中文'} · 规则校验 ${run.contest.verifiedAt}）`}
     </p>}
     {(run.model || run.reasoningEffort) && <p className="workflow-note">
-      {run.model && <>本轮模型 <bdi>{run.model}</bdi> · </>}
-      推理档 <bdi>{run.reasoningEffort || '默认'}</bdi>
+      {run.model && <>{en ? 'Model' : '本轮模型'} <bdi>{run.model}</bdi> · </>}
+      {en ? 'Reasoning' : '推理档'} <bdi>{run.reasoningEffort || (en ? 'Default' : '默认')}</bdi>
     </p>}
     {(run.maxStepRetries !== undefined || (run.stepOrder && run.stepOrder.length > 0)) && <p className="workflow-note">
-      {run.maxStepRetries !== undefined && <>单步重试上限 {run.maxStepRetries} 次</>}
-      {run.skippedSteps?.length ? ` · 启动时跳过步骤：${run.skippedSteps.join('、')}` : ''}
-      {run.stepOrder?.length ? ` · 自定义步骤顺序：${run.steps.map((s) => s.title).join(' → ')}` : ''}
+      {run.maxStepRetries !== undefined && (en ? <>Max step retries: {run.maxStepRetries}</> : <>单步重试上限 {run.maxStepRetries} 次</>)}
+      {skippedList}
+      {customOrderList}
     </p>}
     {run.evidenceTasks && run.evidenceTasks.length > 0 && <p className="workflow-note">
-      本轮已衔接配对计算回执 {run.evidenceTasks.length} 份（{run.evidenceTasks.map((item) => item.inputPath).join('、')}）
+      {en
+        ? `Linked ${run.evidenceTasks.length} paired compute receipt(s) (${run.evidenceTasks.map((item) => item.inputPath).join(', ')})`
+        : `本轮已衔接配对计算回执 ${run.evidenceTasks.length} 份（${run.evidenceTasks.map((item) => item.inputPath).join('、')}）`}
     </p>}
   </>
 }
@@ -95,51 +113,56 @@ function WorkflowSteps({ projectId, run, rerun, softwarePdfConfigured, patentWor
     onCancel: () => void
   }
 }) {
+  const locale = useLocale()
+  const en = locale === 'en'
   const confirmationId = useId()
   const selectedButton = useRef<HTMLButtonElement>(null)
   const softwarePdfEnabled = softwarePdfConfigured === true
     && (run.workflowKey === 'software-registration-v1' || run.workflowKey === softwareRegistrationV2)
   return (
-    <ol className="workflow-steps" aria-label="工作流步骤">
+    <ol className="workflow-steps" aria-label={en ? 'Workflow steps' : '工作流步骤'}>
       {run.steps.map((step) => {
+        const displayTitle = workflowStepTitle(locale, step.title)
         const selected = rerun?.selected === step.key
         const eligible = !!rerun && step.rerunnable === true
         const skipped = step.status === 'SKIPPED'
-        const runLabel = skipped ? '运行此步骤' : '重跑此步骤'
+        const runLabel = skipped ? (en ? 'Run Step' : '运行此步骤') : (en ? 'Rerun Step' : '重跑此步骤')
         const canDownload = step.status === 'SUCCEEDED' && (!!rerun || !!step.artifactId)
-        const downloadLabel = rerun ? '下载当前成果' : '下载该轮成果'
+        const downloadLabel = rerun
+          ? (en ? 'Download Current Artifact' : '下载当前成果')
+          : (en ? 'Download Run Artifact' : '下载该轮成果')
         const hasHistory = (step.artifactCount ?? 0) > 0 || step.status === 'SUCCEEDED' || step.status === 'STALE'
         const pdfStep = softwarePdfEnabled && isSoftwarePdfStep(step.key) ? step.key : undefined
         const patentFigures = run.workflowKey === 'patent-disclosure-v2' && step.key === 'figures'
         return <li key={step.key} data-workflow-step-key={step.key}>
           <div className="workflow-step-heading">
-            <strong dir="auto">{step.title}</strong>
-            <span className="workflow-step-status" data-status={step.status}>{stepStatusLabels[step.status]}</span>
+            <strong dir="auto">{displayTitle}</strong>
+            <span className="workflow-step-status" data-status={step.status}>{workflowStepStatusLabel(locale, step.status)}</span>
           </div>
           {(step.model || step.reasoningEffort) && <p className="workflow-note">
-            {step.model && <>步骤模型 <bdi>{step.model}</bdi> · </>}
-            推理档 <bdi>{step.reasoningEffort || '默认'}</bdi>
+            {step.model && <>{en ? 'Step model' : '步骤模型'} <bdi>{step.model}</bdi> · </>}
+            {en ? 'Reasoning' : '推理档'} <bdi>{step.reasoningEffort || (en ? 'Default' : '默认')}</bdi>
           </p>}
-          {step.message && <p className="workflow-note workflow-step-message" dir="auto">{step.message}</p>}
+          {step.message && <p className="workflow-note workflow-step-message" dir="auto">{workflowStepMessage(locale, step.message)}</p>}
           {step.source && <p className="workflow-note">
-            工作区来源 <bdi>{step.source.path}</bdi> · 版本 <bdi>{step.source.versionId}</bdi>
+            {en ? 'Workspace source' : '工作区来源'} <bdi>{step.source.path}</bdi> · {en ? 'Version' : '版本'} <bdi>{step.source.versionId}</bdi>
           </p>}
           {(canDownload || eligible) && <div className="workflow-actions">
             {canDownload && <a className="workflow-download"
               href={workflowArtifactPath(projectId, run.runId, step.key, step.artifactId)}
-              aria-label={`${downloadLabel}：${step.title}`} download>{downloadLabel}</a>}
+              aria-label={en ? `${downloadLabel}: ${displayTitle}` : `${downloadLabel}：${displayTitle}`} download>{downloadLabel}</a>}
             {canDownload && <WorkspaceArtifactBundleAdd artifactId={step.artifactId} name={step.artifactName}
               size={step.artifactSize} selection={bundleSelection} />}
             {canDownload && pdfStep && step.artifactId && (
               <WorkflowSoftwarePdfDownload projectId={projectId} runId={run.runId} stepKey={pdfStep}
-                stepTitle={step.title} artifactId={step.artifactId} />
+                stepTitle={displayTitle} artifactId={step.artifactId} />
             )}
             {canDownload && patentFigures && step.artifactId && (
               <WorkflowPatentFigureLinks projectId={projectId} runId={run.runId} artifactId={step.artifactId}
                 wordEnabled={patentWordConfigured === true} />
             )}
             {rerun && eligible && <button className="button outline" type="button" disabled={rerun.disabled}
-              aria-label={`${runLabel}：${step.title}`} aria-expanded={selected}
+              aria-label={en ? `${runLabel}: ${displayTitle}` : `${runLabel}：${displayTitle}`} aria-expanded={selected}
               aria-controls={selected ? confirmationId : undefined} onClick={(event) => {
                 if (selected) rerun.onCancel()
                 else {
@@ -150,17 +173,25 @@ function WorkflowSteps({ projectId, run, rerun, softwarePdfConfigured, patentWor
           </div>}
           {rerun && selected && <div className="workflow-rerun-confirm" id={confirmationId} role="group" aria-labelledby={`${confirmationId}-help`}>
             <p className="workflow-note" id={`${confirmationId}-help`}>
-              {skipped ? `仅运行「${step.title}」。` : `仅重跑「${step.title}」。旧成果仍可从历史下载，后续已生成的成果会标为待重算。`}
+              {skipped
+                ? (en ? `Run "${displayTitle}" only.` : `仅运行「${displayTitle}」。`)
+                : (en
+                    ? `Rerun "${displayTitle}" only. Previous artifacts remain downloadable from history, and downstream outputs will be marked for recomputation.`
+                    : `仅重跑「${displayTitle}」。旧成果仍可从历史下载，后续已生成的成果会标为待重算。`)}
             </p>
             <div className="workflow-actions">
               <button className="button primary" type="button" disabled={!eligible || (rerun.disabled && !rerun.pending)}
                 aria-disabled={rerun.pending} onClick={rerun.onConfirm}>
-                {rerun.pending ? '正在提交…' : `${rerun.retry ? '重试' : '确认'}${skipped ? '运行' : '重跑'}`}
+                {rerun.pending
+                  ? (en ? 'Submitting…' : '正在提交…')
+                  : en
+                    ? `${rerun.retry ? 'Retry ' : 'Confirm '}${skipped ? 'Run' : 'Rerun'}`
+                    : `${rerun.retry ? '重试' : '确认'}${skipped ? '运行' : '重跑'}`}
               </button>
               <button className="button outline" type="button" disabled={rerun.pending} onClick={() => {
                 rerun.onCancel()
                 selectedButton.current?.focus()
-              }}>取消</button>
+              }}>{en ? 'Cancel' : '取消'}</button>
             </div>
           </div>}
           {hasHistory && <WorkflowArtifactHistory projectId={projectId} runId={run.runId} stepKey={step.key}
@@ -179,6 +210,8 @@ function ManuscriptHandoff({ projectId, runId, artifactId, onSaved }: {
   artifactId: string
   onSaved: (path: string) => void
 }) {
+  const locale = useLocale()
+  const en = locale === 'en'
   const active = useRef<AbortController | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -205,16 +238,16 @@ function ManuscriptHandoff({ projectId, runId, artifactId, onSaved }: {
   }
 
   return <div className="workflow-actions">
-    {saved ? <a className="workflow-download" href="#project-workspace">前往文本工作区</a> :
+    {saved ? <a className="workflow-download" href="#project-workspace">{en ? 'Go to Text Workspace' : '前往文本工作区'}</a> :
       <button className="button outline" type="button" disabled={saving} onClick={() => void save()}>
-        {saving ? '正在保存稿件…' : '保存稿件到工作区'}
+        {saving ? (en ? 'Saving manuscript…' : '正在保存稿件…') : (en ? 'Save Manuscript to Workspace' : '保存稿件到工作区')}
       </button>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <p className="form-error" role="alert">{workflowStepMessage(locale, error)}</p>}
   </div>
 }
 
 export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refreshVersion = 0,
-  initialContestId, workflowRunLink, acceptanceDraft, onClearAcceptanceDraft, bundleSelection }: {
+  initialContestId, workflowRunLink, onDismissWorkflowRun, acceptanceDraft, onClearAcceptanceDraft, bundleSelection }: {
   projectId: string
   templateId: Exclude<TemplateId, 'freeform' | 'automatic_review' | 'interactive_survey' | 'engineering_project'>
   bundleSelection: BundleSelection
@@ -222,6 +255,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   refreshVersion?: number
   initialContestId?: string
   workflowRunLink?: WorkflowRunLink
+  onDismissWorkflowRun?: () => void
   acceptanceDraft?: { file: FileRecord; openId: number }
   onClearAcceptanceDraft: (openId: number) => void
 }) {
@@ -235,8 +269,27 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const isMathModeling = templateId === 'math_modeling'
   const defaultCheckpoints = isSoftware || isPatent
   const locale = useLocale()
+  const en = locale === 'en'
   const title = workflowTitle(locale, templateId)
-  const checkpointLabel = {
+  const checkpointLabel = en ? {
+    experiment: 'Pause for my confirmation after generating the experiment plan',
+    literature_review: 'Pause for my confirmation after organizing themes',
+    paper: 'Pause for my confirmation after drafting the outline',
+    topic: 'Let me confirm the topic after shortlisting',
+    proposal: 'Pause for my confirmation after proposal planning',
+    course_paper: 'Pause for my confirmation after course writing plan',
+    course_report: 'Pause for my confirmation after course writing plan',
+    software_registration: 'Pause for my confirmation after user manual draft',
+    patent_disclosure: 'Pause for my confirmation after technical solution outline',
+    full_research: 'Pause for my confirmation after topic & research contract',
+    chinese_paper: 'Pause for my confirmation after Chinese outline',
+    humanities_paper: 'Pause for my confirmation after argumentation outline',
+    thesis: 'Pause for my confirmation after table of contents & literature plan',
+    existing_materials: 'Pause for my confirmation after compilation plan',
+    market_research: 'Pause for my confirmation after questionnaire & coding design',
+    math_modeling: 'Pause for my confirmation after problem decomposition & assumptions',
+    big_data_contest: 'Pause for my confirmation after feature & baseline plan',
+  }[templateId] : {
     experiment: '生成实验计划后，等待我确认再继续',
     literature_review: '整理主题后，等待我确认再继续',
     paper: '生成大纲后，等待我确认再继续',
@@ -255,7 +308,25 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     math_modeling: '完成问题拆解与假设后由我确认',
     big_data_contest: '完成特征与基线方案后由我确认',
   }[templateId]
-  const checkpointHint = {
+  const checkpointHint = en ? {
+    experiment: 'Confirm the experiment plan to generate the acceptance checklist.',
+    literature_review: 'Confirm the theme plan to draft the literature review.',
+    paper: 'Confirm the paper outline to draft the manuscript.',
+    topic: 'Confirm to continue topic generation.',
+    proposal: 'Confirm the proposal outline to continue drafting.',
+    course_paper: 'Confirm the course plan to begin section drafting.',
+    course_report: 'Confirm the course plan to begin section drafting.',
+    software_registration: 'Review the manual draft, then confirm to prepare program materials.',
+    patent_disclosure: 'Review the solution outline, then confirm to draft the disclosure.',
+    full_research: 'Confirm the topic & contract to advance experiments and drafting.',
+    chinese_paper: 'Confirm the Chinese outline to start manuscript drafting.',
+    humanities_paper: 'Confirm the argumentation outline to start chapter writing.',
+    thesis: 'Confirm the outline & literature plan to draft main chapters.',
+    existing_materials: 'Confirm the compilation plan to begin integrated writing.',
+    market_research: 'Confirm the survey design to continue cleaning and statistical analysis.',
+    math_modeling: 'Confirm decomposition & assumptions to enter modeling and solving.',
+    big_data_contest: 'Confirm features & baseline to enter iteration and ablation.',
+  }[templateId] : {
     experiment: '确认实验计划后生成验收清单。',
     literature_review: '确认主题规划后撰写综述。',
     paper: '确认论文大纲后生成正文。',
@@ -313,9 +384,12 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const completedWithSkip = run?.status === 'COMPLETED' && run.steps.some((step) => step.status === 'SKIPPED')
   const canStart = snapshot !== null && (run === null || run.status === 'COMPLETED' || run.status === 'IMPORTED' || cancelled)
   const waiting = run?.status === 'WAITING_CHECKPOINT'
-  const checkpointMessage = run?.confirmEachStep ? '核对已完成的成果后，确认运行下一步。'
+  const checkpointMessage = run?.confirmEachStep
+    ? (en ? 'Review the completed artifact, then confirm to run the next step.' : '核对已完成的成果后，确认运行下一步。')
     : run?.workflowKey === softwareRegistrationV2
-      ? '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。'
+      ? (en
+          ? 'Review the user manual draft, then confirm to prepare program materials. If no source code is available, the next step generates a Python sample for review.'
+          : '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。')
       : checkpointHint
   const waitingTopic = run?.status === 'WAITING_TOPIC_CHOICE'
   const rangeCompleted = run?.status === 'RANGE_COMPLETED'
@@ -349,7 +423,9 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const startModel = modelOptions.find(({ id }) => id === preferredModelId) ?? modelOptions[0]
   const modelSteps = canStart && modelOptions.length > 1 ? steps.filter((step) => step.requiresModel) : []
   const modelSelectOptions = modelOptions.map(({ id, model, reasoningEffort }) => (
-    <option key={id} value={id}>{model} · 推理档 {reasoningEffort || '默认'}</option>
+    <option key={id} value={id}>
+      {en ? `${model} · Reasoning ${reasoningEffort || 'Default'}` : `${model} · 推理档 ${reasoningEffort || '默认'}`}
+    </option>
   ))
   const retryStart = retry?.kind === 'start' && (retry.input.throughStep ?? '') === endStep
     && retry.input.modelId === startModel?.id ? retry : null
@@ -398,11 +474,17 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     || course?.valid === false || software?.valid === false || !!patent?.descriptionError
   let modelInputNotice: string | undefined
   if (isPatent) {
-    modelInputNotice = '编写技术方案草案和交底稿时，技术方案名称、技术说明及所选资料的文字节选会发送给研究模型。'
+    modelInputNotice = en
+      ? 'When drafting the technical solution and disclosure, the solution title, description, and selected material excerpts are sent to the research model.'
+      : '编写技术方案草案和交底稿时，技术方案名称、技术说明及所选资料的文字节选会发送给研究模型。'
   } else if (isSoftware) {
-    modelInputNotice = '编制操作手册时，软件名称、版本、说明、资料信息和说明文档节选会发送给研究模型。源码正文用于在本机整理程序材料。'
+    modelInputNotice = en
+      ? 'When drafting the user manual, the software name, version, description, and selected document excerpts are sent to the research model. Source code is processed locally.'
+      : '编制操作手册时，软件名称、版本、说明、资料信息和说明文档节选会发送给研究模型。源码正文用于在本机整理程序材料。'
   } else if (courseTemplate) {
-    modelInputNotice = '启动后，补充要求、所选资料的文字节选和本轮文献元数据会发送给研究模型。'
+    modelInputNotice = en
+      ? 'Once started, additional requirements, selected material excerpts, and verified literature metadata are sent to the research model.'
+      : '启动后，补充要求、所选资料的文字节选和本轮文献元数据会发送给研究模型。'
   }
   const currentRun = useEffectEvent(() => run)
 
@@ -515,7 +597,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     } else if (actionDisabled || (kind === 'start' ? !canStart || invalidStart : !canContinue)) return
     const outline = paperOutline
     if (kind === 'start' && isPaper && new TextEncoder().encode(outline).length > 16_384) {
-      setActionError('大纲超过 16 KiB，请缩短后提交。')
+      setActionError(en ? 'Outline exceeds 16 KiB. Please shorten it before submitting.' : '大纲超过 16 KiB，请缩短后提交。')
       return
     }
     const controller = new AbortController()
@@ -607,10 +689,10 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       }
       if (attempt.kind === 'accept') {
         if (acceptanceDraft) onClearAcceptanceDraft(acceptanceDraft.openId)
-        setFeedback('已将所选稿件验收为步骤成果。')
+        setFeedback(en ? 'Accepted the selected manuscript as the step artifact.' : '已将所选稿件验收为步骤成果。')
       }
-      if (attempt.kind === 'skip') setFeedback('已跳过该步骤。')
-      if (attempt.kind === 'select-topic') setFeedback('选题已确认。')
+      if (attempt.kind === 'skip') setFeedback(en ? 'Step skipped.' : '已跳过该步骤。')
+      if (attempt.kind === 'select-topic') setFeedback(en ? 'Topic confirmed.' : '选题已确认。')
       setSnapshot((current) => current && !hasNewerRevision(current.run, updated) ? { ...current, run: updated } : current)
       if (control instanceof HTMLButtonElement && document.activeElement === control) heading.current?.focus()
       // A replay may return an earlier revision. Read the latest state before accepting another action.
@@ -622,7 +704,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         setRetry(null)
         setRerunTarget(null)
         setCancelTarget(null)
-        setFeedback('工作流状态已更新，请查看最新进度。')
+        setFeedback(en ? 'Workflow state updated. Showing the latest progress.' : '工作流状态已更新，请查看最新进度。')
         if ((kind === 'cancel' || kind === 'accept' || kind === 'skip' || kind === 'select-topic')
           && document.activeElement === control) heading.current?.focus()
         refresh()
@@ -656,43 +738,82 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     <WorkflowSoftwareBundleDownload projectId={projectId} run={historicalRun} />
   </>
 
+  const showLinkedRunDetail = !!workflowRunLink
+    && !(refreshing && !snapshot)
+    && workflowRunLink.workflowRunId !== run?.runId
+
+  useEffect(() => {
+    if (workflowRunLink && run && workflowRunLink.workflowRunId === run.runId) {
+      heading.current?.focus()
+    }
+  }, [workflowRunLink, run])
+
+  const scopeStartTitle = scopeStart ? workflowStepTitle(locale, scopeStart.title) : ''
+  const scopeEndTitle = scopeEnd ? workflowStepTitle(locale, scopeEnd.title) : ''
+  const firstStepTitle = firstStep ? workflowStepTitle(locale, firstStep.title) : ''
+  const lastStepTitle = lastStep ? workflowStepTitle(locale, lastStep.title) : ''
+
   return (
-    <section className="workflow-panel" id="project-workflow" aria-labelledby={headingId}>
+    <section className="workflow-panel" id="project-workflow" aria-labelledby={headingId}
+      data-workflow-run-id={run?.runId}>
       <div className="workflow-heading">
         <h4 id={headingId} ref={heading} tabIndex={-1}>{title}</h4>
         <p className="workflow-run-status" role="status" data-status={run?.status}>
-          {completedWithSkip ? t(locale, 'panel.workflow.completed') : run ? runStatusLabels[run.status] : snapshot && t(locale, 'panel.workflow.notStarted')}
+          {completedWithSkip
+            ? t(locale, 'panel.workflow.completed')
+            : run
+              ? workflowRunStatusLabel(locale, run.status)
+              : snapshot && t(locale, 'panel.workflow.notStarted')}
         </p>
       </div>
-      {workflowRunLink && <div className="workflow-run-detail" data-workflow-run-id={workflowRunLink.workflowRunId}>
+      {showLinkedRunDetail && <div className="workflow-run-detail" data-workflow-run-id={workflowRunLink.workflowRunId}>
         <RunDetail key={workflowRunLink.workflowRunId} projectId={projectId} runId={workflowRunLink.workflowRunId}
-          workflowRunLink={workflowRunLink} renderSteps={renderRunSteps} />
+          workflowRunLink={workflowRunLink} onClose={onDismissWorkflowRun} renderSteps={renderRunSteps} />
       </div>}
       {refreshing && !snapshot && (
         <div className="loading-state" role="status">
-          <p>正在读取工作流…</p>
+          <p>{en ? 'Loading workflow…' : '正在读取工作流…'}</p>
           <div className="loading-lines" aria-hidden="true"><span /><span /></div>
         </div>
       )}
       {scopeStart && scopeEnd && <p className="workflow-note">
-        {scopeStart.key === scopeEnd.key ? `本次范围为「${scopeStart.title}」。` : `本次范围从「${scopeStart.title}」到「${scopeEnd.title}」。`}
-        {canContinue && !rangeCompleted && '继续时沿用此范围。'}
+        {en
+          ? (scopeStart.key === scopeEnd.key
+              ? `Current scope: "${scopeStartTitle}".`
+              : `Current scope: "${scopeStartTitle}" through "${scopeEndTitle}".`)
+          : (scopeStart.key === scopeEnd.key
+              ? `本次范围为「${scopeStartTitle}」。`
+              : `本次范围从「${scopeStartTitle}」到「${scopeEndTitle}」。`)}
+        {canContinue && !rangeCompleted && (en ? ' Continuing keeps this scope.' : '继续时沿用此范围。')}
       </p>}
-      {isReview && run?.sourceCount !== undefined && <p className="workflow-note">本轮已固定 {run.sourceCount} 条来源，纳入上限为 {run.targetPaperCount} 条。</p>}
-      {run?.language && <p className="workflow-note">本轮使用{run.language === 'zh' ? '中文' : '英文'}写作，纳入 {run.sourceCount ?? 0} 条已核验来源。</p>}
+      {isReview && run?.sourceCount !== undefined && <p className="workflow-note">
+        {en
+          ? `Frozen ${run.sourceCount} verified source(s) for this run (limit: ${run.targetPaperCount}).`
+          : `本轮已固定 ${run.sourceCount} 条来源，纳入上限为 ${run.targetPaperCount} 条。`}
+      </p>}
+      {run?.language && <p className="workflow-note">
+        {en
+          ? `Writing in ${run.language === 'zh' ? 'Chinese' : 'English'} with ${run.sourceCount ?? 0} verified source(s) included.`
+          : `本轮使用${run.language === 'zh' ? '中文' : '英文'}写作，纳入 ${run.sourceCount ?? 0} 条已核验来源。`}
+      </p>}
       {run && <WorkflowRunContext run={run} />}
       {run && <WorkflowProposalSummary run={run} />}
       {run && <WorkflowCourseSummary run={run} />}
       {run && <WorkflowSoftwareSummary run={run} />}
       {run && <WorkflowPatentSummary run={run} />}
       {isSoftware && snapshot?.softwarePdfConfigured === false && <p className="workflow-note">
-        PDF 导出需要字体。请在服务端设置 <code>RESEARCH_PDF_FONT</code> 指向可嵌入的 TrueType 字体文件，重启服务后刷新页面。
+        {en
+          ? <>PDF export requires a font. Set <code>RESEARCH_PDF_FONT</code> on the server to an embeddable TrueType font file, then restart and refresh.</>
+          : <>PDF 导出需要字体。请在服务端设置 <code>RESEARCH_PDF_FONT</code> 指向可嵌入的 TrueType 字体文件，重启服务后刷新页面。</>}
       </p>}
       {isPatent && snapshot?.patentWordConfigured === false && <p className="workflow-note">
-        要下载带附图的 Word，请在服务端设置 <code>RESEARCH_WORD_PYTHON</code> 和 <code>RESEARCH_PDF_FONT</code>，
-        并在该 Python 环境中安装附图导出所需的可选依赖 Pillow。配置后请重启服务并刷新页面。
+        {en
+          ? <>To download Word documents with figures, configure <code>RESEARCH_WORD_PYTHON</code> and <code>RESEARCH_PDF_FONT</code> on the server with Pillow installed, then restart and refresh.</>
+          : <>要下载带附图的 Word，请在服务端设置 <code>RESEARCH_WORD_PYTHON</code> 和 <code>RESEARCH_PDF_FONT</code>，并在该 Python 环境中安装附图导出所需的可选依赖 Pillow。配置后请重启服务并刷新页面。</>}
       </p>}
-      {run?.workflowKey === 'proposal-v2' && <p className="workflow-note">正文各节分别保存。本轮可从未完成的一节继续。</p>}
+      {run?.workflowKey === 'proposal-v2' && <p className="workflow-note">
+        {en ? 'Sections are saved individually. This run can resume from any incomplete section.' : '正文各节分别保存。本轮可从未完成的一节继续。'}
+      </p>}
       {run && <WorkflowSteps projectId={projectId} run={run} softwarePdfConfigured={snapshot?.softwarePdfConfigured}
         patentWordConfigured={snapshot?.patentWordConfigured} bundleSelection={bundleSelection} rerun={{
         selected: selectedRerun?.stepKey,
@@ -716,7 +837,11 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       {run && manuscript?.artifactId && <ManuscriptHandoff key={manuscript.artifactId}
         projectId={projectId} runId={run.runId} artifactId={manuscript.artifactId} onSaved={onManuscriptSaved} />}
       {acceptanceDraft && !acceptStep && <p className="workflow-note" role="status">
-        {refreshing ? '正在核对可验收的步骤…' : <>当前没有可验收的步骤。已选稿件为 <bdi>{acceptanceDraft.file.path}</bdi>。</>}
+        {refreshing
+          ? (en ? 'Checking steps eligible for acceptance…' : '正在核对可验收的步骤…')
+          : (en
+              ? <>No step is currently awaiting acceptance. Selected manuscript: <bdi>{acceptanceDraft.file.path}</bdi>.</>
+              : <>当前没有可验收的步骤。已选稿件为 <bdi>{acceptanceDraft.file.path}</bdi>。</>)}
       </p>}
       {run && acceptStep && <WorkflowStageAcceptance
         key={JSON.stringify([projectId, run.runId, run.revision, acceptStep.key, reload, acceptanceDraft?.openId])}
@@ -729,17 +854,17 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         disabled={requestBlocked} pending={pending === 'skip'} retryReason={retrySkip?.input.reason}
         onConfirm={(target) => void submit('skip', target)} />}
       {waiting && <p className="workflow-note">{checkpointMessage}</p>}
-      {pausing && <p className="workflow-note">当前步骤停止后即可继续运行。</p>}
-      {paused && <p className="workflow-note">继续时从第一个未完成的步骤开始。已完成的成果仍可下载。</p>}
-      {cancelled && <p className="workflow-note">已完成的成果仍可下载。</p>}
-      {readError && <p className="form-error" role="alert">{readError}</p>}
-      {actionError && <p className="form-error" role="alert">{actionError}</p>}
+      {pausing && <p className="workflow-note">{en ? 'You can resume once the current step stops.' : '当前步骤停止后即可继续运行。'}</p>}
+      {paused && <p className="workflow-note">{en ? 'Resuming starts from the first incomplete step. Completed artifacts remain downloadable.' : '继续时从第一个未完成的步骤开始。已完成的成果仍可下载。'}</p>}
+      {cancelled && <p className="workflow-note">{en ? 'Completed artifacts remain downloadable.' : '已完成的成果仍可下载。'}</p>}
+      {readError && <p className="form-error" role="alert">{workflowStepMessage(locale, readError)}</p>}
+      {actionError && <p className="form-error" role="alert">{workflowStepMessage(locale, actionError)}</p>}
       {feedback && <p className="workflow-note" role="status">{feedback}</p>}
-      {modelUnavailable && <p className="workflow-note">请配置研究模型，然后刷新工作流状态。</p>}
+      {modelUnavailable && <p className="workflow-note">{en ? 'Configure a research model first, then refresh workflow status.' : '请配置研究模型，然后刷新工作流状态。'}</p>}
       {(canStart || canCancel || readError || modelUnavailable) && (
         <div className="workflow-controls">
           {canStart && startModel && (modelOptions.length > 1 ? <div className="field">
-            <label htmlFor={`${headingId}-model`}>工作流模型</label>
+            <label htmlFor={`${headingId}-model`}>{en ? 'Workflow Model' : '工作流模型'}</label>
             <select id={`${headingId}-model`} value={startModel.id} disabled={actionDisabled}
               onChange={(event) => {
                 const next = modelOptions.find(({ id }) => id === event.currentTarget.value)
@@ -751,19 +876,24 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               {modelSelectOptions}
             </select>
           </div> : <p className="workflow-note">
-            工作流模型 <bdi>{startModel.model}</bdi> · 推理档 <bdi>{startModel.reasoningEffort || '默认'}</bdi>
+            {en ? 'Workflow model' : '工作流模型'} <bdi>{startModel.model}</bdi> · {en ? 'Reasoning' : '推理档'} <bdi>{startModel.reasoningEffort || (en ? 'Default' : '默认')}</bdi>
           </p>)}
           {modelSteps.length > 0 && <details className="workflow-artifact-history">
-            <summary>步骤模型</summary>
+            <summary>{en ? 'Per-Step Models' : '步骤模型'}</summary>
             <div className="workflow-run-history-content">
-              <p className="workflow-note">可为本轮稍后运行的步骤提前选模。继续运行或重跑时沿用已保存的选择。</p>
-              {modelSteps.map(({ key, title }) => {
+              <p className="workflow-note">
+                {en
+                  ? 'Optionally pre-select models for individual steps in this run. Resuming or rerunning reuses your saved choices.'
+                  : '可为本轮稍后运行的步骤提前选模。继续运行或重跑时沿用已保存的选择。'}
+              </p>
+              {modelSteps.map(({ key, title: stepTitle }) => {
                 const selectId = `${headingId}-step-model-${key}`
+                const localizedStep = workflowStepTitle(locale, stepTitle)
                 return <div className="field" key={key}>
-                  <label htmlFor={selectId}>{title}的模型</label>
+                  <label htmlFor={selectId}>{en ? `Model for ${localizedStep}` : `${localizedStep}的模型`}</label>
                   <select id={selectId} value={stepModelChoices.get(key) ?? ''} disabled={actionDisabled}
                     onChange={(event) => changeStepModel(key, event.currentTarget.value)}>
-                    <option value="">沿用工作流模型</option>
+                    <option value="">{en ? 'Use Workflow Model' : '沿用工作流模型'}</option>
                     {modelSelectOptions}
                   </select>
                 </div>
@@ -780,7 +910,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             disabled={actionDisabled || retryStart !== null} onChange={setProposalDraft} />}
           {canStart && isMathModeling && contests.length > 0 && selectedContest && (
             <div className="field">
-              <label htmlFor={`${headingId}-contest`}>数学建模竞赛规格</label>
+              <label htmlFor={`${headingId}-contest`}>{en ? 'Math Modeling Contest Specification' : '数学建模竞赛规格'}</label>
               <select id={`${headingId}-contest`} value={selectedContest.id} disabled={actionDisabled || retryStart !== null}
                 aria-describedby={`${headingId}-contest-help`}
                 onChange={(event) => {
@@ -790,47 +920,52 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
                 }}>
                 {contests.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.name}（{item.language === 'en' ? '英文' : '中文'} · {item.ruleYear}）
+                    {en
+                      ? `${item.name} (${item.language === 'en' ? 'English' : 'Chinese'} · ${item.ruleYear})`
+                      : `${item.name}（${item.language === 'en' ? '英文' : '中文'} · ${item.ruleYear}）`}
                   </option>
                 ))}
               </select>
               <p className="workflow-note" id={`${headingId}-contest-help`}>
-                默认语言：{selectedContest.language === 'en' ? '英文' : '中文'} · 规则校验：{selectedContest.verifiedAt} · 交付提醒：{selectedContest.reminders.join('；')}
+                {en
+                  ? `Default language: ${selectedContest.language === 'en' ? 'English' : 'Chinese'} · Rules verified: ${selectedContest.verifiedAt} · Reminders: ${selectedContest.reminders.join('; ')}`
+                  : `默认语言：${selectedContest.language === 'en' ? '英文' : '中文'} · 规则校验：${selectedContest.verifiedAt} · 交付提醒：${selectedContest.reminders.join('；')}`}
               </p>
             </div>
           )}
           {canStart && orderedStartSteps.length > 1 && (
             <div className="field workflow-step-order">
               <div className="workflow-step-order-header">
-                <span>执行步骤顺序（无前置依赖的步骤可调整）</span>
+                <span>{en ? 'Step Execution Order (independent steps can be reordered)' : '执行步骤顺序（无前置依赖的步骤可调整）'}</span>
                 {isCustomOrder && (
                   <button className="button outline" type="button"
                     disabled={actionDisabled || retryStart !== null}
                     onClick={() => {
                       setCustomStepOrder([])
                       if (retry?.kind === 'start') setRetry(null)
-                    }}>恢复默认顺序</button>
+                    }}>{en ? 'Reset Order' : '恢复默认顺序'}</button>
                 )}
               </div>
-              <ol className="workflow-step-order-list" aria-label="自定义步骤顺序">
+              <ol className="workflow-step-order-list" aria-label={en ? 'Custom step order' : '自定义步骤顺序'}>
                 {orderedStartSteps.map((step, index) => {
                   const canMoveUp = canSwapStartSteps(index - 1, index)
                   const canMoveDown = canSwapStartSteps(index, index + 1)
+                  const localizedStep = workflowStepTitle(locale, step.title)
                   return (
                     <li key={step.key} className="workflow-step-order-item" data-step-order-key={step.key}>
                       <span className="workflow-step-order-title">
-                        {index + 1}. {step.title}
-                        {step.optional ? '（可选）' : ''}
+                        {index + 1}. {localizedStep}
+                        {step.optional ? (en ? ' (optional)' : '（可选）') : ''}
                       </span>
                       <div className="workflow-step-order-controls">
                         <button className="button outline" type="button"
-                          aria-label={`上移步骤：${step.title}`}
+                          aria-label={en ? `Move step up: ${localizedStep}` : `上移步骤：${localizedStep}`}
                           disabled={actionDisabled || retryStart !== null || !canMoveUp}
-                          onClick={() => moveStartStep(index, -1)}>上移</button>
+                          onClick={() => moveStartStep(index, -1)}>{en ? 'Up' : '上移'}</button>
                         <button className="button outline" type="button"
-                          aria-label={`下移步骤：${step.title}`}
+                          aria-label={en ? `Move step down: ${localizedStep}` : `下移步骤：${localizedStep}`}
                           disabled={actionDisabled || retryStart !== null || !canMoveDown}
-                          onClick={() => moveStartStep(index, 1)}>下移</button>
+                          onClick={() => moveStartStep(index, 1)}>{en ? 'Down' : '下移'}</button>
                       </div>
                     </li>
                   )
@@ -840,26 +975,29 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
           )}
           {canStart && optionalSteps.length > 0 && (
             <div className="field">
-              <span>可选跳过步骤（启动前自定义）</span>
-              {optionalSteps.map((step) => (
-                <label className="workflow-checkpoint" key={step.key}>
-                  <input type="checkbox" checked={skippedSteps.includes(step.key)}
-                    disabled={actionDisabled || retryStart !== null}
-                    onChange={(event) => {
-                      const checked = event.currentTarget.checked
-                      setSkippedSteps((current) => checked
-                        ? (current.includes(step.key) ? current : [...current, step.key])
-                        : current.filter((item) => item !== step.key))
-                      if (retry?.kind === 'start') setRetry(null)
-                    }} />
-                  <span>本轮跳过「{step.title}」</span>
-                </label>
-              ))}
+              <span>{en ? 'Optional Steps to Skip (configure before start)' : '可选跳过步骤（启动前自定义）'}</span>
+              {optionalSteps.map((step) => {
+                const localizedStep = workflowStepTitle(locale, step.title)
+                return (
+                  <label className="workflow-checkpoint" key={step.key}>
+                    <input type="checkbox" checked={skippedSteps.includes(step.key)}
+                      disabled={actionDisabled || retryStart !== null}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked
+                        setSkippedSteps((current) => checked
+                          ? (current.includes(step.key) ? current : [...current, step.key])
+                          : current.filter((item) => item !== step.key))
+                        if (retry?.kind === 'start') setRetry(null)
+                      }} />
+                    <span>{en ? `Skip "${localizedStep}" in this run` : `本轮跳过「${localizedStep}」`}</span>
+                  </label>
+                )
+              })}
             </div>
           )}
           {canStart && (
             <div className="field">
-              <label htmlFor={`${headingId}-max-retries`}>单步失败重试上限（1–5 次，默认 2）</label>
+              <label htmlFor={`${headingId}-max-retries`}>{en ? 'Max Retries per Failed Step (1–5, default 2)' : '单步失败重试上限（1–5 次，默认 2）'}</label>
               <input id={`${headingId}-max-retries`} type="number" min={1} max={5} step={1}
                 value={maxStepRetriesText} disabled={actionDisabled || retryStart !== null}
                 aria-invalid={invalidRetries ? true : undefined}
@@ -867,45 +1005,52 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
                   setMaxStepRetriesText(event.currentTarget.value)
                   if (retry?.kind === 'start') setRetry(null)
                 }} />
-              {invalidRetries && <p className="form-error" role="alert">单步失败重试上限须为 1 至 5 的整数。</p>}
+              {invalidRetries && <p className="form-error" role="alert">
+                {en ? 'Max step retries must be an integer from 1 to 5.' : '单步失败重试上限须为 1 至 5 的整数。'}
+              </p>}
             </div>
           )}
           {canStart && isTopic && <div className="field workflow-topic-requirements">
-            <label htmlFor={`${headingId}-topic-requirements`}>选题要求</label>
+            <label htmlFor={`${headingId}-topic-requirements`}>{en ? 'Topic Requirements' : '选题要求'}</label>
             <textarea id={`${headingId}-topic-requirements`} rows={3} value={topicRequirements}
               readOnly={actionDisabled || retryStart !== null} aria-invalid={invalidRequirements || undefined}
               aria-describedby={`${headingId}-topic-input`} onChange={(event) => setTopicRequirements(event.currentTarget.value)} />
             <p id={`${headingId}-topic-input`} className={invalidRequirements ? 'form-error' : 'workflow-note'}>
-              {invalidRequirements ? '选题要求须为 4 KiB 以内且不含空字符。'
-                : '选填，最多 4 KiB（UTF-8）。选题要求和本轮文献元数据将发送给研究模型。'}
+              {invalidRequirements
+                ? (en ? 'Topic requirements must be within 4 KiB without null characters.' : '选题要求须为 4 KiB 以内且不含空字符。')
+                : (en ? 'Optional, up to 4 KiB (UTF-8). Sent to the research model along with verified literature metadata.' : '选填，最多 4 KiB（UTF-8）。选题要求和本轮文献元数据将发送给研究模型。')}
             </p>
           </div>}
           {canStart && isReview && <div className="field">
-            <label htmlFor={`${headingId}-papers`}>纳入文献数量上限</label>
+            <label htmlFor={`${headingId}-papers`}>{en ? 'Max Literature Sources to Include' : '纳入文献数量上限'}</label>
             <input id={`${headingId}-papers`} type="number" min={10} max={80} step={1} value={targetPaperCount}
               disabled={actionDisabled || retryStart !== null} aria-describedby={`${headingId}-sources`}
               onChange={(event) => setTargetPaperCount(event.currentTarget.value)} />
-            <p className="workflow-note" id={`${headingId}-sources`}>从 10 至 80 中选择上限。当前文献库按核验时间从近到远纳入。</p>
+            <p className="workflow-note" id={`${headingId}-sources`}>
+              {en ? 'Choose a limit from 10 to 80. Sources are included from most recently verified first.' : '从 10 至 80 中选择上限。当前文献库按核验时间从近到远纳入。'}
+            </p>
           </div>}
           {canStart && isPaper && <>
             <div className="field">
-              <label htmlFor={`${headingId}-language`}>写作语言</label>
+              <label htmlFor={`${headingId}-language`}>{en ? 'Writing Language' : '写作语言'}</label>
               <select id={`${headingId}-language`} value={paperLanguage} disabled={actionDisabled || retryStart !== null}
                 onChange={(event) => setPaperLanguage(event.currentTarget.value === 'en' ? 'en' : 'zh')}>
-                <option value="zh">中文</option>
-                <option value="en">英文</option>
+                <option value="zh">{en ? 'Chinese' : '中文'}</option>
+                <option value="en">{en ? 'English' : '英文'}</option>
               </select>
             </div>
             <div className="field">
-              <label htmlFor={`${headingId}-outline`}>已有大纲（可选）</label>
+              <label htmlFor={`${headingId}-outline`}>{en ? 'Existing Outline (Optional)' : '已有大纲（可选）'}</label>
               <textarea id={`${headingId}-outline`} rows={4} maxLength={16_384} value={paperOutline}
                 readOnly={actionDisabled || retryStart !== null} aria-describedby={`${headingId}-paper-input`}
                 onChange={(event) => setPaperOutline(event.currentTarget.value)} />
-              <p className="workflow-note" id={`${headingId}-paper-input`}>大纲与最近核验的最多 20 条文献将随本轮写作请求发给模型。</p>
+              <p className="workflow-note" id={`${headingId}-paper-input`}>
+                {en ? 'The outline and up to 20 most recently verified sources will be sent to the model.' : '大纲与最近核验的最多 20 条文献将随本轮写作请求发给模型。'}
+              </p>
             </div>
           </>}
           {firstStep && lastStep && <div className="field">
-            <label htmlFor={`${headingId}-through-step`}>本次终点（可选）</label>
+            <label htmlFor={`${headingId}-through-step`}>{en ? 'Run Until Step (Optional)' : '本次终点（可选）'}</label>
             <select id={`${headingId}-through-step`} value={endStep}
               disabled={actionDisabled || ((!!courseTemplate || defaultCheckpoints) && !!retryStart)}
               aria-describedby={`${headingId}-range-help`} onChange={(event) => {
@@ -914,16 +1059,25 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
                 setActionError('')
               }}>
               <option value="">
-                {firstStep.key === lastStep.key ? `仅运行「${lastStep.title}」` : `运行至最后一步「${lastStep.title}」`}
+                {firstStep.key === lastStep.key
+                  ? (en ? `Run "${lastStepTitle}" only` : `仅运行「${lastStepTitle}」`)
+                  : (en ? `Run through final step "${lastStepTitle}"` : `运行至最后一步「${lastStepTitle}」`)}
               </option>
-              {rangeSteps.slice(0, -1).map((step) => (
-                <option key={step.key} value={step.key}>
-                  {step.key === firstStep.key ? `仅运行「${step.title}」` : `运行至「${step.title}」`}
-                </option>
-              ))}
+              {rangeSteps.slice(0, -1).map((step) => {
+                const localizedStep = workflowStepTitle(locale, step.title)
+                return (
+                  <option key={step.key} value={step.key}>
+                    {step.key === firstStep.key
+                      ? (en ? `Run "${localizedStep}" only` : `仅运行「${localizedStep}」`)
+                      : (en ? `Run through "${localizedStep}"` : `运行至「${localizedStep}」`)}
+                  </option>
+                )
+              })}
             </select>
             <p className="workflow-note" id={`${headingId}-range-help`}>
-              从「{firstStep.title}」开始，按顺序运行。{rangeCompleted && '后续步骤沿用本轮前面已完成的成果。'}
+              {en
+                ? `Runs sequentially starting from "${firstStepTitle}".${rangeCompleted ? ' Subsequent steps reuse outputs completed earlier in this run.' : ''}`
+                : `从「${firstStepTitle}」开始，按顺序运行。${rangeCompleted ? '后续步骤沿用本轮前面已完成的成果。' : ''}`}
             </p>
           </div>}
           {canStart && (
@@ -934,7 +1088,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             </label>
           )}
           {canPause && <p className="workflow-note" id={`${headingId}-pause-help`}>
-            暂停会停止当前步骤，继续时将重新执行该步骤。
+            {en ? 'Pausing stops the current step; resuming will re-execute that step.' : '暂停会停止当前步骤，继续时将重新执行该步骤。'}
           </p>}
           {canStart && modelInputNotice && <p id={`${headingId}-model-input`} className="workflow-note">
             {modelInputNotice}
@@ -945,47 +1099,69 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
                 disabled={invalidStart || (actionDisabled && pending !== 'start')}
                 aria-disabled={pending === 'start'} aria-describedby={modelInputNotice ? `${headingId}-model-input` : undefined}
                 onClick={() => void submit('start')}>
-                {pending === 'start' ? '正在启动…' : retryStart ? '重试启动' : run ? '开始新一轮' : '启动工作流'}
+                {pending === 'start'
+                  ? (en ? 'Starting…' : '正在启动…')
+                  : retryStart
+                    ? (en ? 'Retry Start' : '重试启动')
+                    : run
+                      ? (en ? 'Start New Run' : '开始新一轮')
+                      : (en ? 'Start Workflow' : '启动工作流')}
               </button>
             )}
             {canContinue && (
               <button className="button primary" type="button" disabled={actionDisabled && pending !== 'continue'}
                 aria-disabled={pending === 'continue'} onClick={() => void submit('continue')}>
-                {pending === 'continue' ? '正在提交…' : retryContinue ? '重试继续' : waiting ? '确认并继续' : '继续未完成的步骤'}
+                {pending === 'continue'
+                  ? (en ? 'Submitting…' : '正在提交…')
+                  : retryContinue
+                    ? (en ? 'Retry Continue' : '重试继续')
+                    : waiting
+                      ? (en ? 'Confirm & Continue' : '确认并继续')
+                      : (en ? 'Continue Incomplete Steps' : '继续未完成的步骤')}
               </button>
             )}
             {canPause && (
               <button className="button outline" type="button" disabled={requestBlocked && pending !== 'pause'}
                 aria-disabled={pending === 'pause'} aria-describedby={`${headingId}-pause-help`} onClick={() => void submit('pause')}>
-                {pending === 'pause' ? '正在提交暂停…' : retryPause ? '重试暂停' : '暂停工作流'}
+                {pending === 'pause'
+                  ? (en ? 'Pausing…' : '正在提交暂停…')
+                  : retryPause
+                    ? (en ? 'Retry Pause' : '重试暂停')
+                    : (en ? 'Pause Workflow' : '暂停工作流')}
               </button>
             )}
             {canCancel && (
               <button className="button outline" type="button" ref={cancelButton} disabled={requestBlocked}
                 aria-expanded={confirmingCancel} aria-controls={confirmingCancel ? cancelConfirmationId : undefined}
-                onClick={toggleCancelConfirmation}>取消本轮</button>
+                onClick={toggleCancelConfirmation}>{en ? 'Cancel Run' : '取消本轮'}</button>
             )}
             {(readError || modelUnavailable) && (
               <button className="button outline" type="button" disabled={refreshing || pending !== null} onClick={refresh}>
-                {refreshing ? '正在刷新…' : '刷新工作流状态'}
+                {refreshing ? (en ? 'Refreshing…' : '正在刷新…') : (en ? 'Refresh Workflow' : '刷新工作流状态')}
               </button>
             )}
           </div>
           {confirmingCancel && (
             <div className="workflow-cancel-confirm" id={cancelConfirmationId} role="group" aria-labelledby={`${cancelConfirmationId}-help`}>
               <p className="workflow-note" id={`${cancelConfirmationId}-help`}>
-                此操作只结束本轮。正在执行的步骤会停止，已完成的成果仍可下载。
+                {en
+                  ? 'This ends only the current run. Any running step will stop, and completed artifacts remain downloadable.'
+                  : '此操作只结束本轮。正在执行的步骤会停止，已完成的成果仍可下载。'}
               </p>
               <div className="workflow-actions">
                 <button className="button outline workflow-cancel-action" type="button"
                   disabled={requestBlocked && pending !== 'cancel'} aria-disabled={pending === 'cancel'}
                   onClick={() => void submit('cancel')}>
-                  {pending === 'cancel' ? '正在提交取消…' : retryCancel ? '重试取消本轮' : '确认取消本轮'}
+                  {pending === 'cancel'
+                    ? (en ? 'Cancelling…' : '正在提交取消…')
+                    : retryCancel
+                      ? (en ? 'Retry Cancel' : '重试取消本轮')
+                      : (en ? 'Confirm Cancel' : '确认取消本轮')}
                 </button>
                 <button className="button outline" type="button" disabled={pending !== null} onClick={() => {
                   setCancelTarget(null)
                   cancelButton.current?.focus()
-                }}>返回</button>
+                }}>{en ? 'Back' : '返回'}</button>
               </div>
             </div>
           )}

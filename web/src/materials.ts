@@ -117,16 +117,41 @@ function materialPath(projectId: string, materialId: string) {
   return `${materialsPath(projectId)}/${encodeURIComponent(materialId)}`
 }
 
+const inflightMaterialPages = new Map<string, Promise<MaterialPage>>()
+
 export async function listMaterials(projectId: string, signal: AbortSignal, cursor?: string, q?: string) {
+  signal.throwIfAborted()
   const params = new URLSearchParams()
   if (q) params.set('q', q)
   if (cursor) params.set('cursor', cursor)
   const query = params.toString()
-  return request(materialsPath(projectId) + (query ? `?${query}` : ''), isMaterialPage, { signal })
+  const url = materialsPath(projectId) + (query ? `?${query}` : '')
+  let shared = inflightMaterialPages.get(url)
+  if (!shared) {
+    shared = request(url, isMaterialPage).finally(() => {
+      inflightMaterialPages.delete(url)
+    })
+    inflightMaterialPages.set(url, shared)
+  }
+  return new Promise<MaterialPage>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    shared.then(
+      (page) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(page)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
 }
 
 export async function uploadMaterial(projectId: string, file: File, signal: AbortSignal) {
   if (file.size > materialSizeLimit) throw new ProjectApiError('单个文件不能超过 64 MiB。', 413)
+  inflightMaterialPages.clear()
   const query = new URLSearchParams({ name: file.name })
   return request(`${materialsPath(projectId)}?${query}`, isMaterial, {
     method: 'POST',

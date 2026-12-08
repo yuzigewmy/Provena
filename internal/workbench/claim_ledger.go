@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	claimLedgerPath         = "research/claim-ledger.md"
-	redTeamPremortemPath    = "research/red-team-premortem.md"
-	negativeResultsPath     = "research/negative-results.md"
-	rebuttalFaqPath         = "paper/rebuttal-faq.md"
-	maxClaimLedgerIssues    = 30
+	claimLedgerPath               = "research/claim-ledger.md"
+	redTeamPremortemPath          = "research/red-team-premortem.md"
+	networkDatasetCardPath        = "research/network-dataset-card.md"
+	networkSimulationProtocolPath = "research/network-simulation-protocol.md"
+	negativeResultsPath           = "research/negative-results.md"
+	rebuttalFaqPath               = "paper/rebuttal-faq.md"
+	maxClaimLedgerIssues          = 30
 )
 
 type projectClaimLedgerIssue struct {
@@ -55,6 +57,8 @@ var trackedMethodologyDocs = []struct {
 	{id: "contract", label: "研究契约", path: "research/contract.md"},
 	{id: "claim-ledger", label: "主张-证据账本", path: claimLedgerPath},
 	{id: "red-team-premortem", label: "红队预演清单", path: redTeamPremortemPath},
+	{id: "network-dataset-card", label: "复杂网络数据集卡片", path: networkDatasetCardPath},
+	{id: "network-simulation-protocol", label: "网络仿真协议", path: networkSimulationProtocolPath},
 	{id: "experiment-plan", label: "实验计划", path: "research/experiment-plan.md"},
 	{id: "negative-results", label: "负结果档案", path: negativeResultsPath},
 	{id: "paper-narrative", label: "论文叙事", path: "paper/narrative.md"},

@@ -1,11 +1,12 @@
 import { useId, useLayoutEffect, useState } from 'react'
-import { GlobeIcon, MonitorIcon, MoonIcon, SunIcon } from './Icons'
+import { GlobeIcon, MeteorIcon, MonitorIcon, MoonIcon, SunIcon } from './Icons'
 import { t } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 
 const themeKey = 'research-agent.appearance.theme'
 const sidebarKey = 'research-agent.appearance.sidebar'
 const languageKey = 'research-agent.appearance.language'
+const meteorKey = 'research-agent.appearance.meteors'
 
 export type { WorkbenchLanguage }
 
@@ -48,6 +49,7 @@ export function useWorkbenchPreferences() {
     const saved = storedPreference(languageKey)
     return saved === 'en' ? 'en' : 'zh-CN'
   })
+  const [meteors, setMeteors] = useState(() => storedPreference(meteorKey) !== 'off')
 
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -83,19 +85,36 @@ export function useWorkbenchPreferences() {
     rememberPreference(languageKey, next)
   }
 
-  return { theme, chooseTheme, sidebarHidden, toggleSidebar, language, chooseLanguage }
+  function toggleMeteors() {
+    const next = !meteors
+    setMeteors(next)
+    rememberPreference(meteorKey, next ? 'on' : 'off')
+  }
+
+  return { theme, chooseTheme, sidebarHidden, toggleSidebar, language, chooseLanguage, meteors, toggleMeteors }
 }
 
-export function WorkbenchPreferences({ theme, chooseTheme, language, chooseLanguage }: Pick<
+export function WorkbenchPreferences({ theme, chooseTheme, language, chooseLanguage, meteors, toggleMeteors }: Pick<
   ReturnType<typeof useWorkbenchPreferences>,
-  'theme' | 'chooseTheme' | 'language' | 'chooseLanguage'
+  'theme' | 'chooseTheme' | 'language' | 'chooseLanguage' | 'meteors' | 'toggleMeteors'
 >) {
   const themeId = useId()
   const langId = useId()
   const ThemeGlyph = theme === 'dark' ? MoonIcon : theme === 'light' ? SunIcon : MonitorIcon
+  const meteorLabel = t(language, meteors ? 'prefs.meteorOff' : 'prefs.meteorOn')
 
   return (
     <div className="workbench-preferences">
+      <button
+        type="button"
+        className="icon-btn meteor-toggle"
+        aria-pressed={meteors}
+        aria-label={meteorLabel}
+        title={meteorLabel}
+        onClick={toggleMeteors}
+      >
+        <MeteorIcon size={16} />
+      </button>
       <div className="workbench-theme">
         <ThemeGlyph size={15} />
         <label htmlFor={themeId}>{t(language, 'prefs.theme')}</label>

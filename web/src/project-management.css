@@ -50,19 +50,22 @@
 }
 .sidebar-search-icon {
   position: absolute;
-  inset-inline-start: 0.5625rem;
+  inset-inline-start: 0.5rem;
   color: var(--muted);
   pointer-events: none;
 }
 .sidebar-search-box input {
   inline-size: 100%;
   min-block-size: 2rem;
-  padding: 0.25rem 1.75rem 0.25rem 1.875rem;
+  padding: 0.25rem 0.5rem 0.25rem 1.625rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   font-size: 0.8125rem;
+}
+.sidebar-search-box:has(.sidebar-search-clear) input {
+  padding-inline-end: 1.625rem;
 }
 .sidebar-search-box input::placeholder { color: var(--muted); opacity: 1; }
 .sidebar-search-box input:focus {

@@ -198,6 +198,9 @@ func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client,
 		return taskResult{}, err
 	}
 	input += "\n\n本轮固定的课程写作输入（JSON）\n" + string(payload)
+	if len(sources) == 0 {
+		input += "\n（注意：本轮已核验文献清单为空，严禁在正文中输出任何 [@...] 形式的引用键或占位符；缺失文献请直接写「待补」。）"
+	}
 	if key == courseReportWorkflow && stage.key != "facts" {
 		_, facts, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "facts")
 		if err != nil {

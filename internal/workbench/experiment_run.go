@@ -110,6 +110,9 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			return taskResult{markdown: reviewSourcesMarkdown(sources)}, nil
 		}
 		input += "\n\n本轮固定的文献元数据（JSON）：\n" + evidence
+		if len(sources) == 0 {
+			input += "\n（注意：本轮已核验文献清单为空，严禁在正文中输出任何 [@...] 形式的引用键或占位符；缺失文献请直接写「待补」或 TODO。）"
+		}
 		if key != paperWorkflow {
 			first = 1
 		}

@@ -18,7 +18,11 @@ function describeStop({ receipt, runningTaskStopped }: StopFeedback) {
   return messages.join('') || '停止请求已处理。'
 }
 
-export function ProjectTaskQueue({ projectId, onStopped }: { projectId: string; onStopped: () => void }) {
+export function ProjectTaskQueue({ projectId, active = true, onStopped }: {
+  projectId: string
+  active?: boolean
+  onStopped: () => void
+}) {
   const locale = useLocale()
   const id = useId()
   const [queue, setQueue] = useState<TaskQueue>()
@@ -38,12 +42,17 @@ export function ProjectTaskQueue({ projectId, onStopped }: { projectId: string; 
   const actionsDisabled = queue === undefined || refreshing || !!readError || pending !== undefined || retry !== undefined
 
   useEffect(() => {
+    if (!active) return
     const controller = new AbortController()
     read.current = controller
     let timer: number | undefined
 
     async function poll() {
       if (controller.signal.aborted) return
+      if (document.visibilityState !== 'visible') {
+        timer = window.setTimeout(poll, idleInterval)
+        return
+      }
       let interval = idleInterval
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
@@ -73,7 +82,7 @@ export function ProjectTaskQueue({ projectId, onStopped }: { projectId: string; 
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [projectId, reload])
+  }, [projectId, reload, active])
 
   useEffect(() => () => submission.current?.abort(), [])
 

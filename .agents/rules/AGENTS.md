@@ -1,8 +1,8 @@
 ---
-description: Global scholarly writing, evidence traceability, and falsification-first research rules for Provena workspaces.
+description: Global scholarly writing, Complex Networks reproducibility, evidence traceability, and falsification-first research rules for Provena workspaces.
 ---
 
-# Provena 科研写作与证据溯源红线
+# Provena 复杂网络科研写作与证据溯源红线
 
 以下规范适用于本仓库中的所有研究规划、文献综述、实验设计、稿件撰写、竞赛建模、专利软著及模拟审稿任务。
 
@@ -18,7 +18,15 @@ description: Global scholarly writing, evidence traceability, and falsification-
 - **证伪优先（Falsification-First）**：在投入高成本实验或长文起草前，先列出最可能导致结论推翻或拒稿的 3 个替代解释与止损/转向条件（`research/red-team-premortem.md`）。
 - **负结果留痕**：被证伪或失效的方案记录至 `research/negative-results.md`，标明输入数据指纹与失败边界，避免重复踩坑。
 
-## 3. 不可外包的三道人类检查点（Hard Checkpoints）
+## 3. 复杂网络（Complex Networks）研究专项红线
+在进行网络拓扑分析、社团发现、高阶/多层/时序网络、网络动力学仿真与图机器学习研究时，必须额外遵守以下硬约束：
+- **网络元数据必披露**：任何实证网络结果必须先通过 `research/network-dataset-card.md` 或 `network_profile.py` 登记原始边表 SHA-256、节点数 $N$、边数 $E$、有向/无向、加权/无权、去自环与去重边策略、最大连通片（LCC）占比及快照时间窗口。
+- **零模型与统计基线对照**：不得裸报单一拓扑指标（如模块度 $Q$、聚类系数 $C$、富人俱乐部系数、模体频次）就声称结构显著；必须与明确定义的零模型（Configuration Model / ER / 度保持重连）给出 $z$-score 或 $p$-value 检验。
+- **幂律与重尾检验纪律**：声称度分布服从无标度/幂律分布时，必须说明拟合区间 $x_{\min}$、KS 检验结果以及与对数正态/截断幂律/指数分布的似然比检验（Clauset–Shalizi–Newman 范式），严禁仅凭双对数散点图目测下结论。
+- **动力学仿真可复现口径**：传播（SIR/SIS/SEIR/阈值级联）、同步（Kuramoto）、博弈与蓄意攻击/渗流仿真必须写明随机种子、蒙特卡洛重复次数、步长 $\Delta t$、初始扰动方式、异步/同步更新机制与有限尺寸效应边界。
+- **图学习防泄露红线**：链路预测、节点分类与图对比学习必须明确边切分方式（时间切分优先于随机切分）、负采样口径，严禁测试集边参与特征计算或消息传递。
+
+## 4. 不可外包的三道人类检查点（Hard Checkpoints）
 在推进任何写作或科研工作流时，遇到以下节点必须暂停并等待研究者确认，不得静默跳过：
 1. **问题品味检查点**：研究问题是否值得投入？若得出反面结论是否仍有价值？
 2. **数据与图表肉眼核查**：在撰写结果解读前，由研究者确认原始分布、异常值与核心图表口径。

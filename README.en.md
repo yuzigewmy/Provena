@@ -20,12 +20,14 @@
 </p>
 
 <p>
+  <a href="#complex-networks-specialization">Complex Networks</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#feature-overview">Feature Overview</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#backup--operations">Backup &amp; Ops</a> ·
+  <a href="./docs/complex-networks-roadmap.md">Complex Networks Roadmap</a> ·
   <a href="./docs/acceptance.md">Acceptance Ledger</a>
 </p>
 
@@ -33,9 +35,20 @@
 
 ---
 
-**Provena** is a **local-first web workbench** built for academic researchers, graduate students, lab engineers, and modeling/data competition teams. It compiles the entire frontend and PDF.js assets into a single ~23 MiB executable backed by local SQLite (WAL, Schema v68) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
+**Provena** is a **local-first research web workbench** built for academic researchers, graduate students, lab engineers, and **Complex Networks & computational modeling** teams. It compiles the entire frontend and PDF.js assets into a single ~24 MiB executable backed by local SQLite (WAL) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
 
-> **Core Philosophy**: Bring-Your-Own-Model (BYO) only—connect any OpenAI-compatible endpoint via runtime environment variables with zero credential persistence, zero cloud lock-in, and zero billing/credit/quota accounts. Project isolation, SHA-256 integrity checks, optimistic concurrency control, and idempotent requests are enforced throughout.
+> **Core Philosophy**: Bring-Your-Own-Model (BYO) only—connect any OpenAI-compatible endpoint via runtime environment variables with zero credential persistence, zero cloud lock-in, and zero platform billing. Project isolation, SHA-256 integrity checks, optimistic concurrency control, null-model validation, and claim-level traceability are enforced throughout.
+
+---
+
+## Complex Networks Specialization
+
+See the full architecture plan in [docs/complex-networks-roadmap.md](./docs/complex-networks-roadmap.md):
+
+- **Network Dataset Cards & Profiling**: Ships with [network-dataset-card.md](./web/src/research-templates/network-dataset-card.md) and zero-dependency edge-list profiler [network_profile.py](./.agents/skills/complex-networks/scripts/network_profile.py) to pin raw edge-list SHA-256, node/edge counts ($N, E$), directed/weighted flags, self-loop/multi-edge cleaning rules, largest connected component (LCC) ratio, degree heterogeneity, and clustering stats.
+- **Reproducible Network Dynamics & Robustness Protocols**: Ships with [network-simulation-protocol.md](./web/src/research-templates/network-simulation-protocol.md) for SIR/SIS/cascade spreading, Kuramoto synchronization, and percolation/targeted-attack curves with fixed random seeds, Monte Carlo runs, step sizes, and finite-size scaling checks.
+- **Null-Model & Anti-Leakage Guardrails**: Encodes Clauset–Shalizi–Newman power-law testing, Configuration Model / ER / degree-preserving rewiring baselines, and graph ML train/test edge-split hygiene directly inside [.agents/rules/AGENTS.md](./.agents/rules/AGENTS.md) and the [complex-networks Skill](./.agents/skills/complex-networks/SKILL.md).
+- **Claim-Evidence Ledger & Multi-Perspective Blind Review**: Bind every network claim to verified citations or experiment versions in `research/claim-ledger.md`, and run isolated blind reviews across Methodology/Statistics, Literature/Contribution, Logic/Narrative, and Red-Team Falsification perspectives.
 
 ---
 
@@ -44,22 +57,22 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-home-light.png" alt="Home and 21 Research Templates Gallery (Light Mode)" />
-      <p align="center"><sub><strong>Home &amp; 21-Template Categorized Gallery</strong> · Pure white canvas, cool-neutral sidebar, 3 creation modes</sub></p>
+      <img src="./docs/assets/workbench-home-light.png" alt="Home and 21 Research Templates Gallery (Sky Celadon Light Theme)" />
+      <p align="center"><sub><strong>Home &amp; 21-Template Categorized Gallery</strong> · Sky-celadon gradients, colourful meteor shower in the top bar, 3 creation modes</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/assets/workbench-project-copilot.png" alt="Three-Pane Project Workspace with Docked AI Copilot" />
-      <p align="center"><sub><strong>Three-Pane Domain Workspace</strong> · 8 structured domain tabs + docked right-hand AI Copilot</sub></p>
+      <p align="center"><sub><strong>Three-Pane Domain Workspace</strong> · 8 pill-style domain tabs + docked right-hand AI Copilot</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-manuscript-dark.png" alt="Obsidian Dark Mode Manuscript Workspace" />
-      <p align="center"><sub><strong>Obsidian Dark Mode</strong> · Manuscript editing, batch version restore &amp; edit history</sub></p>
+      <img src="./docs/assets/workbench-manuscript-dark.png" alt="Deep-Sea Dark Mode Manuscript Workspace" />
+      <p align="center"><sub><strong>Deep-Sea Dark Mode</strong> · Manuscript editing, batch version restore &amp; edit history</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/assets/workbench-system-components.png" alt="System Settings and 6 Local External Component Probes" />
-      <p align="center"><sub><strong>System &amp; Environment</strong> · 6-component readiness check (PDF.js / Word / XeLaTeX / WPS / Python)</sub></p>
+      <img src="./docs/assets/workbench-system-components.png" alt="System Settings and Local External Component Checks" />
+      <p align="center"><sub><strong>System &amp; Environment</strong> · Model connection, compute nodes, workspace backup &amp; one-click component check (PDF.js / Word / XeLaTeX / WPS / Python)</sub></p>
     </td>
   </tr>
 </table>
@@ -225,7 +238,8 @@ pnpm --dir web run build
 ```
 
 ```text
-research-agent/
+Provena/
+├── .agents/                   # Antigravity Complex Networks & writing Rules, 10 modular Skills & Python checkers
 ├── cmd/
 │   ├── research-agent/        # Standalone workbench server (-tags embedweb)
 │   └── research-compute/      # Standalone remote paired compute node
@@ -235,15 +249,16 @@ research-agent/
 │   ├── survey/                # Pure-Go survey & advanced stats (WLS/EFA/Kano/PSM/CFA/SEM)
 │   ├── wordexport/            # python-docx presets, .docx templates & patent figures
 │   ├── wordread/              # Pure-Go DOCX/DOTX text, table & page-break reader
-│   └── workbench/             # SQLite v68 store, workflows, manuscripts, reviews, sandbox & API
-├── web/                       # React 19 + TypeScript + Vite 8 three-pane UI & OKLCH tokens
-├── docs/                      # Acceptance ledger, feature specs & UI screenshots
-├── PRODUCT.md                 # Product strategy & design principles
+│   └── workbench/             # SQLite WAL store, workflows, claim ledger, checks, multi-perspective review & API
+├── web/                       # React 19 + TypeScript + Vite 8 three-pane UI, 14 research templates & OKLCH tokens
+├── docs/                      # Complex Networks roadmap, acceptance ledger, feature specs & UI screenshots
+├── PRODUCT.md                 # Product strategy (Complex Networks specialization) & design principles
 └── DESIGN.md                  # OKLCH color, typography, layout & component specifications
 ```
 
 ### Documentation
 
+- [Complex Networks Specialization Roadmap](./docs/complex-networks-roadmap.md)
 - [Acceptance Ledger & Benchmarks](./docs/acceptance.md)
 - [Product Strategy (PRODUCT.md)](./PRODUCT.md) · [Design System (DESIGN.md)](./DESIGN.md)
 - [Restricted Local Script Spec](./docs/restricted-script.md)

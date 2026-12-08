@@ -9,7 +9,7 @@ import {
 import type { NotificationPage, PushConfig, TaskNotification } from './notificationApi'
 import { ProjectDate } from './ProjectDetails'
 import { taskStatusLabels } from './tasks'
-import { t, unreadCountLabel, useLocale } from './i18n'
+import { localizedTaskStatus, t, unreadCountLabel, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 import './notifications.css'
 
@@ -243,16 +243,22 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
   }
 
   useEffect(() => {
+    let disposed = false
     let timer: number | undefined
+    let activeController: AbortController | null = null
 
     async function poll() {
+      if (disposed) return
       if (document.visibilityState !== 'visible' && !desktopEnabled) return
+      activeController?.abort()
       const controller = new AbortController()
+      activeController = controller
       headRequest.current = controller
       const signal = requestSignal(controller)
       try {
         const page = await listNotifications(signal)
         signal.throwIfAborted()
+        if (disposed) return
         setUnreadCount(page.unreadCount)
         showDesktopNotice(page)
         if (open) {
@@ -260,27 +266,29 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
           setHeadFailed(false)
         }
       } catch {
-        if (open && !controller.signal.aborted) setHeadFailed(true)
+        if (!disposed && open && !controller.signal.aborted) setHeadFailed(true)
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(poll, pollInterval)
+        if (!disposed && !controller.signal.aborted) timer = window.setTimeout(poll, pollInterval)
       }
     }
 
-    function stop() {
+    function stopCycle() {
       window.clearTimeout(timer)
-      headRequest.current?.abort()
+      activeController?.abort()
     }
 
     function resumeIfVisible() {
-      stop()
+      if (document.visibilityState !== 'visible') return
+      stopCycle()
       void poll()
     }
 
     void poll()
     document.addEventListener('visibilitychange', resumeIfVisible)
     return () => {
+      disposed = true
       document.removeEventListener('visibilitychange', resumeIfVisible)
-      stop()
+      stopCycle()
     }
   }, [open, refresh, desktopEnabled])
 
@@ -347,7 +355,11 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
                   : pushEndpoint
                     ? `${t(locale, 'notifications.pushSwReady')} ${t(locale, 'notifications.pushSubscribed')}`
                     : `${swRegistered ? t(locale, 'notifications.pushSwReady') : t(locale, 'notifications.pushSwIdle')} ${t(locale, 'notifications.pushUnsubscribed')}`}
-            {pushConfig ? `（已登记 ${pushConfig.subscriptionCount} 个订阅）` : ''}
+            {pushConfig
+              ? (locale === 'en'
+                  ? ` (${pushConfig.subscriptionCount} registered)`
+                  : `（已登记 ${pushConfig.subscriptionCount} 个订阅）`)
+              : ''}
           </p>
           {swSupported && permission !== 'denied' && (
             pushConfig?.vapidConfigured && pushManagerSupported ? (
@@ -455,7 +467,7 @@ function NotificationHistory({ locale, hrefFor, onOpen, history, setHistory, hea
         const target = notificationTarget(item)
         return <li key={item.notificationId}>
           <p className="notification-meta">
-            <bdi>{item.projectName}</bdi> · {taskStatusLabels[item.status]} · <ProjectDate value={item.createdAt} withTime />
+            <bdi>{item.projectName}</bdi> · {localizedTaskStatus(locale, item.status, taskStatusLabels[item.status])} · <ProjectDate value={item.createdAt} withTime />
             {' · '}<span className="notification-read-state" aria-live="polite">{t(locale, item.read ? 'notifications.read' : 'notifications.unread')}</span>
           </p>
           <p className="notification-instruction" dir="auto">{item.instruction}</p>

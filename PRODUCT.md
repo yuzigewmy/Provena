@@ -6,11 +6,11 @@ product
 
 ## Users
 
-Academic researchers, graduate students, lab engineers, and competition teams using Provena as a local-first web workbench during multi-hour focus sessions — drafting papers, managing PDFs and citations, executing statistical analyses and restricted scripts, running multi-step workflows, and exporting publication-ready Word/LaTeX deliverables.
+Academic and Complex Networks researchers, graduate students, computational physics/CS engineers, and modeling teams using **Provena** as a local-first web workbench during multi-hour focus sessions — profiling empirical network datasets, designing null-model & dynamical simulation protocols, maintaining claim-evidence ledgers, running isolated multi-perspective reviews, and exporting publication-ready Word/LaTeX manuscripts.
 
 ## Product Purpose
 
-Deliver a calm, high-density, high-trust research workbench that replaces a long vertical stack of raw forms with a structured three-pane spatial workspace (collapsible left navigation rail, domain-tabbed project canvas, and optional right-hand AI copilot split pane) while keeping all 19 research domains, local-first safety guarantees, and Chinese/English bilingual UI intact.
+Deliver a calm, high-density, high-trust Complex Networks research workbench that pairs rigorous scientific reproducibility (SHA-256 dataset/script pinning, null-model verification, falsification-first planning, claim-to-evidence compilation) with a structured three-pane spatial workspace (collapsible left navigation rail, domain-tabbed project canvas, and optional right-hand AI copilot split pane) while keeping all research workflows, local-first safety guarantees, and Chinese/English bilingual UI intact.
 
 ## Brand Personality
 

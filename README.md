@@ -20,12 +20,14 @@
 </p>
 
 <p>
+  <a href="#复杂网络研究特化">复杂网络特化</a> ·
   <a href="#核心亮点">核心亮点</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能全景">功能全景</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#环境变量配置">环境变量配置</a> ·
   <a href="#备份与运维">备份与运维</a> ·
+  <a href="./docs/complex-networks-roadmap.md">复杂网络特化蓝图</a> ·
   <a href="./docs/acceptance.md">验收台账</a>
 </p>
 
@@ -33,9 +35,20 @@
 
 ---
 
-**Provena** 是一款面向高校研究者、硕博研究生、实验室工程师与学科竞赛团队设计的**本地优先（Local-First）科研 Web 工作台**。程序可将完整前端界面与 PDF.js 渲染资源打包为单一可执行文件（约 23 MiB），所有项目稿件、文献书目、实验数据、统计报告与版本历史均以 SQLite（WAL，Schema v68）与内容寻址对象库（SHA-256）保存在本机，支持离线浏览、断点续跑与一致性归档备份。
+**Provena** 是一款面向学术科研人员、硕博研究生、实验室工程师以及**复杂网络（Complex Networks）/ 建模与数据竞赛**团队打造的**本地优先（Local-First）全链路科研工作台**。程序可将完整前端界面与 PDF.js 渲染资源打包为单一可执行文件（约 24 MiB），所有项目稿件、文献书目、网络边表、仿真与实验数据、统计报告及版本历史均以 SQLite（WAL）与内容寻址对象库（SHA-256）保存在本机，支持离线浏览、断点续跑与一致性归档备份。
 
-> **设计原则**：只接入用户自行配置的 OpenAI 兼容模型服务（自带模型，凭据仅从运行环境读取，不落盘、不回显，不含任何平台计费、充值、额度或账单逻辑）；严守项目隔离、原件 SHA-256 校验、乐观并发版本保护与请求幂等。
+> **核心设计原则**：系统仅接入用户自行配置的 OpenAI 兼容模型服务（凭据仅从运行环境读取，不落盘、不回显，不含任何平台计费或额度逻辑）；严守项目隔离、原件 SHA-256 校验、乐观并发版本控制、零模型对照基线与研究结论可溯源规范。
+
+---
+
+## 复杂网络研究特化
+
+围绕复杂网络与网络科学实证研究的高频痛点，Provena 建立了专属方法论规范、模板与工具链（详见 [复杂网络特化蓝图](./docs/complex-networks-roadmap.md)）：
+
+- **网络数据集元数据强规范**：内置 [复杂网络数据集卡片](./web/src/research-templates/network-dataset-card.md)（`research/network-dataset-card.md`）与零依赖边表体检脚本 [network_profile.py](./.agents/skills/complex-networks/scripts/network_profile.py)，固定记录原始边表 SHA-256、节点数 $N$、边数 $E$、有向/加权属性、去自环/重边规则、最大连通片（LCC）占比、度异质性 $\langle k^2 \rangle / \langle k \rangle$ 与局部聚类系数。
+- **动力学仿真与鲁棒性可复现协议**：内置 [网络动力学与鲁棒性仿真协议](./web/src/research-templates/network-simulation-protocol.md)（`research/network-simulation-protocol.md`），固化 SIR/SIS/阈值级联、Kuramoto 同步、蓄意攻击/渗流阈值 $q_c$ 的随机种子、蒙特卡洛次数、时间步长 $\Delta t$、初始扰动条件与有限尺寸效应检查。
+- **零模型与防泄露红线**：在 [.agents/rules/AGENTS.md](./.agents/rules/AGENTS.md) 与 [complex-networks Skill](./.agents/skills/complex-networks/SKILL.md) 中内置 Clauset–Shalizi–Newman 幂律检验准则、Configuration Model / ER / 度保持重连零模型对照要求，以及图表示学习/链路预测防测试边泄露规范。
+- **主张-证据账本与多视角盲审闭环**：将网络指标、仿真结果与论文主张逐条绑定至 `research/claim-ledger.md`，支持一键发起「方法与统计 / 文献与贡献 / 逻辑与叙事 / 红队证伪」独立上下文盲审。
 
 ---
 
@@ -44,22 +57,22 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-home-light.png" alt="首页与 21 种科研模板画廊（浅色模式）" />
-      <p align="center"><sub><strong>首页与 21 种模板分类画廊</strong> · 纯白画布 + 微灰侧栏 + 三种建项方式</sub></p>
+      <img src="./docs/assets/workbench-home-light.png" alt="首页与 21 种科研模板画廊（天青浅色主题）" />
+      <p align="center"><sub><strong>首页与 21 种模板分类画廊</strong> · 天青渐变主视觉 + 顶部彩色流星特效 + 三种建项方式</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/assets/workbench-project-copilot.png" alt="三栏项目工作台与右侧 AI 协同分栏" />
-      <p align="center"><sub><strong>三栏分域工作台</strong> · 8 大业务分区标签 + 右侧常驻 AI 科研协同分栏</sub></p>
+      <p align="center"><sub><strong>三栏分域工作台</strong> · 8 大业务分区胶囊标签 + 右侧常驻 AI 科研协同分栏</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-manuscript-dark.png" alt="曜石深色模式与稿件工作区" />
-      <p align="center"><sub><strong>曜石深色模式</strong> · 稿件与排版工作区、版本恢复与编辑历史</sub></p>
+      <img src="./docs/assets/workbench-manuscript-dark.png" alt="深海深色模式与稿件工作区" />
+      <p align="center"><sub><strong>深海深色模式</strong> · 稿件与排版工作区、版本恢复与编辑历史</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/assets/workbench-system-components.png" alt="系统配置与 6 项本机外部组件全绿探针" />
-      <p align="center"><sub><strong>环境与系统配置</strong> · 6 项外部组件一键就绪探测（PDF / Word / XeLaTeX / WPS）</sub></p>
+      <img src="./docs/assets/workbench-system-components.png" alt="环境与系统配置及本机外部组件检查" />
+      <p align="center"><sub><strong>环境与系统配置</strong> · 模型连接、计算节点、工作区备份与本机组件一键检查（PDF / Word / XeLaTeX / WPS）</sub></p>
     </td>
   </tr>
 </table>
@@ -70,8 +83,8 @@
 
 - **三栏现代工作台体验**：参考 Linear / Notion / Cursor 空间范式——左侧可折叠项目与系统导航栏、顶部精简面包屑与通知中心、项目内 **8 大分域标签页**（总览与记忆 / 自动工作流 / 稿件与排版 / 资料与文献 / 实验与市调 / 图表与成果 / 对话协同 / 项目设置）以及桌面端可随时开关的**右侧常驻 AI 科研协同分栏**。完整支持**浅色 / 曜石深色 / 跟随系统**与 **简体中文 / English** 双语即时切换。
 - **21 种科研模板与 17 条有序工作流**：覆盖自由研究、科研全流程、研究选题、开题报告、文献综述、论文写作、中文论文、人文社科论文、学位论文、已有材料成稿、课程论文、课程报告、实验计划、市场调查、互动问卷、数学建模竞赛（内置 **22 项 2026 公开赛事规格**与中英文交付提醒）、大数据竞赛、软件著作权材料、专利技术交底、多轮审稿与工程项目。
-- **证伪优先与主张驱动的研究闭环**：内置 **12 份研究模板**（含主张-证据账本 `claim-ledger.md`、红队预演与证伪清单 `red-team-premortem.md`、负结果与排坑档案 `negative-results.md`、审稿质疑与回复台账 `rebuttal-faq.md`）；研究记忆面板自动统计主张核验进度与方法论文档就绪度；投稿模拟评审支持**方法与统计 / 文献与贡献 / 逻辑与叙事 / 红队证伪**多视角隔离盲审与一键三视角批量入队，并附反刷分（Anti-Goodhart）护栏。
-- **开箱即用的 `.agents/` 写作科研 Skills 套件**：仓库内置 `.agents/rules/AGENTS.md` 与 **9 个模块化 Skills**（覆盖选题契约、文献综述、倒推式写作、主张-证据账本、实验设计、分节起草、双轨稿件核验、学术体裁编排与 22 项竞赛/专利软著交付）及零依赖 Python 确定性稿件检查脚本 `check_manuscript.py`。
+- **证伪优先与主张驱动的研究闭环**：内置 **14 份研究模板**（含复杂网络数据集卡片 `network-dataset-card.md`、网络动力学与鲁棒性仿真协议 `network-simulation-protocol.md`、主张-证据账本 `claim-ledger.md`、红队预演与证伪清单 `red-team-premortem.md`、负结果与排坑档案 `negative-results.md`、审稿质疑与回复台账 `rebuttal-faq.md`）；研究记忆面板自动统计主张核验进度与方法论文档就绪度；投稿模拟评审支持**方法与统计 / 文献与贡献 / 逻辑与叙事 / 红队证伪**多视角隔离盲审与一键三视角批量入队，并附反刷分（Anti-Goodhart）护栏。
+- **开箱即用的 `.agents/` 复杂网络与写作 Skills 套件**：仓库内置 `.agents/rules/AGENTS.md` 与 **10 个模块化 Skills**（含复杂网络专项 `complex-networks` 与边表体检脚本 `network_profile.py`，以及选题契约、文献综述、倒推式写作、主张-证据账本、实验设计、分节起草、双轨稿件核验、学术体裁编排与 22 项竞赛/专利软著交付）及零依赖 Python 确定性稿件检查脚本 `check_manuscript.py`。
 - **端到端可溯源证据链**：所有上传资料、稿件版本、DOI 文献、PDF 页内选文、Word 选文、配对统计报告与工作流产物均绑定唯一 `versionId` 与 **SHA-256 原件指纹**；当上游 CSV 或 PDF 换版时，研究记忆面板与分阶段稿件检查自动标出受影响论点与数字差异。
 - **纯 Go 高精度市调与科研统计引擎**：无需外部依赖即可在本地完成描述统计、交叉表、加权均值、Cronbach α（含加权）、一元/多元线性回归与 WLS、效度 KMO/Bartlett 与 Varimax EFA、Kano、PSM 价格敏感度、联合分析、基础 CFA、结构方程路径模型 SEM 及协方差拟合优度（χ²/df、CFI、TLI、RMSEA、SRMR）与 Cochran 样本量计划（全部对标 NumPy/SciPy 1e-4 基准）。
 - **真排版与多轨交付**：支持 Markdown + KaTeX 实时预览、4 种学术 Word 版式预设与学校/期刊 `.docx` 模板跨 Run 占位替换、WPS COM / LibreOffice DOCX 真分页 PDF.js 预览、4 种学术 LaTeX 预设与受限 `xelatex` 编译（强制 `-no-shell-escape`，编译失败返回精确 Markdown 行号诊断并保留上次成功编译 PDF）。
@@ -83,10 +96,10 @@
 
 | 模块域 | 核心能力 |
 | --- | --- |
-| **项目管理与记忆** | 模板建项 / 对话草拟 / 归档 ZIP 导入；显示名与研究题目独立修订；归档/恢复与影响预览安全删除；研究记忆面板（研究简报、主张-证据账本统计、9 项方法论文档就绪度、文献/实验/脚本结构化记录、证据来源链、换版受影响论点与缺证据提醒）；项目事件流（JSON + SSE `Last-Event-ID` 游标续读）。 |
+| **项目管理与记忆** | 模板建项 / 对话草拟 / 归档 ZIP 导入；显示名与研究题目独立修订；归档/恢复与影响预览安全删除；研究记忆面板（研究简报、主张-证据账本统计、11 项复杂网络与研究方法论文档就绪度、文献/实验/脚本结构化记录、证据来源链、换版受影响论点与缺证据提醒）；项目事件流（JSON + SSE `Last-Event-ID` 游标续读）。 |
 | **对话协同与任务卡** | 五档协作模式（仅问答 / 建议任务确认 / 全部任务确认 / 整步确认 / 自动推进）；单轮最多引用 4 份文本/Word/PDF 选区或 4 份稿件选区；函数调用生成研究计划、局部改稿、稿件检查与工作流区间任务卡；项目级纯技术运行上限（`max_model_runs` / `max_output_tokens`）。 |
 | **自动工作流** | 17 种模板化多步流程，支持起始方式选择、自定义步骤顺序（硬依赖校验）、跳过可选步、检查点跨重启确认、单步失败重试预算（1–5 次）、区间续跑、单步重跑（自动标脏下游并保留旧成果下载）、已有 Markdown 人工验收与 `evidenceTaskIds` 实验证据衔接。 |
-| **稿件编写与三类审查** | UTF-8 文本/Markdown/CSV/HTML 编辑器（12 份科研方法论初稿模板、四档字号缩放、整项目路径检索、并发冲突 `409` 保护草稿、逐行版本差异对照、整段批量版本恢复与恢复前快照、独立持久化编辑历史逐项撤销）；三类独立审查：**分阶段确定性检查**（含标题跳级、图号跳号、孤儿图表、过强断言、主张账本交叉核对、配对指标数字核对与行号跳转）、**独立模拟评审**（支持多视角隔离盲审、一键三视角盲审、定向修订与自动复查）及**多轮自动审稿**。 |
+| **稿件编写与三类审查** | UTF-8 文本/Markdown/CSV/HTML 编辑器（14 份复杂网络与科研方法论初稿模板、四档字号缩放、整项目路径检索、并发冲突 `409` 保护草稿、逐行版本差异对照、整段批量版本恢复与恢复前快照、独立持久化编辑历史逐项撤销）；三类独立审查：**分阶段确定性检查**（含标题跳级、图号跳号、孤儿图表、过强断言、主张账本交叉核对、配对指标数字核对与行号跳转）、**独立模拟评审**（支持多视角隔离盲审、一键三视角盲审、定向修订与自动复查）及**多轮自动审稿**。 |
 | **资料库与文献核验** | 64 MiB 原件上传与同名多版本；PDF.js 分页/旋转/选文预览；Word 分段节选与 DOCX 真分页预览；CSV/TSV 前 50 行个人敏感信息（手机号/身份证/邮箱/银行卡）自动脱敏预览与上下文脱敏；ZIP/TAR.GZ（防路径穿越）与代码/LaTeX 行号预览；Crossref 检索、DOI 核验、摘要 JATS 清洗、开放获取链接与 BibTeX 导出。 |
 | **科研计算与市调统计** | 高精度十进制配对指标对比（含目录 CSV 导入、原始行号计算证据、散点/柱状/折线三类 SVG）；远程配对计算节点（`research-compute` 异步提交、断线重连、按需分项取回与停止恢复）；受限本机 Python 脚本沙箱（`-I -B`、禁用 `socket`、有界日志、SHA-256 校验发布）；互动问卷发布与跳题分支；`.csv`/`.xlsx`/`.xls`/`.sav` 市调统计套件。 |
 | **图表、多模态与专项工具** | 交互式流程图画布（SVG / 1920×1280 PNG / 矢量 PDF）；HTML 沙箱可编辑图；自带视觉模型图片复查与自带生图模型异步生图/原规格重绘；软件著作权登记材料包与分页鉴别材料 PDF；专利交底书含嵌入式附图 Word 导出；多文件静态工程隔离预览；跨来源统一 ZIP 打包（最多 24 项 / 32 MiB）。 |
@@ -234,8 +247,8 @@ pnpm --dir web run build
 ```
 
 ```text
-research-agent/
-├── .agents/                   # Antigravity 科研写作 Rules、9 个模块化 Skills 与确定性核验脚本
+Provena/
+├── .agents/                   # Antigravity 复杂网络与科研写作 Rules、10 个模块化 Skills 与 Python 核验/体检脚本
 ├── cmd/
 │   ├── research-agent/        # 主工作台单文件服务端入口（支持 -tags embedweb）
 │   └── research-compute/      # 独立远程配对计算节点服务
@@ -245,15 +258,16 @@ research-agent/
 │   ├── survey/                # 纯 Go 高精度市调与高级统计（WLS/EFA/Kano/PSM/CFA/SEM）
 │   ├── wordexport/            # python-docx 版式预设、.docx 模板占位与专利附图导出
 │   ├── wordread/              # 纯 Go DOCX/DOTX 正文、表格与分页标记安全解析
-│   └── workbench/             # SQLite v68 存储、工作流、稿件、审查、脚本沙箱、备份与 HTTP API
-├── web/                       # React 19 + TypeScript + Vite 8 三栏前端与 OKLCH 设计系统
-├── docs/                      # 验收台账、专项操作规格与界面截图
-├── PRODUCT.md                 # 产品定位与交互设计原则
+│   └── workbench/             # SQLite WAL 存储、工作流、主张账本、稿件核验、多视角评审、脚本沙箱与 HTTP API
+├── web/                       # React 19 + TypeScript + Vite 8 三栏前端、14 份研究模板与 OKLCH 设计系统
+├── docs/                      # 复杂网络特化蓝图、验收台账、专项操作规格与界面截图
+├── PRODUCT.md                 # 产品定位（复杂网络科研特化）与交互设计原则
 └── DESIGN.md                  # OKLCH 色彩、排版、布局与组件设计系统规范
 ```
 
 ### 相关文档
 
+- [复杂网络研究特化蓝图（Complex Networks Roadmap）](./docs/complex-networks-roadmap.md)
 - [验收台账与本机包实测](./docs/acceptance.md)
 - [产品设计定位（PRODUCT.md）](./PRODUCT.md) · [视觉设计系统（DESIGN.md）](./DESIGN.md)
 - [受限本机脚本安全规格](./docs/restricted-script.md)
