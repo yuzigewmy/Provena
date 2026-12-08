@@ -85,6 +85,7 @@ type Store struct {
 	objectsDir       string
 	backupMu         sync.Mutex
 	softwarePDFCache softwarePDFCache
+	wordVariantMu    sync.Mutex
 	docxPagesMu      sync.Mutex
 	latexPDFMu       sync.Mutex
 }

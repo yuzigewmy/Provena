@@ -350,4 +350,20 @@ def read_sav(path):
 	if got, want := run(".sav"), "id,date,score\n1,,\n2,2026-01-01,5.5\n"; got != want {
 		t.Fatalf(".sav csv = %q, want %q", got, want)
 	}
+
+	// Verify Windows python -I -B outputs UTF-8 + LF even for Chinese and non-GBK symbols.
+	utf8Pyreadstat := `
+class _DF:
+    columns = ["编号", "备注"]
+    def itertuples(self, index=False, name=None):
+        return [(1, "中文αβγ✓")]
+def read_sav(path):
+    return _DF(), None
+`
+	if err := os.WriteFile(filepath.Join(modDir, "pyreadstat.py"), []byte(utf8Pyreadstat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(".sav"), "编号,备注\n1,中文αβγ✓\n"; got != want {
+		t.Fatalf(".sav utf-8 csv = %q, want %q", got, want)
+	}
 }

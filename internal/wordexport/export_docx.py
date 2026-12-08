@@ -594,6 +594,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--figures", action="store_true")
+    parser.add_argument("--stdin-json", dest="stdin_json", action="store_true")
     parser.add_argument("--preset", default="default")
     parser.add_argument("--template", default=None)
     parser.add_argument("--meta-json", dest="meta_json", default=None)
@@ -609,11 +610,25 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     source = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
-    payload = json.loads(source) if args.figures else None
-    if payload is not None:
-        source = payload["source"].removeprefix("\ufeff")
-
+    payload = None
     meta = {}
+    if args.figures:
+        payload = json.loads(source)
+        source = payload["source"].removeprefix("\ufeff")
+    elif args.stdin_json:
+        try:
+            envelope = json.loads(source)
+            if not isinstance(envelope, dict) or not isinstance(envelope.get("source"), str):
+                sys.exit(7)
+            source = envelope["source"].removeprefix("\ufeff")
+            parsed_meta = envelope.get("meta")
+            if parsed_meta is not None:
+                if not isinstance(parsed_meta, dict):
+                    sys.exit(7)
+                meta = parsed_meta
+        except Exception:
+            sys.exit(7)
+
     if args.meta_json:
         try:
             parsed_meta = json.loads(args.meta_json)

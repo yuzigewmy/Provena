@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -258,6 +259,27 @@ assert len(doc.tables) == 2
 		}
 		if _, err := ExportWithOptions(ctx, python, markdown, Options{Preset: PresetThesis, TemplatePath: badTpl}); !errors.Is(err, ErrInvalidTemplate) {
 			t.Fatalf("corrupt template error = %v, want ErrInvalidTemplate", err)
+		}
+
+		// Large metadata (~16 KiB) must not overflow Windows CreateProcess 32,767-char limit.
+		bigTitle := "大标题-" + strings.Repeat("甲", 1200)
+		bigAuthor := "作者-" + strings.Repeat("乙", 1200)
+		bigAbstract := "摘要-" + strings.Repeat("丙", 2500)
+		bigOutput, err := ExportWithOptions(ctx, python, markdown, Options{
+			Preset:       PresetZhPaper,
+			TemplatePath: tplPath,
+			Meta: Meta{
+				Title:    bigTitle,
+				Author:   bigAuthor,
+				Date:     "2026-12-08",
+				Abstract: bigAbstract,
+			},
+		})
+		if err != nil {
+			t.Fatalf("export with large metadata failed: %v", err)
+		}
+		if len(bigOutput) == 0 {
+			t.Fatal("export with large metadata returned empty bytes")
 		}
 	})
 }

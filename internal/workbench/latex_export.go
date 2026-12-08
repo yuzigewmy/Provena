@@ -773,8 +773,17 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 		}
 	}
 
-	// 限制 TeX/BibTeX 仅能读写临时编译目录内的相对路径，禁止通过公式或代码块逃逸读取宿主机任意文件。
-	texEnv := append(os.Environ(), "openin_any=p", "openout_any=p")
+	// 限制 TeX/BibTeX 仅能读写临时编译目录内的相对路径，并剥离 RESEARCH_* 等凭据环境变量，
+	// 禁止通过公式或代码块逃逸读取宿主机文件或泄露环境变量。
+	texPathSep := string(os.PathListSeparator)
+	texEnv := append(
+		safeSubprocessEnv(os.Environ(), latexSubprocessExtraEnv...),
+		"openin_any=p",
+		"openout_any=p",
+		"shell_escape=f",
+		"TEXINPUTS=."+texPathSep,
+		"BIBINPUTS=."+texPathSep,
+	)
 
 	runTexPass := func() (string, error) {
 		// 严格禁止 -shell-escape，强制传入 -no-shell-escape。
@@ -1103,12 +1112,12 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 				fenceLen = 0
 				emit(srcLine, `\end{lstlisting}`)
 			} else {
-				emit(srcLine, raw)
+				emit(srcLine, sanitizeLatexListingLine(raw))
 			}
 			continue
 		}
 		if fenceLen != 0 {
-			emit(srcLine, raw)
+			emit(srcLine, sanitizeLatexListingLine(raw))
 			continue
 		}
 
@@ -1475,4 +1484,15 @@ func formatLatexInline(text string) string {
 
 func escapeLatexPlain(s string) string {
 	return latexTextEscapes.Replace(strings.ReplaceAll(s, "$", `\$`))
+}
+
+var latexListingEndPattern = regexp.MustCompile(`\\end\s*\{\s*lstlisting\s*\}`)
+
+// sanitizeLatexListingLine prevents fenced code blocks from closing the
+// surrounding lstlisting environment early and injecting raw TeX directives.
+func sanitizeLatexListingLine(line string) string {
+	if !latexListingEndPattern.MatchString(line) {
+		return line
+	}
+	return latexListingEndPattern.ReplaceAllString(line, "\\end{lstlisting}\n\\noindent\\texttt{\\textbackslash{}end\\{lstlisting\\}}\n\\begin{lstlisting}")
 }
