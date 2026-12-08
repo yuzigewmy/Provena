@@ -88,6 +88,11 @@ type Store struct {
 	wordVariantMu    sync.Mutex
 	docxPagesMu      sync.Mutex
 	latexPDFMu       sync.Mutex
+	closeCtx         context.Context
+	closeCancel      context.CancelFunc
+	detachedMu       sync.Mutex
+	detachedClosing  bool
+	detachedWG       sync.WaitGroup
 }
 
 // Open creates the data directory if necessary and opens and migrates its database.
@@ -115,12 +120,38 @@ func Open(dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
-	store := &Store{db: db, objectsDir: objectsDir, turns: turnWorkers{active: make(map[string]context.CancelFunc)}}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
+	store := &Store{
+		db:          db,
+		objectsDir:  objectsDir,
+		turns:       turnWorkers{active: make(map[string]context.CancelFunc)},
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
+	}
 	if err := store.importLegacyLatexPDFs(context.Background()); err != nil {
+		closeCancel()
 		_ = db.Close()
 		return nil, fmt.Errorf("import legacy LaTeX artifacts: %w", err)
 	}
 	return store, nil
+}
+
+// beginDetachedOp registers an operation that outlives a single HTTP request
+// cancellation (e.g. draft planning) while remaining bound to Store.Close().
+func (s *Store) beginDetachedOp() (context.Context, func(), bool) {
+	s.detachedMu.Lock()
+	if s.detachedClosing {
+		s.detachedMu.Unlock()
+		return nil, nil, false
+	}
+	s.detachedWG.Add(1)
+	ctx := s.closeCtx
+	s.detachedMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var once sync.Once
+	return ctx, func() { once.Do(s.detachedWG.Done) }, true
 }
 
 func workspaceSQLiteURI(filename, options string) string {
@@ -134,6 +165,14 @@ func workspaceSQLiteURI(filename, options string) string {
 
 // Close stops replies and research tasks before releasing the database connection.
 func (s *Store) Close() error {
+	s.detachedMu.Lock()
+	s.detachedClosing = true
+	cancel := s.closeCancel
+	s.detachedMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.detachedWG.Wait()
 	s.turns.close()
 	s.tasks.close()
 	s.scripts.close()

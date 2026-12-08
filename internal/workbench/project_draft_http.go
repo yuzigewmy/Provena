@@ -143,7 +143,13 @@ func (api projectDrafts) change(action string) http.HandlerFunc {
 			return
 		}
 		if action == draftPlan && applied {
-			draft, err = api.plan(context.WithoutCancel(r.Context()), draft)
+			planCtx, done, ok := api.store.beginDetachedOp()
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "SERVER_CLOSING", "服务正在关闭，请稍后重试。")
+				return
+			}
+			defer done()
+			draft, err = api.plan(planCtx, draft)
 			if err != nil {
 				writeDraftError(w, err)
 				return

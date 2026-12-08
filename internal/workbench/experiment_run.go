@@ -142,7 +142,14 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 
 // ResumeQueuedTasks starts the persisted work that had not begun at shutdown.
 func (s *Store) ResumeQueuedTasks(ctx context.Context, model *inference.Client) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, model != nil)
+	effectiveModel := model
+	s.tasks.mu.Lock()
+	if s.tasks.managed {
+		effectiveModel = s.tasks.currentModel
+	}
+	s.tasks.mu.Unlock()
+
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, effectiveModel != nil)
 	if err != nil {
 		return err
 	}
@@ -159,7 +166,7 @@ func (s *Store) ResumeQueuedTasks(ctx context.Context, model *inference.Client) 
 		return err
 	}
 	for _, projectID := range projects {
-		s.kickTaskQueue(projectID, model)
+		s.kickTaskQueue(projectID, effectiveModel)
 	}
 	return nil
 }

@@ -259,6 +259,10 @@ func (s *Store) executeScriptRun(cancelCtx context.Context, worker *scriptWorker
 
 	artifacts, err := s.collectScriptArtifacts(run.RunID, sandboxDir, outputDir)
 	if err != nil {
+		if isUserCancelled() {
+			s.finalizeScriptRunCancelled(run.RunID, stdoutText, stderrText, stdoutTrunc, stderrTrunc)
+			return
+		}
 		zero := 0
 		s.finalizeScriptRunTerminal(run.RunID, scriptStatusFailed, scriptPhaseFailed, &zero,
 			stdoutText, stderrText, stdoutTrunc, stderrTrunc, nil, err.Error())
@@ -530,20 +534,42 @@ func (s *Store) finalizeScriptRunTerminal(runID, status, phase string, exitCode 
 			encoded = string(raw)
 		}
 	}
-	var projectID, scriptPath string
-	err = tx.QueryRowContext(ctx, `UPDATE script_runs
-		SET status = ?, phase = ?, exit_code = ?,
-			stdout = ?, stderr = ?, stdout_truncated = ?, stderr_truncated = ?,
-			artifacts_json = ?, error_message = ?, finished_at = ?
-		WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING', 'CANCELLING')
-		RETURNING project_id, script_path`,
-		status, phase, code, stdout, stderr, boolToInt(stdoutTrunc), boolToInt(stderrTrunc),
-		encoded, errMsg, now, runID).Scan(&projectID, &scriptPath)
+	var projectID, scriptPath, currentStatus string
+	err = tx.QueryRowContext(ctx, `SELECT project_id, script_path, status FROM script_runs WHERE run_id = ?`, runID).
+		Scan(&projectID, &scriptPath, &currentStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
 	if err != nil {
+		slog.Error("read script run status before terminal update", "run_id", runID, "status", status, "error", err)
+		return
+	}
+	switch currentStatus {
+	case scriptStatusQueued, scriptStatusRunning:
+	case scriptStatusCancelling:
+		// Preserve a committed user cancellation atomically instead of overwriting it
+		// with INTERRUPTED/FAILED/TIMED_OUT or firing a false failure notification.
+		status = scriptStatusCancelled
+		phase = scriptPhaseCancelled
+		code = sql.NullInt64{}
+		exitCode = nil
+		encoded = "[]"
+		errMsg = ""
+	default:
+		return
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE script_runs
+		SET status = ?, phase = ?, exit_code = ?,
+			stdout = ?, stderr = ?, stdout_truncated = ?, stderr_truncated = ?,
+			artifacts_json = ?, error_message = ?, finished_at = ?
+		WHERE run_id = ? AND status = ?`,
+		status, phase, code, stdout, stderr, boolToInt(stdoutTrunc), boolToInt(stderrTrunc),
+		encoded, errMsg, now, runID, currentStatus)
+	if err != nil {
 		slog.Error("finalize script run", "run_id", runID, "status", status, "error", err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return
 	}
 	payload := map[string]any{
