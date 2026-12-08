@@ -132,6 +132,7 @@ func normalizeQuestionnaire(definition *questionnaireDefinition) error {
 		return errors.New("请添加 1 至 20 道题。")
 	}
 	idIndex := make(map[string]int, len(definition.Questions))
+	lowerIDs := make(map[string]bool, len(definition.Questions))
 	optionSets := make([]map[string]bool, len(definition.Questions))
 	for index := range definition.Questions {
 		question := &definition.Questions[index]
@@ -140,9 +141,11 @@ func normalizeQuestionnaire(definition *questionnaireDefinition) error {
 			len(question.Label) > 220 || strings.ContainsFunc(question.Label, unicode.IsControl) {
 			return errors.New("请核对题号和题干，题号应唯一，题干最多 220 个 UTF-8 字节。")
 		}
-		if _, exists := idIndex[question.ID]; exists {
-			return errors.New("请核对题号和题干，题号应唯一，题干最多 220 个 UTF-8 字节。")
+		lowerID := strings.ToLower(question.ID)
+		if lowerIDs[lowerID] {
+			return errors.New("请核对题号和题干，题号应唯一（不区分大小写），题干最多 220 个 UTF-8 字节。")
 		}
+		lowerIDs[lowerID] = true
 		idIndex[question.ID] = index
 		switch question.Type {
 		case "single":

@@ -116,7 +116,7 @@ func TestWeightedReliabilityAndRegressionMatchNumPy(t *testing.T) {
 	}
 	assertWeightedNear(t, "unweighted Cronbach alpha", *unweighted.Reliability.Alpha, 0.9482248240, 1e-4)
 
-	// 5. Fewer than 2 valid weighted rows omits reliability.weighted.
+	// 5. Fewer than 2 valid weighted rows preserves weight diagnostics while omitting alpha.
 	sparseWeightCSV := "w,x1,x2\n1.5,1,2\n,3,4\n0,5,6\n"
 	sparse, err := Analyze(strings.NewReader(sparseWeightCSV), Options{
 		WeightColumn: "w",
@@ -125,9 +125,16 @@ func TestWeightedReliabilityAndRegressionMatchNumPy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sparse Analyze failed: %v", err)
 	}
-	if sparse.Reliability.Weighted != nil {
-		t.Fatalf("expected nil reliability.weighted when valid weighted rows < 2, got %+v", sparse.Reliability.Weighted)
+	if sparse.Reliability.Weighted == nil {
+		t.Fatalf("expected non-nil reliability.weighted diagnostics when weightColumn is configured")
 	}
+	if sparse.Reliability.Weighted.Alpha != nil {
+		t.Fatalf("expected nil reliability.weighted.alpha when valid weighted rows < 2, got %v", *sparse.Reliability.Weighted.Alpha)
+	}
+	if sparse.Reliability.Weighted.Included != 1 || sparse.Reliability.Weighted.MissingWeight != 1 || sparse.Reliability.Weighted.InvalidWeight != 1 {
+		t.Fatalf("unexpected weighted diagnostics: %+v", sparse.Reliability.Weighted)
+	}
+	assertWeightedNear(t, "sparse weightSum", sparse.Reliability.Weighted.WeightSum, 1.5, 1e-9)
 }
 
 func TestSEMPathModelMatchNumPyAndValidation(t *testing.T) {

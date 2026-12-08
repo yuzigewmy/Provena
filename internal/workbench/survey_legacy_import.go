@@ -90,6 +90,7 @@ if ext == ".xls":
     else:
         sheet = wb.sheet_by_index(0)
     writer = csv.writer(sys.stdout, lineterminator="\n")
+    raw_rows = []
     for row_idx in range(sheet.nrows):
         row = []
         for col_idx in range(sheet.ncols):
@@ -100,7 +101,21 @@ if ext == ".xls":
                 row.append("1" if cell.value else "0")
             else:
                 row.append(_fmt_cell(cell.value))
-        writer.writerow(row)
+        raw_rows.append(row)
+    start_idx = 0
+    while start_idx < len(raw_rows) and not any(cell.strip() for cell in raw_rows[start_idx]):
+        start_idx += 1
+    if start_idx < len(raw_rows):
+        header = raw_rows[start_idx]
+        width = len(header)
+        while width > 0 and not header[width - 1].strip():
+            width -= 1
+        if width > 0:
+            writer.writerow(header[:width])
+            for row in raw_rows[start_idx + 1:]:
+                if len(row) < width:
+                    row = row + [""] * (width - len(row))
+                writer.writerow(row[:width])
     sys.exit(0)
 
 if ext == ".sav":

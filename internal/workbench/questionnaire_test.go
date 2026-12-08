@@ -320,3 +320,16 @@ func TestQuestionnaireBranchingValidationAndSubmission(t *testing.T) {
 		t.Fatalf("unexpected analysis counts: %+v", analysis.surveyRunInfo)
 	}
 }
+
+func TestQuestionnaireRejectsCaseInsensitiveDuplicateIDs(t *testing.T) {
+	def := questionnaireDefinition{
+		Title: "大小写题号测试",
+		Questions: []questionnaireQuestion{
+			{ID: "q1", Label: "第一题", Type: "text"},
+			{ID: "Q1", Label: "第二题", Type: "text"},
+		},
+	}
+	if err := normalizeQuestionnaire(&def); err == nil {
+		t.Fatal("expected normalizeQuestionnaire to reject q1 and Q1 as case-insensitive duplicates")
+	}
+}
