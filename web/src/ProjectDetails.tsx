@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -8,11 +8,8 @@ import {
 import { t, templateLabel, useLocale } from './i18n'
 import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
-import { DiagramPanel } from './DiagramPanel'
 import { EngineeringPreview } from './EngineeringPreview'
-import { LiteraturePanel } from './LiteraturePanel'
 import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
-import { MaterialPanel } from './MaterialPanel'
 import type { ReviewLink } from './notificationApi'
 import { ProjectAdministration } from './ProjectAdministration'
 import { ProjectArtifacts } from './ProjectArtifacts'
@@ -22,14 +19,11 @@ import { ProjectTaskQueue } from './ProjectTaskQueue'
 import { QuestionnairePanel } from './QuestionnairePanel'
 import { RestrictedScriptPanel } from './RestrictedScriptPanel'
 import { ReviewNoticeDetail } from './ReviewNoticeDetail'
-import { SurveyPanel } from './SurveyPanel'
 import { TaskPanel } from './TaskPanel'
 import type { Task, TaskLink } from './tasks'
-import { WorkflowPanel } from './WorkflowPanel'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
 import { bundleAddState } from './WorkspaceBundle'
 import type { BundleEntry, BundleSelection } from './WorkspaceBundle'
-import { WorkspacePanel } from './WorkspacePanel'
 import type { Material } from './materials'
 import { errorMessage, getProject, ProjectApiError } from './projects'
 import type { Project } from './projects'
@@ -39,6 +33,13 @@ import {
 import type { ManuscriptSelection, ManuscriptSelectionInput, TurnReference } from './turns'
 import { workspaceBundleItemKey } from './workspace'
 import type { FileRecord } from './workspace'
+
+const WorkflowPanel = lazy(() => import('./WorkflowPanel').then((m) => ({ default: m.WorkflowPanel })))
+const WorkspacePanel = lazy(() => import('./WorkspacePanel').then((m) => ({ default: m.WorkspacePanel })))
+const MaterialPanel = lazy(() => import('./MaterialPanel').then((m) => ({ default: m.MaterialPanel })))
+const LiteraturePanel = lazy(() => import('./LiteraturePanel').then((m) => ({ default: m.LiteraturePanel })))
+const SurveyPanel = lazy(() => import('./SurveyPanel').then((m) => ({ default: m.SurveyPanel })))
+const DiagramPanel = lazy(() => import('./DiagramPanel').then((m) => ({ default: m.DiagramPanel })))
 
 export type ProjectDomainTab =
   | 'overview'
@@ -128,12 +129,15 @@ function tabFromLocation(): ProjectDomainTab | undefined {
   return undefined
 }
 
-function focusFragmentTarget(hash: string) {
+function focusFragmentTarget(hash: string, attemptsLeft = 10) {
   const id = hash.replace(/^#/, '')
   if (!id) return
   window.requestAnimationFrame(() => {
     const target = document.getElementById(id)
-    if (!target) return
+    if (!target) {
+      if (attemptsLeft > 0) window.setTimeout(() => focusFragmentTarget(hash, attemptsLeft - 1), 40)
+      return
+    }
     let ancestor = target.parentElement?.closest('details')
     while (ancestor) {
       ancestor.open = true
@@ -187,6 +191,9 @@ export function ProjectDetails({
   const [retry, setRetry] = useState(0)
   const [activeTab, setActiveTab] = useState<ProjectDomainTab>(() =>
     initialDomainTab(launch, taskLink, workflowRunLink, reviewLink, scriptRunLink),
+  )
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<ProjectDomainTab>>(() =>
+    new Set([initialDomainTab(launch, taskLink, workflowRunLink, reviewLink, scriptRunLink)]),
   )
   const referenceKey = `research.references.${projectId}`
   const manuscriptKey = `research.manuscript-selection.${projectId}`
@@ -382,6 +389,17 @@ export function ProjectDetails({
   const effectiveTab: ProjectDomainTab = activeTab === 'workflow' && !hasWorkflow ? 'overview' : activeTab
   const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
 
+  useEffect(() => {
+    setMountedTabs((current) => {
+      if (current.has(effectiveTab)) return current
+      const next = new Set(current)
+      next.add(effectiveTab)
+      return next
+    })
+  }, [effectiveTab])
+
+  const shouldMountTab = (tab: ProjectDomainTab) => tab === effectiveTab || mountedTabs.has(tab)
+
   useLayoutEffect(() => {
     if (!ready) return
     const target = showDockedCopilot ? copilotSlotRef.current : conversationTabSlotRef.current
@@ -539,48 +557,60 @@ export function ProjectDetails({
           {/* 2. Automated Workflow */}
           {hasWorkflow && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
-              <WorkflowPanel
-                projectId={project.projectId}
-                templateId={templateId}
-                refreshVersion={workflowRefresh}
-                initialContestId={launch?.contestId}
-                workflowRunLink={workflowRunLink}
-                acceptanceDraft={acceptanceDraft}
-                onClearAcceptanceDraft={(openId) => setAcceptanceDraft((current) =>
-                  current?.openId === openId ? undefined : current)}
-                onManuscriptSaved={addWorkspacePath}
-                bundleSelection={bundleSelection}
-              />
+              {shouldMountTab('workflow') && (
+                <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                  <WorkflowPanel
+                    projectId={project.projectId}
+                    templateId={templateId}
+                    refreshVersion={workflowRefresh}
+                    initialContestId={launch?.contestId}
+                    workflowRunLink={workflowRunLink}
+                    acceptanceDraft={acceptanceDraft}
+                    onClearAcceptanceDraft={(openId) => setAcceptanceDraft((current) =>
+                      current?.openId === openId ? undefined : current)}
+                    onManuscriptSaved={addWorkspacePath}
+                    bundleSelection={bundleSelection}
+                  />
+                </Suspense>
+              )}
             </div>
           )}
 
           {/* 3. Manuscripts & Typesetting */}
           <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'manuscript'}>
-            <WorkspacePanel
-              projectId={project.projectId}
-              publishedPaths={publishedPaths}
-              onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
-              manuscriptIntake={project.templateId === 'automatic_review'}
-              manuscriptSelections={manuscriptSelections}
-              onManuscriptSelection={addManuscriptSelection}
-              pdfReferences={references.filter(isPDFEvidenceReference)}
-              bundleSelection={bundleSelection}
-            />
+            {shouldMountTab('manuscript') && (
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <WorkspacePanel
+                  projectId={project.projectId}
+                  publishedPaths={publishedPaths}
+                  onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
+                  manuscriptIntake={project.templateId === 'automatic_review'}
+                  manuscriptSelections={manuscriptSelections}
+                  onManuscriptSelection={addManuscriptSelection}
+                  pdfReferences={references.filter(isPDFEvidenceReference)}
+                  bundleSelection={bundleSelection}
+                />
+              </Suspense>
+            )}
           </div>
 
           {/* 4. Materials & Literature */}
           <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'materials'}>
-            <MaterialPanel
-              key={project.projectId}
-              projectId={project.projectId}
-              onReference={toggleReference}
-              onPdfQuote={addPdfQuote}
-              onWordQuote={addWordQuote}
-              references={references}
-              allowSoftwareFolder={project.templateId === 'software_registration'}
-              bundleSelection={bundleSelection}
-            />
-            {hasLiterature && <LiteraturePanel projectId={project.projectId} />}
+            {shouldMountTab('materials') && (
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <MaterialPanel
+                  key={project.projectId}
+                  projectId={project.projectId}
+                  onReference={toggleReference}
+                  onPdfQuote={addPdfQuote}
+                  onWordQuote={addWordQuote}
+                  references={references}
+                  allowSoftwareFolder={project.templateId === 'software_registration'}
+                  bundleSelection={bundleSelection}
+                />
+                {hasLiterature && <LiteraturePanel projectId={project.projectId} />}
+              </Suspense>
+            )}
           </div>
 
           {/* 5. Lab, Compute & Survey */}
@@ -590,12 +620,20 @@ export function ProjectDetails({
             {project.templateId === 'interactive_survey' && (
               <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
             )}
-            <SurveyPanel projectId={project.projectId} />
+            {shouldMountTab('compute') && (
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <SurveyPanel projectId={project.projectId} />
+              </Suspense>
+            )}
           </div>
 
           {/* 6. Diagrams & Output Artifacts */}
           <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'diagrams'}>
-            <DiagramPanel projectId={project.projectId} />
+            {shouldMountTab('diagrams') && (
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <DiagramPanel projectId={project.projectId} />
+              </Suspense>
+            )}
             <ProjectArtifacts
               projectId={project.projectId}
               bundleSelection={bundleSelection}

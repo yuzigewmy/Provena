@@ -140,7 +140,7 @@ export function ProjectList({ list, hidden, selectedId, hrefFor, onOpen }: Proje
           filter({ q })
         }}>
           <label htmlFor={queryId} className="sr-only-select">{t(locale, 'projects.searchLabel')}</label>
-          <div className="sidebar-search-box">
+          <div className="sidebar-search-box" data-has-clear={filters.q ? 'true' : undefined}>
             <SearchIcon size={14} className="sidebar-search-icon" />
             <input id={queryId} ref={queryInput} type="search" value={query} autoComplete="off"
               placeholder={t(locale, 'projects.searchLabel')}

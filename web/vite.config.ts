@@ -22,5 +22,26 @@ export default defineConfig({
     host: '127.0.0.1',
     proxy: { '/api': 'http://127.0.0.1:8080' },
   },
-  build: { outDir: 'dist', license: { fileName: 'assets/third-party-notices.md' } },
+  build: {
+    outDir: 'dist',
+    license: { fileName: 'assets/third-party-notices.md' },
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'markdown-vendor',
+              test: /node_modules[\\/](katex|react-markdown|remark-|micromark|mdast-|hast-|unified|unist-|vfile|property-information|decode-named-character-reference|character-entities)/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
 })
