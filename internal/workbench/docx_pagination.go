@@ -299,15 +299,22 @@ try {
 		expectedPDF = outputPath
 	}
 	cmd.Dir = tmpDir
-	var combined bytes.Buffer
-	cmd.Stdout = &combined
-	cmd.Stderr = &combined
+	combined := newBoundedLogBuffer(256 << 10)
+	cmd.Stdout = combined
+	cmd.Stderr = combined
 	runErr := cmd.Run()
 	if errors.Is(renderCtx.Err(), context.DeadlineExceeded) {
 		return nil, errors.New("DOCX 真分页渲染超时（超过 60 秒）。")
 	}
 	if runErr != nil {
 		return nil, errors.New("DOCX 真分页渲染器执行失败，请检查配置与文件完整性。")
+	}
+	info, statErr := os.Stat(expectedPDF)
+	if statErr != nil || info.Size() == 0 {
+		return nil, errors.New("DOCX 真分页渲染器未输出有效的 PDF 文件。")
+	}
+	if info.Size() > maxDocxRenderedPDFCap {
+		return nil, errors.New("生成的真分页 PDF 超出大小限制（64 MiB）。")
 	}
 	pdfBytes, err := os.ReadFile(expectedPDF)
 	if err != nil || len(pdfBytes) == 0 {

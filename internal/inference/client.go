@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -50,13 +49,9 @@ type Client struct {
 }
 
 func New(config Config) (*Client, error) {
-	base, err := url.Parse(config.BaseURL)
-	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
-		return nil, errors.New("模型服务地址无效")
-	}
-	host := base.Hostname()
-	if base.Scheme != "https" && (base.Scheme != "http" || (host != "localhost" && !net.ParseIP(host).IsLoopback())) {
-		return nil, errors.New("模型服务须使用 HTTPS 或本机 HTTP")
+	base, err := ValidateBaseURL(config.BaseURL)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(config.Model) == "" {
 		return nil, errors.New("请指定模型名称")

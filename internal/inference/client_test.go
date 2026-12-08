@@ -253,3 +253,18 @@ func TestClientTransportAllowsLongerContextDeadline(t *testing.T) {
 		t.Fatalf("expected configured *http.Transport with header/TLS timeouts, got %#v", client.http.Transport)
 	}
 }
+
+func TestValidateBaseURLRejectsForceQueryAndAllowsCaseInsensitiveLocalhost(t *testing.T) {
+	if _, err := ValidateBaseURL("https://example.com/v1?"); err == nil {
+		t.Fatal("expected trailing empty query '?' to be rejected")
+	}
+	if _, err := New(Config{BaseURL: "https://example.com/v1?", Model: "m"}); err == nil {
+		t.Fatal("expected New to reject trailing empty query '?'")
+	}
+	if _, err := ValidateBaseURL("http://LOCALHOST:11434/v1"); err != nil {
+		t.Fatalf("expected uppercase LOCALHOST loopback URL to be accepted, got %v", err)
+	}
+	if _, err := New(Config{BaseURL: "http://LocalHost:11434/v1", Model: "m"}); err != nil {
+		t.Fatalf("expected New to accept mixed-case LocalHost loopback URL, got %v", err)
+	}
+}

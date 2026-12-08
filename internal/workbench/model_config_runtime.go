@@ -153,8 +153,9 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 		var err error
 		persisted, err = updateRunScriptModelEnv(d.runScriptPath, baseURL, apiKey, modelName, effort)
 		if err != nil {
+			slog.Warn("update run script model env failed", "error", err)
 			return modelConnectionInfo{}, http.StatusInternalServerError, "RUN_SCRIPT_UPDATE_FAILED",
-				fmt.Sprintf("更新启动脚本失败：%v", err)
+				"更新启动脚本失败，请检查服务端运行目录权限后重试。"
 		}
 	}
 

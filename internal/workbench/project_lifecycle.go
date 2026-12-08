@@ -252,7 +252,16 @@ func (s *Store) patchProject(ctx context.Context, id string, input patchProjectI
 			return Project{}, err
 		}
 		project.ModelRunsUsed, err = projectModelRunsUsed(ctx, tx, id)
-		return project, err
+		if err != nil {
+			return Project{}, err
+		}
+		if project.TemplateID == "automatic_review" {
+			project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, tx, id)
+			if err != nil {
+				return Project{}, err
+			}
+		}
+		return project, nil
 	}
 
 	project, err := scanProject(tx.QueryRowContext(ctx, `UPDATE projects
@@ -278,6 +287,12 @@ func (s *Store) patchProject(ctx context.Context, id string, input patchProjectI
 	project.ModelRunsUsed, err = projectModelRunsUsed(ctx, tx, id)
 	if err != nil {
 		return Project{}, err
+	}
+	if project.TemplateID == "automatic_review" {
+		project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, tx, id)
+		if err != nil {
+			return Project{}, err
+		}
 	}
 	return project, tx.Commit()
 }

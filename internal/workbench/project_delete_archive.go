@@ -224,8 +224,14 @@ func (s *Store) projectDeletePreview(ctx context.Context, projectID string) (Pro
 			SELECT sha256, size FROM materials WHERE project_id = ?
 			UNION ALL
 			SELECT sha256, size FROM workspace_versions WHERE project_id = ?
+			UNION ALL
+			SELECT a.sha256, a.size FROM script_run_artifacts a
+				JOIN script_runs r ON r.run_id = a.run_id
+				WHERE r.project_id = ?
+			UNION ALL
+			SELECT pdf_sha256 AS sha256, pdf_size AS size FROM latex_pdf_artifacts WHERE project_id = ?
 		) GROUP BY sha256
-	)`, projectID, projectID).Scan(&preview.TotalBytes); err != nil {
+	)`, projectID, projectID, projectID, projectID).Scan(&preview.TotalBytes); err != nil {
 		return ProjectDeletePreview{}, err
 	}
 	return preview, nil
@@ -1066,6 +1072,19 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	}
 
 	// Publish all verified objects to content-addressed storage before DB transaction.
+	// Track newly created objects so they can be removed if import fails before commit.
+	var publishedNew []string
+	committed := false
+	defer func() {
+		if committed || len(publishedNew) == 0 {
+			return
+		}
+		cleanupCtx, stop := context.WithTimeout(context.Background(), taskDBLimit)
+		defer stop()
+		for _, digest := range publishedNew {
+			s.removeUnreferencedObject(cleanupCtx, digest)
+		}
+	}()
 	for digest := range parsed.objectSizes {
 		if _, err := os.Stat(s.materialObject(digest)); err == nil {
 			continue
@@ -1094,6 +1113,7 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 			_ = os.Remove(staged.Name())
 			return ProjectArchiveImportResult{}, err
 		}
+		publishedNew = append(publishedNew, digest)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1321,6 +1341,7 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	if err := tx.Commit(); err != nil {
 		return ProjectArchiveImportResult{}, err
 	}
+	committed = true
 	return ProjectArchiveImportResult{
 		Project:           project,
 		ImportedMaterials: importedMaterials,
@@ -1329,6 +1350,21 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		ArtifactCount:     importedArtifacts,
 		Replayed:          false,
 	}, nil
+}
+
+func (s *Store) removeUnreferencedObject(ctx context.Context, digest string) {
+	if !validObjectDigest(digest) {
+		return
+	}
+	var refs int
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM materials WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM workspace_versions WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM script_run_artifacts WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM latex_pdf_artifacts WHERE pdf_sha256 = ?)`,
+		digest, digest, digest, digest).Scan(&refs); err == nil && refs == 0 {
+		_ = os.Remove(s.materialObject(digest))
+	}
 }
 
 func (s *Store) handleProjectArchiveImport(w http.ResponseWriter, r *http.Request) {

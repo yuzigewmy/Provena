@@ -887,6 +887,12 @@ func (s *Store) listProjects(ctx context.Context, cursor projectCursor, limit in
 			return nil, err
 		}
 		projects[i].ModelRunsUsed = used
+		if projects[i].TemplateID == "automatic_review" {
+			projects[i].ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, s.db, projects[i].ProjectID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return projects, nil
 }

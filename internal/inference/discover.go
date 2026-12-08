@@ -18,11 +18,11 @@ import (
 // without embedded credentials, query strings, or fragments.
 func ValidateBaseURL(raw string) (*url.URL, error) {
 	base, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
 		return nil, errors.New("模型服务地址无效")
 	}
 	host := base.Hostname()
-	if base.Scheme != "https" && (base.Scheme != "http" || (host != "localhost" && !net.ParseIP(host).IsLoopback())) {
+	if base.Scheme != "https" && (base.Scheme != "http" || (!strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback())) {
 		return nil, errors.New("模型服务须使用 HTTPS 或本机 HTTP")
 	}
 	return base, nil

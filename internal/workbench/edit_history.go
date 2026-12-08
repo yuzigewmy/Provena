@@ -295,8 +295,13 @@ func (s *Store) handleUndoEditHistory(w http.ResponseWriter, r *http.Request) {
 		Force                 bool   `json:"force"`
 	}
 	if r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<10))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "撤销请求正文过大。")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "无法读取请求正文。")
 			return
 		}
