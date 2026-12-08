@@ -29,6 +29,8 @@ const (
 	maxCachedPDFBytes         = 16 << 20
 	maxSoftwarePDFCacheBytes  = 128 << 20
 	maxSoftwarePDFCacheFiles  = 256
+	maxManagedCacheBytes      = 128 << 20
+	maxManagedCacheGroups     = 256
 	cachedPDFHeaderSize       = 4 + sha256.Size
 )
 
@@ -355,12 +357,16 @@ func (s *Store) handleWorkspaceCacheClear(w http.ResponseWriter, r *http.Request
 		dir      string
 		suffixes []string
 		mu       *sync.Mutex
+		epoch    *uint64
 	}{
-		{wordVariantCacheDir, []string{".docx", ".json"}, &s.wordVariantMu},
-		{docxPagesCacheDir, []string{".pdf", ".json", ".receipt"}, &s.docxPagesMu},
+		{wordVariantCacheDir, []string{".docx", ".json"}, &s.wordVariantMu, &s.wordVariantEpoch},
+		{docxPagesCacheDir, []string{".pdf", ".json", ".receipt"}, &s.docxPagesMu, &s.docxPagesEpoch},
 	} {
 		if spec.mu != nil {
 			spec.mu.Lock()
+		}
+		if spec.epoch != nil {
+			*spec.epoch++
 		}
 		info, statErr := root.Lstat(spec.dir)
 		if errors.Is(statErr, os.ErrNotExist) {
@@ -444,4 +450,98 @@ func (s *Store) handleWorkspaceCacheClear(w http.ResponseWriter, r *http.Request
 		RemovedBytes int64 `json:"removedBytes"`
 		RemovedCount int   `json:"removedCount"`
 	}{removed.bytes, removed.count})
+}
+
+type managedCacheGroup struct {
+	key     string
+	files   []string
+	size    int64
+	modTime time.Time
+}
+
+// evictOldestManagedCacheGroups bounds managed digest-keyed cache directories
+// (such as word-export-cache and docx-pages-cache) by total group count and bytes.
+// Caller must hold the cache directory mutex.
+func evictOldestManagedCacheGroups(dir string, suffixes []string, keepKey string, needBytes int64, maxGroups int, maxBytes int64, cleanReceipts bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	groups := make(map[string]*managedCacheGroup)
+	var receiptFiles []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		if cleanReceipts {
+			if rkey, ok := strings.CutSuffix(name, ".receipt"); ok && validObjectDigest(rkey) {
+				receiptFiles = append(receiptFiles, name)
+				continue
+			}
+		}
+		for _, suffix := range suffixes {
+			key, ok := strings.CutSuffix(name, suffix)
+			if !ok || !validObjectDigest(key) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				break
+			}
+			g := groups[key]
+			if g == nil {
+				g = &managedCacheGroup{key: key}
+				groups[key] = g
+			}
+			g.files = append(g.files, name)
+			g.size += info.Size()
+			if info.ModTime().After(g.modTime) {
+				g.modTime = info.ModTime()
+			}
+			break
+		}
+	}
+
+	var totalBytes int64
+	totalGroups := 0
+	candidates := make([]*managedCacheGroup, 0, len(groups))
+	for key, g := range groups {
+		if key == keepKey {
+			continue
+		}
+		totalGroups++
+		totalBytes += g.size
+		candidates = append(candidates, g)
+	}
+	if totalGroups < maxGroups && totalBytes+needBytes <= maxBytes {
+		return
+	}
+	slices.SortFunc(candidates, func(a, b *managedCacheGroup) int {
+		if c := a.modTime.Compare(b.modTime); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.key, b.key)
+	})
+
+	evictedKeys := make(map[string]bool)
+	for _, g := range candidates {
+		if totalGroups < maxGroups && totalBytes+needBytes <= maxBytes {
+			break
+		}
+		for _, name := range g.files {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+		evictedKeys[g.key] = true
+		totalGroups--
+		totalBytes -= g.size
+	}
+	if cleanReceipts && len(evictedKeys) > 0 {
+		for _, rname := range receiptFiles {
+			rpath := filepath.Join(dir, rname)
+			if raw, err := os.ReadFile(rpath); err == nil && evictedKeys[strings.TrimSpace(string(raw))] {
+				_ = os.Remove(rpath)
+			}
+		}
+	}
 }

@@ -185,19 +185,20 @@ func (s *Store) startEngineeringPreview(ctx context.Context, projectID, versionI
 		return engineeringPreview{}, false, errEngineeringPreviewFormat
 	}
 
-	preview, err := readEngineeringPreview(ctx, tx, projectID, "")
-	if err == nil && preview.File.VersionID == versionID {
-		return preview, false, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return engineeringPreview{}, false, err
-	}
 	var snapshotOrdinal int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(ordinal), 0) FROM workspace_versions WHERE project_id = ?`, projectID).Scan(&snapshotOrdinal); err != nil {
 		return engineeringPreview{}, false, err
 	}
 	if snapshotOrdinal < file.ordinal {
 		snapshotOrdinal = file.ordinal
+	}
+
+	preview, err := readEngineeringPreview(ctx, tx, projectID, "")
+	if err == nil && preview.File.VersionID == versionID && previewSnapshotOrdinal(preview.PreviewID, preview.File.ordinal) >= snapshotOrdinal {
+		return preview, false, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return engineeringPreview{}, false, err
 	}
 	previewID := fmt.Sprintf("%s-%d", rand.Text(), snapshotOrdinal)
 	assets, err := readEngineeringPreviewAssets(ctx, tx, projectID, file.Path, snapshotOrdinal)
