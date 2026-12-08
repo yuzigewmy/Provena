@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +83,25 @@ func (s *Store) kickTaskQueue(projectID string, model *inference.Client) {
 func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 	workers := &s.tasks
 	defer workers.wg.Done()
+	var currentTask Task
+	var currentStop context.CancelFunc
+	var hasCurrentTask bool
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("task queue worker panicked", "project_id", projectID, "task_id", currentTask.TaskID, "panic", r, "stack", string(debug.Stack()))
+			if currentStop != nil {
+				currentStop()
+			}
+			if hasCurrentTask {
+				saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
+				_ = s.finishTask(saveCtx, projectID, currentTask, taskFailed, "后台任务执行遇到意外异常，请重试。", taskResult{})
+				stopSave()
+			}
+			workers.mu.Lock()
+			delete(workers.active, projectID)
+			workers.mu.Unlock()
+		}
+	}()
 	for {
 		workers.mu.Lock()
 		if workers.closing {
@@ -123,6 +143,7 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		}
 		ctx, stop := context.WithTimeout(context.Background(), deadline)
 		worker.taskID, worker.stop = task.TaskID, stop
+		currentTask, currentStop, hasCurrentTask = task, stop, true
 		workers.mu.Unlock()
 
 		result, err := s.generateTaskResult(ctx, model, projectID, task)
@@ -222,6 +243,8 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
 		err = s.finishTask(saveCtx, projectID, task, status, message, result)
 		stopSave()
+		hasCurrentTask = false
+		currentStop = nil
 		if err != nil {
 			slog.Error("finish research task", "task_id", task.TaskID, "error", err)
 		}
@@ -261,6 +284,9 @@ type taskResult struct {
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
 	switch task.Kind {
 	case manuscriptCheckTask:
+		if len(task.Inputs) != 1 {
+			return taskResult{}, errors.New("稿件检查缺少有效的稿件输入。")
+		}
 		return s.runManuscriptCheck(ctx, projectID, task.Inputs[0])
 	case experimentComparisonTask:
 		if len(task.Inputs) != 1 {

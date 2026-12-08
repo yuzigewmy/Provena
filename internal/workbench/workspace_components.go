@@ -36,8 +36,10 @@ type workspaceComponentReport struct {
 	Components []workspaceComponent `json:"components"`
 }
 
-func registerWorkspaceComponents(mux *http.ServeMux, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string) {
-	var checks sync.Mutex
+func registerWorkspaceComponents(mux *http.ServeMux, checks *sync.Mutex, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string) {
+	if checks == nil {
+		checks = &sync.Mutex{}
+	}
 	mux.HandleFunc("POST "+workspaceComponentCheckPath, func(w http.ResponseWriter, r *http.Request) {
 		if !checks.TryLock() {
 			writeError(w, http.StatusConflict, "COMPONENT_CHECK_BUSY", "正在检查本机组件，请稍后重试。")

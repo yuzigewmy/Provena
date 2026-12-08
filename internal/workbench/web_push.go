@@ -15,11 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +88,7 @@ type webPushConfig struct {
 	Subject       string
 	HTTPClient    *http.Client
 	fixtureClient bool
+	fixtureSource *http.Client
 	MaxAttempts   int
 	RetryBackoff  time.Duration
 }
@@ -652,15 +655,36 @@ func (s *Store) configureWebPush(cfg webPushConfig) {
 		cfg.RetryBackoff = defaultWebPushRetryBackoff
 	}
 	cfg.fixtureClient = cfg.HTTPClient != nil
+
+	s.push.mu.Lock()
+	if s.push.started &&
+		s.push.cfg.PublicKey == cfg.PublicKey &&
+		s.push.cfg.PrivateKey == cfg.PrivateKey &&
+		s.push.cfg.Subject == cfg.Subject &&
+		s.push.cfg.MaxAttempts == cfg.MaxAttempts &&
+		s.push.cfg.RetryBackoff == cfg.RetryBackoff &&
+		s.push.cfg.fixtureClient == cfg.fixtureClient &&
+		(!cfg.fixtureClient || s.push.cfg.fixtureSource == cfg.HTTPClient) {
+		s.push.mu.Unlock()
+		return
+	}
+	var oldClient *http.Client
+	if s.push.started && !s.push.cfg.fixtureClient {
+		oldClient = s.push.cfg.HTTPClient
+	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = newWebPushHTTPClient()
+		if s.push.started && !s.push.cfg.fixtureClient && s.push.cfg.HTTPClient != nil {
+			cfg.HTTPClient = s.push.cfg.HTTPClient
+			oldClient = nil
+		} else {
+			cfg.HTTPClient = newWebPushHTTPClient()
+		}
 	} else {
+		cfg.fixtureSource = cfg.HTTPClient
 		client := *cfg.HTTPClient
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		cfg.HTTPClient = &client
 	}
-
-	s.push.mu.Lock()
 	s.push.cfg = cfg
 	if !s.push.started {
 		s.push.ctx, s.push.cancel = context.WithCancel(context.Background())
@@ -672,6 +696,10 @@ func (s *Store) configureWebPush(cfg webPushConfig) {
 	wake := s.push.wake
 	s.push.mu.Unlock()
 
+	if oldClient != nil {
+		oldClient.CloseIdleConnections()
+	}
+
 	select {
 	case wake <- struct{}{}:
 	default:
@@ -682,6 +710,10 @@ func (s *Store) closeWebPush() {
 	s.push.mu.Lock()
 	cancel := s.push.cancel
 	started := s.push.started
+	var client *http.Client
+	if !s.push.cfg.fixtureClient {
+		client = s.push.cfg.HTTPClient
+	}
 	s.push.started = false
 	s.push.mu.Unlock()
 	if cancel != nil {
@@ -689,6 +721,9 @@ func (s *Store) closeWebPush() {
 	}
 	if started {
 		s.push.wg.Wait()
+	}
+	if client != nil {
+		client.CloseIdleConnections()
 	}
 }
 
@@ -833,12 +868,20 @@ func (s *Store) notifyWebPushScriptRun(ctx context.Context, projectID, runID, sc
 
 func (s *Store) runWebPushWorker(ctx context.Context, wake <-chan struct{}) {
 	defer s.push.wg.Done()
+	dispatchSafe := func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("web push dispatcher panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		_ = s.dispatchWebPushDeliveries(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-			_ = s.dispatchWebPushDeliveries(ctx)
+			dispatchSafe()
 		}
 	}
 }

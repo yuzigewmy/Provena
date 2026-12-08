@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
 
 const maxGeneratedPNGBytes = 8 << 20
@@ -19,6 +20,11 @@ var errInvalidGeneratedImage = errors.New("模型服务未返回有效的内联�
 // The caller validates the PNG content and dimensions.
 // https://developers.openai.com/api/reference/resources/images/methods/generate.md
 func (c *Client) GeneratePNG(ctx context.Context, prompt, size, quality string) ([]byte, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+	}
 	payload := struct {
 		Model        string `json:"model"`
 		Prompt       string `json:"prompt"`

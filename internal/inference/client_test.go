@@ -193,3 +193,63 @@ func TestStreamImageRespectsMaxOutputTokens(t *testing.T) {
 		t.Fatalf("unexpected StreamImage token caps: %+v", seen)
 	}
 }
+
+func TestStreamAcceptsDoneWithoutTrailingBlankLine(t *testing.T) {
+	t.Run("text_stream", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]")
+		}))
+		defer upstream.Close()
+		client, err := New(Config{BaseURL: upstream.URL, Model: "fixture-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := client.Stream(context.Background(), []Message{{Role: "user", Content: "hi"}}, func(s string) error {
+			out.WriteString(s)
+			return nil
+		}); err != nil {
+			t.Fatalf("Stream failed on trailing [DONE] without blank line: %v", err)
+		}
+		if out.String() != "完成" {
+			t.Fatalf("got %q, want 完成", out.String())
+		}
+	})
+
+	t.Run("tool_calls_stream", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"propose_task\",\"arguments\":\"{\\\"ok\\\":true}\"}}]}}]}\n\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]")
+		}))
+		defer upstream.Close()
+		client, err := New(Config{BaseURL: upstream.URL, Model: "fixture-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool := Tool{Name: "propose_task", Parameters: json.RawMessage(`{"type":"object"}`)}
+		args, err := client.StreamWithTool(context.Background(), []Message{{Role: "user", Content: "hi"}}, tool, func(string) error { return nil })
+		if err != nil {
+			t.Fatalf("StreamWithTool failed on trailing [DONE] without blank line: %v", err)
+		}
+		if string(args) != `{"ok":true}` {
+			t.Fatalf("args = %s, want {\"ok\":true}", string(args))
+		}
+	})
+}
+
+func TestClientTransportAllowsLongerContextDeadline(t *testing.T) {
+	client, err := New(Config{BaseURL: "https://example.com/v1", Model: "fixture-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.http.Timeout != 0 {
+		t.Fatalf("http.Client.Timeout = %v, want 0 so caller context governs streaming duration", client.http.Timeout)
+	}
+	tr, ok := client.http.Transport.(*http.Transport)
+	if !ok || tr == nil || tr.ResponseHeaderTimeout <= 0 || tr.TLSHandshakeTimeout <= 0 {
+		t.Fatalf("expected configured *http.Transport with header/TLS timeouts, got %#v", client.http.Transport)
+	}
+}

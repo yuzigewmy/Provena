@@ -61,6 +61,11 @@ func New(config Config) (*Client, error) {
 	if strings.TrimSpace(config.Model) == "" {
 		return nil, errors.New("请指定模型名称")
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 90 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
 	return &Client{
 		endpoint:        base.JoinPath("chat", "completions").String(),
 		imageEndpoint:   base.JoinPath("images", "generations").String(),
@@ -68,7 +73,7 @@ func New(config Config) (*Client, error) {
 		apiKey:          config.APIKey,
 		reasoningEffort: config.ReasoningEffort,
 		http: &http.Client{
-			Timeout: 3 * time.Minute,
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -195,6 +200,11 @@ func (c *Client) stream(ctx context.Context, messages []Message, outputTokens in
 }
 
 func (c *Client) sendStream(ctx context.Context, payload chatRequest, toolName string, emit func(string) error) (json.RawMessage, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -315,6 +325,19 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 	}
 	if err := lines.Err(); err != nil {
 		return nil, err
+	}
+	if data.Len() > 0 && strings.TrimSpace(data.String()) == "[DONE]" {
+		if finishReason == "tool_calls" {
+			args := json.RawMessage(call.arguments.String())
+			if call.name != toolName || !isJSONObject(args) {
+				return nil, errInvalidToolCall
+			}
+			return args, nil
+		}
+		if call.seen {
+			return nil, errInvalidToolCall
+		}
+		return nil, nil
 	}
 	return nil, io.ErrUnexpectedEOF
 }

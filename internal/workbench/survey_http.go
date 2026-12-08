@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
 
 	"research-agent/internal/survey"
 )
@@ -78,6 +79,7 @@ func (s *Store) handleSurveySheets(surveyPython string) http.HandlerFunc {
 
 func (s *Store) handleCreateSurvey(surveyPython string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 		var input surveyCreateInput
 		if !readJSON(w, r, &input, 4<<20) {
 			return

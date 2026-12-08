@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func configureScriptProcess(cmd *exec.Cmd) {
+func runScriptCommand(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -19,4 +19,13 @@ func configureScriptProcess(cmd *exec.Cmd) {
 		}
 		return nil
 	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	err := cmd.Wait()
+	if pid > 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	return err
 }

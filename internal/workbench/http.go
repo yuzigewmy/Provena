@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +136,7 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	mux.HandleFunc("/api/v1/workspace-storage", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("POST /api/v1/workspace-cache/clear", store.handleWorkspaceCacheClear)
 	mux.HandleFunc("/api/v1/workspace-cache/clear", methodNotAllowed("POST"))
-	registerWorkspaceComponents(mux, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer)
+	registerWorkspaceComponents(mux, &store.componentCheckMu, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer)
 	store.registerWord(mux, wordPython)
 	store.registerLatex(mux, latexBin)
 	store.registerPaperCheck(mux)
@@ -233,7 +234,7 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 		if !readJSON(w, r, &input, 6*maxPaperOutlineBytes+(8<<10)) {
 			return
 		}
-		if !validRequestID(input.RequestID) {
+		if !validRequestID(input.RequestID) || strings.HasPrefix(input.RequestID, "archive-import:") {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "requestId must be nonblank, at most 128 bytes, and contain no control characters")
 			return
 		}
@@ -429,6 +430,10 @@ func writeBodyError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body is too large")
+		return
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "读取请求超时，请检查网络连接后重试。")
 		return
 	}
 	writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提交一个 JSON 对象。")
