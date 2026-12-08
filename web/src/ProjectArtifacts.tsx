@@ -86,7 +86,11 @@ function pageItems(current: Artifact[], incoming: Artifact[]) {
   return [...byKey.values()]
 }
 
-type Props = { projectId: string; bundleSelection: BundleSelection }
+type Props = {
+  projectId: string
+  bundleSelection: BundleSelection
+  onOpenBundle?: () => void
+}
 
 export function ProjectArtifacts(props: Props) {
   const locale = useLocale()
@@ -97,7 +101,8 @@ export function ProjectArtifacts(props: Props) {
   </details>
 }
 
-function ArtifactList({ projectId, bundleSelection }: Props) {
+function ArtifactList({ projectId, bundleSelection, onOpenBundle }: Props) {
+  const locale = useLocale()
   const id = useId()
   const [search, setSearch] = useState('')
   const [state, setState] = useState(() => firstPage({ kind: '', format: '', q: '' }))
@@ -137,6 +142,31 @@ function ArtifactList({ projectId, bundleSelection }: Props) {
   }
 
   return <div className="project-artifacts-body">
+    <div className="project-artifacts-bundle-bar" role="status">
+      <span className="project-artifacts-meta">
+        {locale === 'en'
+          ? `ZIP bundle checklist: ${bundleSelection.items.length} selected`
+          : `工作区 ZIP 清单已选 ${bundleSelection.items.length} 项`}
+      </span>
+      {onOpenBundle ? (
+        <button
+          className={bundleSelection.items.length > 0 ? 'button primary' : 'button outline'}
+          type="button"
+          data-project-artifacts-open-bundle
+          onClick={onOpenBundle}
+        >
+          {locale === 'en'
+            ? `Go to ZIP Export (${bundleSelection.items.length})`
+            : `前往查看并下载 ZIP（${bundleSelection.items.length} 项）`}
+        </button>
+      ) : (
+        <a className="button outline" href="#workspace-bundle">
+          {locale === 'en'
+            ? `Go to ZIP Export (${bundleSelection.items.length})`
+            : `前往查看并下载 ZIP（${bundleSelection.items.length} 项）`}
+        </a>
+      )}
+    </div>
     <div className="project-artifacts-filters">
       <label className="field" htmlFor={`${id}-kind`}>
         <span>成果来源</span>

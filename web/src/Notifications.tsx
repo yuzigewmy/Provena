@@ -9,7 +9,7 @@ import {
 import type { NotificationPage, PushConfig, TaskNotification } from './notificationApi'
 import { ProjectDate } from './ProjectDetails'
 import { taskStatusLabels } from './tasks'
-import { t, unreadCountLabel, useLocale } from './i18n'
+import { pushSubscriptionCountLabel, t, unreadCountLabel, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 import './notifications.css'
 
@@ -115,6 +115,9 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
     return () => controller.abort()
   }, [open, swSupported])
 
+  const pushActionController = useRef<AbortController | null>(null)
+  useEffect(() => () => pushActionController.current?.abort(), [])
+
   async function ensureServiceWorkerRegistration() {
     const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' })
     setSwRegistered(true)
@@ -122,20 +125,26 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
   }
 
   async function handleRegisterServiceWorker() {
-    if (!swSupported || pushBusy) return
+    if (!swSupported || pushActionController.current) return
+    const controller = new AbortController()
+    pushActionController.current = controller
     setPushError('')
     setPushBusy(true)
     try {
       await ensureServiceWorkerRegistration()
     } catch {
-      setPushError('注册后台服务（/sw.js）失败，可继续使用站内通知。')
+      if (!controller.signal.aborted) setPushError('注册后台服务（/sw.js）失败，可继续使用站内通知。')
     } finally {
-      setPushBusy(false)
+      if (pushActionController.current === controller) pushActionController.current = null
+      if (!controller.signal.aborted) setPushBusy(false)
     }
   }
 
   async function handleToggleBackgroundPush() {
-    if (!swSupported || pushBusy) return
+    if (!swSupported || pushActionController.current) return
+    const controller = new AbortController()
+    pushActionController.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
     setPushError('')
     setPushBusy(true)
     try {
@@ -143,21 +152,25 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
         const reg = await navigator.serviceWorker.getRegistration('/')
         const existing = reg && 'pushManager' in reg ? await reg.pushManager.getSubscription() : null
         if (existing) await existing.unsubscribe()
-        const receipt = await unregisterPushSubscription(pushEndpoint)
+        const receipt = await unregisterPushSubscription(pushEndpoint, signal)
+        if (controller.signal.aborted) return
         setPushEndpoint('')
         setPushConfig((current) => current ? { ...current, subscriptionCount: receipt.subscriptionCount } : current)
         return
       }
       const reg = await ensureServiceWorkerRegistration()
+      if (controller.signal.aborted) return
       if (!pushManagerSupported || !pushConfig?.vapidConfigured || !pushConfig.publicKey) {
         return
       }
       const perm = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission
+      if (controller.signal.aborted) return
       setPermission(perm)
       if (perm !== 'granted') {
         return
       }
       const readyReg = await navigator.serviceWorker.ready
+      if (controller.signal.aborted) return
       const activeReg = readyReg ?? reg
       let sub = await activeReg.pushManager.getSubscription()
       if (!sub) {
@@ -166,19 +179,29 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
           applicationServerKey: urlBase64ToUint8Array(pushConfig.publicKey),
         })
       }
+      if (controller.signal.aborted) return
       const serialized = sub.toJSON()
       const p256dh = serialized.keys?.p256dh ?? ''
       const auth = serialized.keys?.auth ?? ''
       if (!sub.endpoint || !p256dh || !auth) {
         throw new Error('浏览器未返回完整的推送订阅密钥。')
       }
-      await registerPushSubscription({ endpoint: sub.endpoint, p256dh, auth })
+      await registerPushSubscription({ endpoint: sub.endpoint, p256dh, auth }, signal)
+      if (controller.signal.aborted) return
       setPushEndpoint(sub.endpoint)
-      setPushConfig((current) => current ? { ...current, subscriptionCount: current.subscriptionCount + 1 } : current)
+      try {
+        const refreshed = await getPushConfig(signal)
+        if (!controller.signal.aborted) setPushConfig(refreshed)
+      } catch {
+        // Keep current config if immediate refresh fails after successful registration.
+      }
     } catch (cause) {
-      setPushError(cause instanceof Error && cause.message ? cause.message : '后台推送订阅操作失败，可继续使用站内通知。')
+      if (!controller.signal.aborted) {
+        setPushError(cause instanceof Error && cause.message ? cause.message : '后台推送订阅操作失败，可继续使用站内通知。')
+      }
     } finally {
-      setPushBusy(false)
+      if (pushActionController.current === controller) pushActionController.current = null
+      if (!controller.signal.aborted) setPushBusy(false)
     }
   }
 
@@ -347,7 +370,7 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
                   : pushEndpoint
                     ? `${t(locale, 'notifications.pushSwReady')} ${t(locale, 'notifications.pushSubscribed')}`
                     : `${swRegistered ? t(locale, 'notifications.pushSwReady') : t(locale, 'notifications.pushSwIdle')} ${t(locale, 'notifications.pushUnsubscribed')}`}
-            {pushConfig ? `（已登记 ${pushConfig.subscriptionCount} 个订阅）` : ''}
+            {pushConfig ? pushSubscriptionCountLabel(locale, pushConfig.subscriptionCount) : ''}
           </p>
           {swSupported && permission !== 'denied' && (
             pushConfig?.vapidConfigured && pushManagerSupported ? (
