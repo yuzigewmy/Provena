@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -14,9 +15,10 @@ import (
 )
 
 const (
-	maxStructuredArchiveEntries = 100
-	maxStructuredArchiveScan    = 5000
-	maxStructuredCodeLines      = 200
+	maxStructuredArchiveEntries    = 100
+	maxStructuredArchiveScan       = 5000
+	maxStructuredZIPDirectoryBytes = 8 << 20
+	maxStructuredCodeLines         = 200
 )
 
 var errStructuredPreviewUnsupported = errors.New("material does not support structured preview")
@@ -97,13 +99,77 @@ func inspectArchiveEntryPath(raw string, isDir bool) (cleanPath string, blocked 
 	return normalized, false, ""
 }
 
+func validateStructuredZIPDirectory(file io.ReaderAt, size int64) error {
+	const (
+		eocdMinLen      = 22
+		eocdMaxComment  = 65535
+		eocdSig         = 0x06054b50
+		zip64LocatorLen = 20
+		zip64LocatorSig = 0x07064b50
+		zip64EOCDLen    = 56
+		zip64EOCDSig    = 0x06064b50
+	)
+	if size < eocdMinLen {
+		return errStructuredPreviewUnsupported
+	}
+	readLen := min(size, int64(eocdMinLen+eocdMaxComment))
+	buf := make([]byte, readLen)
+	if _, err := file.ReadAt(buf, size-readLen); err != nil {
+		return errStructuredPreviewUnsupported
+	}
+	eocdIdx := -1
+	for i := len(buf) - eocdMinLen; i >= 0; i-- {
+		if binary.LittleEndian.Uint32(buf[i:i+4]) != eocdSig {
+			continue
+		}
+		commentLen := int(binary.LittleEndian.Uint16(buf[i+20 : i+22]))
+		if i+eocdMinLen+commentLen == len(buf) {
+			eocdIdx = i
+			break
+		}
+	}
+	if eocdIdx < 0 {
+		return errStructuredPreviewUnsupported
+	}
+	records := uint64(binary.LittleEndian.Uint16(buf[eocdIdx+10 : eocdIdx+12]))
+	cdSize := uint64(binary.LittleEndian.Uint32(buf[eocdIdx+12 : eocdIdx+16]))
+	eocdOffset := size - readLen + int64(eocdIdx)
+	if eocdOffset >= zip64LocatorLen {
+		var loc [zip64LocatorLen]byte
+		if _, err := file.ReadAt(loc[:], eocdOffset-zip64LocatorLen); err == nil &&
+			binary.LittleEndian.Uint32(loc[0:4]) == zip64LocatorSig {
+			z64Offset := int64(binary.LittleEndian.Uint64(loc[8:16]))
+			if z64Offset < 0 || z64Offset > size-zip64EOCDLen {
+				return errStructuredPreviewUnsupported
+			}
+			var z64 [zip64EOCDLen]byte
+			if _, err := file.ReadAt(z64[:], z64Offset); err != nil ||
+				binary.LittleEndian.Uint32(z64[0:4]) != zip64EOCDSig {
+				return errStructuredPreviewUnsupported
+			}
+			records = binary.LittleEndian.Uint64(z64[32:40])
+			cdSize = binary.LittleEndian.Uint64(z64[40:48])
+		}
+	}
+	if records > maxStructuredArchiveScan || cdSize > maxStructuredZIPDirectoryBytes {
+		return errStructuredPreviewUnsupported
+	}
+	return nil
+}
+
 func previewZIPStructured(file *os.File) (MaterialStructuredPreview, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return MaterialStructuredPreview{}, err
 	}
+	if err := validateStructuredZIPDirectory(file, info.Size()); err != nil {
+		return MaterialStructuredPreview{}, err
+	}
 	reader, err := zip.NewReader(file, info.Size())
 	if err != nil {
+		return MaterialStructuredPreview{}, errStructuredPreviewUnsupported
+	}
+	if len(reader.File) > maxStructuredArchiveScan {
 		return MaterialStructuredPreview{}, errStructuredPreviewUnsupported
 	}
 	result := MaterialStructuredPreview{

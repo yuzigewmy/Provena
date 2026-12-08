@@ -278,6 +278,43 @@ assert len(doc.tables) == 2
 		if err != nil {
 			t.Fatalf("export with large metadata failed: %v", err)
 		}
+
+		// P2-10: Literal {{author}} and {{body}} inside Title must neither chain-expand nor hijack body insertion.
+		chainOut, err := ExportWithOptions(ctx, python, markdown, Options{
+			Preset:       PresetThesis,
+			TemplatePath: tplPath,
+			Meta: Meta{
+				Title:    "关于 {{author}} 与 {{body}} 的模板研究",
+				Author:   "李明",
+				Date:     "2026-12-08",
+				Abstract: "测试 {{title}} 不应二次展开。",
+			},
+		})
+		if err != nil {
+			t.Fatalf("export with placeholder-like metadata failed: %v", err)
+		}
+		const verifyNoChain = `
+from io import BytesIO
+import sys
+from docx import Document
+
+doc = Document(BytesIO(sys.stdin.buffer.read()))
+texts = [p.text for p in doc.paragraphs]
+assert any('题目：关于 {{author}} 与 {{body}} 的模板研究' in t for t in texts), texts
+assert any('摘要：测试 {{title}} 不应二次展开。' in t for t in texts), texts
+assert doc.tables[0].cell(0, 1).text == '李明'
+# Body must be inserted at the template's original {{body}} slot after 摘要, not inside 题目.
+title_idx = next(i for i, t in enumerate(texts) if '题目：' in t)
+abstract_idx = next(i for i, t in enumerate(texts) if '摘要：' in t)
+body_idx = next(i for i, t in enumerate(texts) if '研究正文标题' in t)
+assert title_idx < abstract_idx < body_idx, (title_idx, abstract_idx, body_idx, texts)
+`
+		checkNoChain := exec.CommandContext(ctx, python, "-I", "-B", "-c", verifyNoChain)
+		checkNoChain.Env = pythonEnvironment(os.Environ())
+		checkNoChain.Stdin = bytes.NewReader(chainOut)
+		if log, err := checkNoChain.CombinedOutput(); err != nil {
+			t.Fatalf("verify non-recursive placeholder substitution: %v\n%s", err, log)
+		}
 		if len(bigOutput) == 0 {
 			t.Fatal("export with large metadata returned empty bytes")
 		}
