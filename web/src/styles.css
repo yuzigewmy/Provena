@@ -1018,6 +1018,7 @@ textarea[readonly] {
   padding-block-start: 0;
   border-block-start: none;
 }
+.conversation-portal-host { display: contents; }
 
 /* Project Properties Summary Grid */
 .project-detail { display: contents; }

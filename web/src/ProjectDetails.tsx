@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ChatIcon, CloseIcon, DiagramIcon, LabIcon, ManuscriptIcon, MaterialsIcon,
   OverviewIcon, SettingsIcon, SparkleIcon, WorkflowIcon,
@@ -168,7 +169,7 @@ export function ProjectDetails({
   reviewLink?: ReviewLink
   copilotOpen?: boolean
   onToggleCopilot?: () => void
-  requestedTab?: { tab: ProjectDomainTab; seq: number }
+  requestedTab?: { projectId: string; tab: ProjectDomainTab; seq: number }
   onUpdated: (project: Project) => void
   onDeleted?: (projectId: string) => void
 }) {
@@ -210,8 +211,10 @@ export function ProjectDetails({
   }, [workflowRunLink, taskLink, reviewLink])
 
   useEffect(() => {
-    if (requestedTab) selectTab(requestedTab.tab, { pushHistory: true })
-  }, [requestedTab, selectTab])
+    if (requestedTab && requestedTab.projectId === projectId) {
+      selectTab(requestedTab.tab, { pushHistory: true })
+    }
+  }, [requestedTab, projectId, selectTab])
 
   useEffect(() => {
     function syncTabFromUrl() {
@@ -359,6 +362,29 @@ export function ProjectDetails({
     return () => controller.abort()
   }, [projectId, retry])
 
+  const [conversationHost] = useState(() => {
+    const el = document.createElement('div')
+    el.className = 'conversation-portal-host'
+    return el
+  })
+  const conversationTabSlotRef = useRef<HTMLDivElement>(null)
+  const copilotSlotRef = useRef<HTMLDivElement>(null)
+  const ready = detail.kind === 'ready'
+  const effectiveTab: ProjectDomainTab = activeTab === 'workflow' && !hasWorkflow ? 'overview' : activeTab
+  const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
+
+  useLayoutEffect(() => {
+    if (!ready) return
+    const target = showDockedCopilot ? copilotSlotRef.current : conversationTabSlotRef.current
+    if (target && conversationHost.parentNode !== target) {
+      target.appendChild(conversationHost)
+    }
+  }, [ready, showDockedCopilot, conversationHost])
+
+  useEffect(() => () => {
+    conversationHost.remove()
+  }, [conversationHost])
+
   if (detail.kind === 'loading') {
     return (
       <div className="project-tab-body">
@@ -384,9 +410,6 @@ export function ProjectDetails({
     || project.templateId === 'full_research' || project.templateId === 'chinese_paper'
     || project.templateId === 'humanities_paper' || project.templateId === 'thesis'
     || project.templateId === 'existing_materials'
-
-  const effectiveTab: ProjectDomainTab = activeTab === 'workflow' && !hasWorkflow ? 'overview' : activeTab
-  const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
 
   const tabs: Array<{ id: ProjectDomainTab; label: string; icon: typeof OverviewIcon; badge?: number }> = [
     { id: 'overview', label: t(locale, 'tab.overview'), icon: OverviewIcon },
@@ -562,9 +585,9 @@ export function ProjectDetails({
             )}
           </div>
 
-          {/* 7. Full-Width Conversation Tab (mounted when not docked in right copilot pane) */}
+          {/* 7. Full-Width Conversation Tab (single persistent Conversation instance reparented via portal) */}
           <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'conversation'}>
-            {!showDockedCopilot && conversationElement}
+            <div className="conversation-portal-host" ref={conversationTabSlotRef} />
           </div>
 
           {/* 8. Project Administration & Settings */}
@@ -601,11 +624,10 @@ export function ProjectDetails({
               </button>
             )}
           </header>
-          <div className="copilot-pane-body">
-            {conversationElement}
-          </div>
+          <div className="copilot-pane-body" ref={copilotSlotRef} />
         </aside>
       )}
+      {createPortal(conversationElement, conversationHost)}
     </div>
   )
 }

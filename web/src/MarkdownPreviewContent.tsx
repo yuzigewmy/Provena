@@ -1,5 +1,6 @@
 import { renderToString } from 'katex'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import 'katex/dist/katex.min.css'
 
@@ -22,8 +23,9 @@ export default function MarkdownPreviewContent({ content, projectId }: { content
     <Markdown
       skipHtml
       urlTransform={transformPreviewUrl}
-      remarkPlugins={[remarkMath]}
+      remarkPlugins={[remarkGfm, remarkMath]}
       components={{
+        table: ({ children }) => <div className="markdown-preview-table-wrap"><table>{children}</table></div>,
         code: ({ className, children }) => {
           if (typeof children === 'string') {
             const classes = className?.split(/\s+/) ?? []

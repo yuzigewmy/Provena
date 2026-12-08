@@ -120,7 +120,7 @@ function Workbench() {
   const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
-  const [requestedTab, setRequestedTab] = useState<{ tab: ProjectDomainTab; seq: number } | undefined>()
+  const [requestedTab, setRequestedTab] = useState<{ projectId: string; tab: ProjectDomainTab; seq: number } | undefined>()
   const list = useProjectList()
   const preferences = useWorkbenchPreferences()
   const heading = useRef<HTMLHeadingElement>(null)
@@ -145,6 +145,7 @@ function Workbench() {
     const next = selectedFromUrl()
     if (sameSelection(next, selection)) return
     setSystemSection(null)
+    setRequestedTab(undefined)
     focusOnNavigate.current = true
     setSelection(next)
   })
@@ -164,6 +165,7 @@ function Workbench() {
 
   function navigate(projectId: string | null, nextTarget?: ProjectTarget) {
     setSystemSection(null)
+    setRequestedTab(undefined)
     const next = { projectId, target: nextTarget }
     if (!sameSelection(next, selectedFromUrl())) window.history.pushState(null, '', projectUrl(projectId, nextTarget))
     else if (!nextTarget) {
@@ -195,8 +197,8 @@ function Workbench() {
     })
   }
 
-  function openSystem(section: SystemSection) {
-    const opening = systemSection !== section
+  function openSystem(section: SystemSection, options?: { forceOpen?: boolean }) {
+    const opening = options?.forceOpen ? true : systemSection !== section
     setSystemSection(opening ? section : null)
     if (!opening) return
     window.setTimeout(() => {
@@ -213,11 +215,12 @@ function Workbench() {
 
   function handleQuickNavigate(quick: AssistantQuickTarget) {
     if (quick === 'components') {
-      openSystem('components')
+      openSystem('components', { forceOpen: true })
       return
     }
     setSystemSection(null)
-    setRequestedTab((prev) => ({ tab: quick, seq: (prev?.seq ?? 0) + 1 }))
+    if (selectedId === null) return
+    setRequestedTab((prev) => ({ projectId: selectedId, tab: quick, seq: (prev?.seq ?? 0) + 1 }))
   }
 
   const locale = preferences.language
