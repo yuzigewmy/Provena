@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -13,7 +14,27 @@ import (
 	"unicode"
 )
 
-var paperHeading = regexp.MustCompile(`^#{1,6}\s+(.+)$`)
+var (
+	paperHeading      = regexp.MustCompile(`^#{1,6}\s+(.+)$`)
+	paperHeadingLevel = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
+	figureRefPattern  = regexp.MustCompile(`(?:图[ \t]*|Figure[ \t]+|Fig\.[ \t]*)([0-9]+)`)
+	tableRefPattern   = regexp.MustCompile(`(?:表[ \t]*|Table[ \t]+)([0-9]+)`)
+)
+
+var overclaimPhrases = []struct {
+	needle string
+	label  string
+}{
+	{needle: "首次证明", label: "绝对化表述「首次证明」"},
+	{needle: "彻底解决", label: "绝对化表述「彻底解决」"},
+	{needle: "完全证明", label: "绝对化表述「完全证明」"},
+	{needle: "100% 有效", label: "绝对化表述「100% 有效」"},
+	{needle: "100%有效", label: "绝对化表述「100%有效」"},
+	{needle: "毫无疑问", label: "绝对化表述「毫无疑问」"},
+	{needle: "proves beyond doubt", label: "绝对化表述「proves beyond doubt」"},
+	{needle: "completely solves", label: "绝对化表述「completely solves」"},
+	{needle: "first to prove", label: "绝对化表述「first to prove」"},
+}
 
 // 图与 Figure 同类，表与 Table 另一类。中文标识后的空格可选，英文标识后至少一个空格。
 // 冒号或中文冒号可紧接标题；句点必须先有空格或制表符。标题去掉空白后必须非空。前导零不改变编号。
@@ -68,16 +89,17 @@ type paperCheckStats struct {
 }
 
 type paperCheckReport struct {
-	SourceVersionID string                 `json:"sourceVersionId,omitempty"`
-	SourcePath      string                 `json:"sourcePath,omitempty"`
-	SourceSHA256    string                 `json:"sourceSha256"`
-	Stage           string                 `json:"stage"`
-	Summary         string                 `json:"summary"`
-	Markdown        string                 `json:"markdown"`
-	Stats           paperCheckStats        `json:"stats"`
-	Sections        []paperCheckSection    `json:"sections"`
-	Citations       paperCheckCitations    `json:"citations"`
-	Diagnostics     []paperCheckDiagnostic `json:"diagnostics"`
+	SourceVersionID string                     `json:"sourceVersionId,omitempty"`
+	SourcePath      string                     `json:"sourcePath,omitempty"`
+	SourceSHA256    string                     `json:"sourceSha256"`
+	Stage           string                     `json:"stage"`
+	Summary         string                     `json:"summary"`
+	Markdown        string                     `json:"markdown"`
+	Stats           paperCheckStats            `json:"stats"`
+	Sections        []paperCheckSection        `json:"sections"`
+	Citations       paperCheckCitations        `json:"citations"`
+	ClaimLedger     *projectClaimLedgerSummary `json:"claimLedger,omitempty"`
+	Diagnostics     []paperCheckDiagnostic     `json:"diagnostics"`
 }
 
 // fenceLine 识别行首至少三个连续的反引号或波浪号。
@@ -259,6 +281,10 @@ func paperCheckDetailed(source string, stage string, validCiteKeys map[string]bo
 }
 
 func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys map[string]bool, links []manuscriptEvidenceLink) paperCheckReport {
+	return paperCheckDetailedWithEvidenceAndLedger(source, stage, validCiteKeys, links, nil)
+}
+
+func paperCheckDetailedWithEvidenceAndLedger(source string, stage string, validCiteKeys map[string]bool, links []manuscriptEvidenceLink, ledger *projectClaimLedgerSummary) paperCheckReport {
 	normalizedStage, ok := normalizeCheckStage(stage)
 	if !ok {
 		normalizedStage = "final"
@@ -287,7 +313,19 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 
 	var placeholders []int
 	seenCaption := map[paperCaptionKey]int{}
+	referencedCaption := map[paperCaptionKey]bool{}
 	var duplicateCaptions []paperCaptionDup
+	type headingJump struct {
+		line int
+		prev int
+		curr int
+	}
+	var headingJumps []headingJump
+	type overclaimHit struct {
+		line  int
+		label string
+	}
+	var overclaimHits []overclaimHit
 	matchedCiteSet := map[string]bool{}
 	missingCiteSet := map[string]bool{}
 	type citeMiss struct {
@@ -298,6 +336,7 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 
 	var fenceMarker byte
 	var fenceLen int
+	var prevHeadingLevel int
 	var chineseChars, englishWords int
 	lines := strings.Split(source, "\n")
 
@@ -324,18 +363,34 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 		}
 		englishWords += len(englishWordPattern.FindAllString(raw, -1))
 
-		if match := paperHeading.FindStringSubmatch(line); match != nil && !strings.HasPrefix(line, "# ") {
-			title := strings.ToLower(match[1])
-			for i := range sectionDefs {
-				for _, alias := range sectionDefs[i].aliases {
-					if sectionDefs[i].line == 0 && strings.Contains(title, alias) {
-						sectionDefs[i].line = index + 1
+		if match := paperHeadingLevel.FindStringSubmatch(line); match != nil {
+			level := len(match[1])
+			if prevHeadingLevel > 0 && level > prevHeadingLevel+1 && len(headingJumps) < 20 {
+				headingJumps = append(headingJumps, headingJump{line: index + 1, prev: prevHeadingLevel, curr: level})
+			}
+			prevHeadingLevel = level
+			if level >= 2 {
+				title := strings.ToLower(match[2])
+				for i := range sectionDefs {
+					for _, alias := range sectionDefs[i].aliases {
+						if sectionDefs[i].line == 0 && strings.Contains(title, alias) {
+							sectionDefs[i].line = index + 1
+						}
 					}
 				}
 			}
 		}
 		if len(placeholders) < 30 && (strings.Contains(line, "待补") || strings.Contains(line, "TODO")) {
 			placeholders = append(placeholders, index+1)
+		}
+		if (normalizedStage == "draft" || normalizedStage == "final") && len(overclaimHits) < 20 {
+			lowerLine := strings.ToLower(line)
+			for _, phrase := range overclaimPhrases {
+				if strings.Contains(lowerLine, phrase.needle) {
+					overclaimHits = append(overclaimHits, overclaimHit{line: index + 1, label: phrase.label})
+					break
+				}
+			}
 		}
 
 		for _, key := range extractCitationKeysFromLine(line) {
@@ -349,25 +404,36 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 			}
 		}
 
-		if strings.HasPrefix(line, ">") {
-			continue
-		}
-		key, captionOK := paperCaptionOf(line)
-		if !captionOK {
-			continue
-		}
-		if first, exists := seenCaption[key]; exists {
-			if len(duplicateCaptions) < 20 {
-				duplicateCaptions = append(duplicateCaptions, paperCaptionDup{
-					kind:  key.kind,
-					num:   key.num,
-					first: first,
-					again: index + 1,
-				})
+		isCaptionLine := false
+		if !strings.HasPrefix(line, ">") {
+			if key, captionOK := paperCaptionOf(line); captionOK {
+				isCaptionLine = true
+				if first, exists := seenCaption[key]; exists {
+					if len(duplicateCaptions) < 20 {
+						duplicateCaptions = append(duplicateCaptions, paperCaptionDup{
+							kind:  key.kind,
+							num:   key.num,
+							first: first,
+							again: index + 1,
+						})
+					}
+				} else {
+					seenCaption[key] = index + 1
+				}
 			}
-			continue
 		}
-		seenCaption[key] = index + 1
+		if !isCaptionLine {
+			for _, m := range figureRefPattern.FindAllStringSubmatch(line, -1) {
+				if n, ok := paperCaptionValue(m[1]); ok {
+					referencedCaption[paperCaptionKey{kind: "图", num: n}] = true
+				}
+			}
+			for _, m := range tableRefPattern.FindAllStringSubmatch(line, -1) {
+				if n, ok := paperCaptionValue(m[1]); ok {
+					referencedCaption[paperCaptionKey{kind: "表", num: n}] = true
+				}
+			}
+		}
 	}
 
 	sectionRequired := func(def struct {
@@ -441,6 +507,62 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 			Message:  fmt.Sprintf("重复图表编号：%s %d（初次第 %d 行，重复第 %d 行）。", dup.kind, dup.num, dup.first, dup.again),
 		})
 	}
+	for _, kind := range []string{"图", "表"} {
+		nums := make([]int, 0)
+		for k := range seenCaption {
+			if k.kind == kind {
+				nums = append(nums, k.num)
+			}
+		}
+		slices.Sort(nums)
+		if len(nums) > 0 {
+			expected := 1
+			gapSeverity := "warning"
+			if normalizedStage == "plan" {
+				gapSeverity = "info"
+			}
+			for _, num := range nums {
+				lineNum := seenCaption[paperCaptionKey{kind: kind, num: num}]
+				if num > expected {
+					missingRange := fmt.Sprintf("%d", expected)
+					if num-1 > expected {
+						missingRange = fmt.Sprintf("%d–%d", expected, num-1)
+					}
+					diagnostics = append(diagnostics, paperCheckDiagnostic{
+						Line:     lineNum,
+						Severity: gapSeverity,
+						Rule:     "caption_sequence_gap",
+						Message:  fmt.Sprintf("%s编号跳号：第 %d 行出现 %s %d，缺少 %s %s。", kind, lineNum, kind, num, kind, missingRange),
+					})
+				}
+				expected = num + 1
+			}
+			for _, num := range nums {
+				key := paperCaptionKey{kind: kind, num: num}
+				if !referencedCaption[key] {
+					lineNum := seenCaption[key]
+					diagnostics = append(diagnostics, paperCheckDiagnostic{
+						Line:     lineNum,
+						Severity: "info",
+						Rule:     "caption_unreferenced",
+						Message:  fmt.Sprintf("孤儿图表提醒：第 %d 行定义了 %s %d，但正文未检测到对应引用。", lineNum, kind, num),
+					})
+				}
+			}
+		}
+	}
+	for _, jump := range headingJumps {
+		sev := "warning"
+		if normalizedStage == "plan" {
+			sev = "info"
+		}
+		diagnostics = append(diagnostics, paperCheckDiagnostic{
+			Line:     jump.line,
+			Severity: sev,
+			Rule:     "heading_level_jump",
+			Message:  fmt.Sprintf("第 %d 行标题层级跳跃（由 H%d 直接跳至 H%d），建议保持连续层级以确保目录与 Word/LaTeX 导出正确。", jump.line, jump.prev, jump.curr),
+		})
+	}
 	for _, miss := range missingCiteHits {
 		diagnostics = append(diagnostics, paperCheckDiagnostic{
 			Line:     miss.line,
@@ -448,6 +570,36 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 			Rule:     "citation_missing",
 			Message:  fmt.Sprintf("第 %d 行引用键「%s」未在项目文献库登记。", miss.line, miss.key),
 		})
+	}
+	for _, hit := range overclaimHits {
+		diagnostics = append(diagnostics, paperCheckDiagnostic{
+			Line:     hit.line,
+			Severity: "info",
+			Rule:     "overclaim_warning",
+			Message:  fmt.Sprintf("第 %d 行包含%s，请核对是否已附样本条件与适用边界，避免超出证据范围。", hit.line, hit.label),
+		})
+	}
+	if ledger != nil {
+		for _, issue := range ledger.Issues {
+			sev := "warning"
+			if normalizedStage == "final" {
+				sev = "error"
+			}
+			diagnostics = append(diagnostics, paperCheckDiagnostic{
+				Line:     1,
+				Severity: sev,
+				Rule:     "claim_ledger_unverified",
+				Message:  issue.Message,
+			})
+		}
+		if normalizedStage == "final" && ledger.Pending > 0 {
+			diagnostics = append(diagnostics, paperCheckDiagnostic{
+				Line:     1,
+				Severity: "warning",
+				Rule:     "claim_ledger_pending",
+				Message:  fmt.Sprintf("主张-证据账本（%s）仍有 %d 条「待证」主张，终稿前请核对是否已补齐证据或降级措辞。", ledger.Path, ledger.Pending),
+			})
+		}
 	}
 	if normalizedStage == "final" && chineseChars+englishWords < 100 {
 		diagnostics = append(diagnostics, paperCheckDiagnostic{
@@ -535,6 +687,10 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 	if len(missing) > 0 {
 		fmt.Fprintf(&md, "- 未登记引用键：%s。\n", strings.Join(missing, "、"))
 	}
+	if ledger != nil {
+		fmt.Fprintf(&md, "- 主张-证据账本（%s）：共 %d 条（已证 %d / 待证 %d / 部分成立 %d / 已推翻 %d）。\n",
+			ledger.Path, ledger.Total, ledger.Verified, ledger.Pending, ledger.Partial, ledger.Refuted)
+	}
 	for _, d := range diagnostics {
 		fmt.Fprintf(&md, "- [%s] 第 %d 行（%s）：%s\n", d.Severity, d.Line, d.Rule, d.Message)
 	}
@@ -551,6 +707,7 @@ func paperCheckDetailedWithEvidence(source string, stage string, validCiteKeys m
 		},
 		Sections:    sections,
 		Citations:   paperCheckCitations{Matched: matched, Missing: missing},
+		ClaimLedger: ledger,
 		Diagnostics: diagnostics,
 	}
 }
@@ -608,7 +765,12 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "read manuscript evidence for paper check", err)
 		return
 	}
-	report := paperCheckDetailedWithEvidence(doc.Content, stage, validCiteKeys, links)
+	var ledger *projectClaimLedgerSummary
+	if tx, txErr := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); txErr == nil {
+		ledger, _ = s.readProjectClaimLedger(ctx, tx, projectID)
+		_ = tx.Rollback()
+	}
+	report := paperCheckDetailedWithEvidenceAndLedger(doc.Content, stage, validCiteKeys, links, ledger)
 	report.SourceVersionID = file.VersionID
 	report.SourcePath = file.Path
 	writeJSON(w, http.StatusOK, report)

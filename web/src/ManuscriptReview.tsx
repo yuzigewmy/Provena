@@ -13,6 +13,27 @@ const reviewDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeS
 const pollInterval = 2_000
 const targetLimit = 200
 
+type ReviewPerspective = {
+  id: string
+  label: string
+  prefix: string
+  hint: string
+}
+
+const reviewPerspectives: readonly ReviewPerspective[] = [
+  { id: 'general', label: '综合盲审', prefix: '', hint: '按一般学术规范综合评估研究问题、方法、证据与结论。' },
+  { id: 'method', label: '方法与统计', prefix: '[视角:方法与统计] ', hint: '专查实验/对照设计、样本偏差、数据泄露与数值口径一致性。' },
+  { id: 'literature', label: '文献与贡献', prefix: '[视角:文献与贡献] ', hint: '专查文献脉络遗漏、基线时效性与创新边界是否越界。' },
+  { id: 'logic', label: '逻辑与叙事', prefix: '[视角:逻辑与叙事] ', hint: '专查问题—方法—证据—结论断层，反对为平滑而稀释主张。' },
+  { id: 'redteam', label: '红队证伪', prefix: '[视角:红队证伪] ', hint: '寻找最可能导致拒稿的 3 个替代解释与反例，提出最小补救检验。' },
+]
+
+const triPerspectivePrefixes = [
+  '[视角:方法与统计] ',
+  '[视角:文献与贡献] ',
+  '[视角:逻辑与叙事] ',
+] as const
+
 type Review = {
   reviewId: string
   target: string
@@ -29,7 +50,7 @@ type Review = {
 
 type ReviewPage = { items: Review[]; nextCursor?: string; modelConfigured: boolean }
 type Selection = { id: string; active: boolean }
-type ReviewAction = 'create' | 'retry'
+type ReviewAction = 'create' | 'retry' | 'batch'
 type RetryAttempt = { reviewId: string; requestId: string; expectedRevision: number }
 
 type Props = {
@@ -128,10 +149,12 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
   const [detailError, setDetailError] = useState('')
   const [pollError, setPollError] = useState('')
   const [target, setTarget] = useState('')
+  const [perspectiveId, setPerspectiveId] = useState('general')
   const [pending, setPending] = useState<ReviewAction>()
   const [actionError, setActionError] = useState<{ action: ReviewAction; message: string }>()
   const [retryConflict, setRetryConflict] = useState<string>()
   const [applyingFinding, setApplyingFinding] = useState(false)
+  const activePerspective = reviewPerspectives.find((item) => item.id === perspectiveId) ?? reviewPerspectives[0]
   const findingActions = revisionActions && {
     ...revisionActions,
     disabled: revisionActions.disabled || dirty || loadingDetail || !!pending || applyingFinding,
@@ -289,35 +312,138 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     }
   }
 
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const cleaned = target.trim()
-    if (!cleaned || Array.from(cleaned).length > targetLimit || /\p{Cc}/u.test(cleaned)) {
-      setActionError({ action: 'create', message: '请输入一行投稿目标，最多 200 个字符。' })
-      return
-    }
-    void submitReview({ target: cleaned })
+  function composeTarget(rawTarget: string, prefix: string) {
+    const cleaned = rawTarget.trim()
+    if (!prefix || cleaned.startsWith('[视角:') || cleaned.startsWith('[Perspective:')) return cleaned
+    return `${prefix}${cleaned}`
   }
 
+  function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fullTarget = composeTarget(target, activePerspective.prefix)
+    if (!fullTarget || Array.from(fullTarget).length > targetLimit || /\p{Cc}/u.test(fullTarget)) {
+      setActionError({ action: 'create', message: '请输入一行投稿目标，含视角前缀最多 200 个字符。' })
+      return
+    }
+    void submitReview({ target: fullTarget })
+  }
+
+  async function submitTriPerspectiveBlindReview() {
+    if (mutation.current || !configured || applyingFinding || dirty) return
+    const cleaned = target.trim().replace(/^\[(?:视角|Perspective):[^\]]+\]\s*/u, '')
+    if (!cleaned || /\p{Cc}/u.test(cleaned)) {
+      setActionError({ action: 'create', message: '请先输入投稿目标，再一键发起三视角独立盲审。' })
+      return
+    }
+    const targets = triPerspectivePrefixes.map((prefix) => `${prefix}${cleaned}`)
+    if (targets.some((item) => Array.from(item).length > targetLimit)) {
+      setActionError({ action: 'create', message: '投稿目标过长，请缩短至 185 个字符以内再发起三视角盲审。' })
+      return
+    }
+    const controller = new AbortController()
+    mutation.current = controller
+    setPending('batch')
+    setActionError(undefined)
+    try {
+      const created: Review[] = []
+      for (const itemTarget of targets) {
+        const review = await request(route, (value): value is Review => isReview(value, sourceSha256), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: itemTarget }),
+          signal: requestSignal(controller),
+        })
+        if (controller.signal.aborted) return
+        created.push(review)
+      }
+      setTarget('')
+      setReviews((current) => mergeReviews(current, created))
+      if (created.length > 0) showReview(created[0].reviewId, isActive(created[0]))
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setActionError({ action: 'create', message: errorMessage(error) })
+      if (error instanceof ProjectApiError && error.code === 'MODEL_UNAVAILABLE') setConfigured(false)
+    } finally {
+      mutation.current = null
+      if (!controller.signal.aborted) setPending(undefined)
+    }
+  }
+
+  const completedWithMajor = reviews
+    .filter((review) => review.status === 'SUCCEEDED' && (review.findings?.some((f) => f.severity === 'major') ?? false))
+    .map((review) => ({
+      review,
+      majors: (review.findings ?? []).filter((f) => f.severity === 'major'),
+    }))
+
   return <section className="workspace-history" aria-labelledby={`${id}-heading`}>
-    <strong id={`${id}-heading`}>投稿模拟评审</strong>
+    <strong id={`${id}-heading`}>投稿模拟评审（支持多视角隔离盲审）</strong>
     <form className="field" onSubmit={create}>
+      <div className="workspace-perspective-bar" role="group" aria-label="选择审稿视角">
+        {reviewPerspectives.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="workspace-perspective-pill"
+            aria-pressed={perspectiveId === item.id}
+            disabled={!!pending}
+            onClick={() => setPerspectiveId(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <p className="workspace-note">{activePerspective.hint}</p>
       <label htmlFor={`${id}-target`}>投稿目标</label>
       <div className="workspace-create-row">
         <input id={`${id}-target`} type="text" value={target} required maxLength={targetLimit * 2}
+          placeholder="例如 IEEE TNNLS / 计算机学报 / 学位盲审"
           readOnly={!!pending} aria-describedby={`${id}-disclosure`} onChange={(event) => {
             setTarget(event.target.value)
             if (actionError?.action === 'create') setActionError(undefined)
           }} />
         <button className="button outline" type="submit" disabled={dirty || !configured || !!pending || applyingFinding || !target.trim()}>
-          {pending === 'create' ? '正在提交…' : '提交模拟评审'}
+          {pending === 'create' ? '正在提交…' : perspectiveId === 'general' ? '提交模拟评审' : `提交「${activePerspective.label}」`}
+        </button>
+        <button
+          className="button outline"
+          type="button"
+          disabled={dirty || !configured || !!pending || applyingFinding || !target.trim()}
+          title="在同一固定版本上分别以独立上下文发起方法与统计、文献与贡献、逻辑与叙事三份盲审"
+          onClick={() => void submitTriPerspectiveBlindReview()}
+        >
+          {pending === 'batch' ? '正在批量入队…' : '一键三视角盲审'}
         </button>
       </div>
-      <p className="workspace-note" id={`${id}-disclosure`}>提交或重试会将此版已保存的稿件和投稿目标发送给模型。</p>
+      <p className="workspace-note" id={`${id}-disclosure`}>提交或重试会将此版已保存的稿件和投稿目标发送给模型；不同视角彼此隔离上下文，避免相互污染。</p>
       {dirty && <p className="workspace-note">请先保存稿件修改，再提交评审。</p>}
       {configured === false && <p className="workspace-note">配置模型后可提交评审。</p>}
       {actionError?.action === 'create' && <p className="form-error" role="alert">{actionError.message}</p>}
     </form>
+    {completedWithMajor.length >= 2 && (
+      <div className="workspace-cross-review" aria-label="多视角 Major 问题汇总">
+        <p className="workspace-note">
+          <strong>同版本多视角主要问题汇总</strong>（已加载 {completedWithMajor.length} 份含 major 意见的评审，建议优先由研究者人工拍板取舍）：
+        </p>
+        <ul className="workspace-diagnostic-list" role="list">
+          {completedWithMajor.flatMap(({ review, majors }) =>
+            majors.slice(0, 3).map((finding) => (
+              <li key={`${review.reviewId}-${finding.number}`} data-severity="error">
+                <button
+                  type="button"
+                  className="button outline workspace-line-jump"
+                  onClick={() => showReview(review.reviewId, false)}
+                >
+                  第 {finding.line} 行
+                </button>
+                <span className="workspace-diag-rule">{review.target}</span>
+                <span>{finding.finding}</span>
+              </li>
+            )),
+          )}
+        </ul>
+      </div>
+    )}
     {reviews.length > 0 && <ul className="workspace-list" role="list" aria-label="此版本的评审记录">
       {reviews.map((review) => <li key={review.reviewId}>
         <button className="workspace-row" type="button" aria-pressed={selection?.id === review.reviewId}

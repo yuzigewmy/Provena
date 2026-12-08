@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -154,7 +155,17 @@ func (s *Store) saveWordVariant(cacheKey string, rec wordVariantRecord, body []b
 		if err := errors.Join(writeErr, closeErr); err != nil {
 			return err
 		}
-		return os.Rename(tmp.Name(), destination)
+		var renameErr error
+		for attempt := 0; attempt < 5; attempt++ {
+			if renameErr = os.Rename(tmp.Name(), destination); renameErr == nil {
+				return nil
+			}
+			if existing, rerr := os.ReadFile(destination); rerr == nil && bytes.Equal(existing, data) {
+				return nil
+			}
+			time.Sleep(time.Duration(attempt+1) * 5 * time.Millisecond)
+		}
+		return renameErr
 	}
 	if err := writeFile(filepath.Join(dir, cacheKey+".docx"), body); err != nil {
 		return err

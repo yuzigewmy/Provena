@@ -189,7 +189,17 @@ func writeDocxPagesCacheFile(destination string, data []byte) error {
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), destination)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if renameErr = os.Rename(tmp.Name(), destination); renameErr == nil {
+			return nil
+		}
+		if existing, rerr := os.ReadFile(destination); rerr == nil && bytes.Equal(existing, data) {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 5 * time.Millisecond)
+	}
+	return renameErr
 }
 
 // countPDFPages counts real PDF pages in pure Go by parsing /Type /Page objects

@@ -203,7 +203,7 @@ func TestDocxPaginationRenderCacheRangeAndIsolation(t *testing.T) {
 		var sofficeStub string
 		if runtime.GOOS == "windows" {
 			sofficeStub = filepath.Join(fixtureDir, "soffice.cmd")
-			script := fmt.Sprintf("@echo off\r\necho %%* | findstr /C:\"-env:UserInstallation=\" >nul || exit /b 4\r\necho %%* | findstr /C:\"--headless\" >nul || exit /b 2\r\necho %%* | findstr /C:\"--convert-to\" >nul || exit /b 3\r\ncopy /Y %q \"%%~6\\input.pdf\" >nul\r\nexit /b 0\r\n", fixturePDF)
+			script := fmt.Sprintf("@echo off\r\nsetlocal enabledelayedexpansion\r\necho %%* | findstr /C:\"-env:UserInstallation=\" >nul || exit /b 4\r\necho %%* | findstr /C:\"--headless\" >nul || exit /b 2\r\necho %%* | findstr /C:\"--convert-to\" >nul || exit /b 3\r\nset \"OUTDIR=\"\r\n:loop\r\nif \"%%~1\"==\"\" goto done\r\nif \"%%~1\"==\"--outdir\" (\r\n  set \"OUTDIR=%%~2\"\r\n  goto done\r\n)\r\nshift\r\ngoto loop\r\n:done\r\nif \"%%OUTDIR%%\"==\"\" exit /b 5\r\ncopy /Y %q \"%%OUTDIR%%\\input.pdf\" >nul\r\nexit /b 0\r\n", fixturePDF)
 			if err := os.WriteFile(sofficeStub, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

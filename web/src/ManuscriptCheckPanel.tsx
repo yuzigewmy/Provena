@@ -3,6 +3,7 @@ import { errorMessage, request } from './projects'
 import type { Document } from './workspace'
 
 type CheckStage = 'plan' | 'draft' | 'final'
+type SeverityFilter = 'all' | 'error' | 'warning' | 'info'
 
 const checkStages: ReadonlyArray<readonly [CheckStage, string]> = [
   ['plan', '规划'],
@@ -14,6 +15,22 @@ const severityLabels: Record<string, string> = {
   error: '错误',
   warning: '警告',
   info: '提示',
+}
+
+const ruleLabels: Record<string, string> = {
+  section_missing: '缺少章节',
+  placeholder: '待补标记',
+  duplicate_caption: '重复题注',
+  caption_sequence_gap: '图号跳号',
+  caption_unreferenced: '孤儿图表',
+  heading_level_jump: '标题跳级',
+  citation_missing: '未登记引文',
+  length_short: '篇幅偏短',
+  overclaim_warning: '过强断言',
+  evidence_source_changed: '来源换版',
+  evidence_number_mismatch: '数值不符',
+  claim_ledger_unverified: '账本缺证据',
+  claim_ledger_pending: '账本待证',
 }
 
 interface PaperCheckSection {
@@ -28,6 +45,16 @@ interface PaperCheckDiagnostic {
   severity: string
   rule: string
   message: string
+}
+
+interface PaperCheckClaimLedger {
+  path: string
+  total: number
+  verified: number
+  pending: number
+  partial: number
+  refuted: number
+  unverifiedEvidenceCount: number
 }
 
 interface PaperCheckReport {
@@ -47,6 +74,7 @@ interface PaperCheckReport {
     matched: string[]
     missing: string[]
   }
+  claimLedger?: PaperCheckClaimLedger
   diagnostics: PaperCheckDiagnostic[]
 }
 
@@ -67,6 +95,7 @@ export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
 }) {
   const id = useId()
   const [stage, setStage] = useState<CheckStage>('final')
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [report, setReport] = useState<PaperCheckReport>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -150,23 +179,51 @@ export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
           {report.citations.missing.length > 0 && <>（{report.citations.missing.join('、')}）</>}
         </p>
       )}
+      {report.claimLedger && (
+        <p className="workspace-note workspace-ledger-strip">
+          主张-证据账本（<code>{report.claimLedger.path}</code>）：共 {report.claimLedger.total} 条（已证 {report.claimLedger.verified} / 待证 {report.claimLedger.pending} / 部分成立 {report.claimLedger.partial} / 已推翻 {report.claimLedger.refuted}）
+        </p>
+      )}
       {report.diagnostics.length === 0 ? (
         <p className="workspace-note">当前阶段未发现结构或引用异常。</p>
       ) : (
-        <ul className="workspace-diagnostic-list" role="list" aria-label="稿件检查诊断">
-          {report.diagnostics.map((diag, idx) => (
-            <li key={`${diag.rule}-${diag.line}-${idx}`} data-severity={diag.severity}>
-              <button className="button outline workspace-line-jump" type="button"
-                onClick={() => onJumpToLine(diag.line)}>
-                第 {diag.line} 行
+        <>
+          <div className="workspace-perspective-bar" role="group" aria-label="按严重级别筛选诊断">
+            {([
+              ['all', `全部 (${report.diagnostics.length})`],
+              ['error', `错误 (${report.diagnostics.filter((d) => d.severity === 'error').length})`],
+              ['warning', `警告 (${report.diagnostics.filter((d) => d.severity === 'warning').length})`],
+              ['info', `提示 (${report.diagnostics.filter((d) => d.severity === 'info').length})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className="workspace-perspective-pill"
+                aria-pressed={severityFilter === key}
+                onClick={() => setSeverityFilter(key)}
+              >
+                {label}
               </button>
-              <span className="workspace-diag-severity" data-severity={diag.severity}>
-                {severityLabels[diag.severity] ?? diag.severity}
-              </span>
-              <span>{diag.message}</span>
-            </li>
-          ))}
-        </ul>
+            ))}
+          </div>
+          <ul className="workspace-diagnostic-list" role="list" aria-label="稿件检查诊断">
+            {report.diagnostics
+              .filter((diag) => severityFilter === 'all' || diag.severity === severityFilter)
+              .map((diag, idx) => (
+                <li key={`${diag.rule}-${diag.line}-${idx}`} data-severity={diag.severity}>
+                  <button className="button outline workspace-line-jump" type="button"
+                    onClick={() => onJumpToLine(diag.line)}>
+                    第 {diag.line} 行
+                  </button>
+                  <span className="workspace-diag-severity" data-severity={diag.severity}>
+                    {severityLabels[diag.severity] ?? diag.severity}
+                  </span>
+                  <span className="workspace-diag-rule">{ruleLabels[diag.rule] ?? diag.rule}</span>
+                  <span>{diag.message}</span>
+                </li>
+              ))}
+          </ul>
+        </>
       )}
     </div>}
   </section>
