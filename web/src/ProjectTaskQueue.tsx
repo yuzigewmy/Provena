@@ -41,9 +41,11 @@ export function ProjectTaskQueue({ projectId, onStopped }: { projectId: string; 
     const controller = new AbortController()
     read.current = controller
     let timer: number | undefined
+    let inFlight = false
 
     async function poll() {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || inFlight) return
+      inFlight = true
       let interval = idleInterval
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
@@ -61,15 +63,32 @@ export function ProjectTaskQueue({ projectId, onStopped }: { projectId: string; 
       } catch (error) {
         if (!controller.signal.aborted) setReadError(errorMessage(error))
       } finally {
+        inFlight = false
         if (!controller.signal.aborted) {
           setRefreshing(false)
-          timer = window.setTimeout(poll, interval)
+          if (!document.hidden) {
+            timer = window.setTimeout(poll, interval)
+          }
         }
       }
     }
 
+    function onVisibilityChange() {
+      if (controller.signal.aborted) return
+      if (document.hidden) {
+        window.clearTimeout(timer)
+        timer = undefined
+      } else if (!inFlight) {
+        window.clearTimeout(timer)
+        timer = undefined
+        void poll()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
     void poll()
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       window.clearTimeout(timer)
       controller.abort()
     }

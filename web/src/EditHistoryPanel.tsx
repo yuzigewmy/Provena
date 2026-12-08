@@ -146,7 +146,7 @@ export function EditHistoryPanel({ projectId, onUndone }: {
   }, [projectId, open, appliedPath, statusFilter, reloadTick])
 
   async function runUndo(item: EditHistoryItem, force: boolean) {
-    if (undoingId) return
+    if (activeUndo.current) return
     const controller = new AbortController()
     activeUndo.current = controller
     setUndoingId(item.editId)
@@ -169,7 +169,7 @@ export function EditHistoryPanel({ projectId, onUndone }: {
         setError(errorMessage(cause))
       }
     } finally {
-      activeUndo.current = null
+      if (activeUndo.current === controller) activeUndo.current = null
       if (!controller.signal.aborted) setUndoingId(null)
     }
   }

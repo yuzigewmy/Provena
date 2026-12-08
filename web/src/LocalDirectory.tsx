@@ -30,11 +30,13 @@ async function fileDigest(file: File, signal: AbortSignal): Promise<string> {
 const entryLimit = 500
 const previewLimit = 64 * 1024
 
+class LocalDirectoryLimitError extends Error {}
+
 async function readFolder(chain: Directory[], signal: AbortSignal): Promise<Folder> {
   const entries: Entry[] = []
   for await (const entry of chain[chain.length - 1].values()) {
     signal.throwIfAborted()
-    if (entries.length === entryLimit) throw new Error('此层目录超过 500 项，请直接选择较小的子目录。')
+    if (entries.length === entryLimit) throw new LocalDirectoryLimitError('此层目录超过 500 项，请直接选择较小的子目录。')
     entries.push(entry)
   }
   entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name, 'zh-CN') : a.kind === 'directory' ? -1 : 1)
@@ -82,8 +84,12 @@ export function LocalDirectory({ projectId, onImported }: { projectId: string; o
       await action(controller.signal)
     } catch (cause) {
       if (controller.signal.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) return
-      setError(cause instanceof DOMException && (cause.name === 'NotAllowedError' || cause.name === 'NotFoundError' || cause.name === 'NotReadableError')
-        ? accessError : errorMessage(cause))
+      if (cause instanceof LocalDirectoryLimitError) {
+        setError(cause.message)
+      } else {
+        setError(cause instanceof DOMException && (cause.name === 'NotAllowedError' || cause.name === 'NotFoundError' || cause.name === 'NotReadableError')
+          ? accessError : errorMessage(cause))
+      }
     } finally {
       active.current = null
       if (!controller.signal.aborted) setBusy(false)

@@ -29,17 +29,19 @@ function mergeRun(items: ScriptRun[], updated: ScriptRun) {
   return items.map((item) => item.runId === updated.runId ? updated : item)
 }
 
-export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
+export function RestrictedScriptPanel({ projectId, linkedRunId: linkedRunIdProp, onArtifactPublished }: {
   projectId: string
+  linkedRunId?: string
   onArtifactPublished?: (path: string) => void
 }) {
   const locale = useLocale()
   const id = useId()
-  const [linkedRunId] = useState(() => {
+  const [urlLinkedRunId] = useState(() => {
     if (typeof window === 'undefined') return null
     const query = new URLSearchParams(window.location.search)
     return query.get('project') === projectId ? query.get('scriptRun') : null
   })
+  const linkedRunId = linkedRunIdProp || urlLinkedRunId
   const [open, setOpen] = useState(Boolean(linkedRunId))
   const [configured, setConfigured] = useState(false)
   const [limits, setLimits] = useState<ScriptRunLimits>()
@@ -120,26 +122,63 @@ export function RestrictedScriptPanel({ projectId, onArtifactPublished }: {
   }, [open, loadAll])
 
   useEffect(() => {
+    if (!linkedRunId) return
+    hasFocusedLinkedRun.current = false
+    setOpen(true)
+  }, [linkedRunId])
+
+  useEffect(() => {
     if (!open || !hasLinkedRun || hasFocusedLinkedRun.current) return
     const card = linkedRunCard.current
     if (!card) return
     hasFocusedLinkedRun.current = true
     card.scrollIntoView({ block: 'nearest' })
     card.focus({ preventScroll: true })
-  }, [open, hasLinkedRun])
+  }, [open, hasLinkedRun, linkedRunId])
 
   useEffect(() => {
     if (!open || !activeRun) return
     const controller = new AbortController()
-    const timer = window.setInterval(() => {
-      void getScriptRun(projectId, activeRun.runId, controller.signal).then((updated) => {
+    const runId = activeRun.runId
+    let timer: number | undefined
+    let inFlight = false
+
+    async function poll() {
+      if (controller.signal.aborted || inFlight) return
+      inFlight = true
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+        const updated = await getScriptRun(projectId, runId, signal)
         if (!controller.signal.aborted) setRuns((current) => mergeRun(current, updated))
-      }).catch(() => {
+      } catch {
         // Keep polling on transient read failures until the user closes or refreshes.
-      })
-    }, 500)
+      } finally {
+        inFlight = false
+        if (!controller.signal.aborted && !document.hidden) {
+          timer = window.setTimeout(poll, 500)
+        }
+      }
+    }
+
+    function onVisibilityChange() {
+      if (controller.signal.aborted) return
+      if (document.hidden) {
+        window.clearTimeout(timer)
+        timer = undefined
+      } else if (!inFlight) {
+        window.clearTimeout(timer)
+        timer = undefined
+        void poll()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (!document.hidden) {
+      timer = window.setTimeout(poll, 500)
+    }
     return () => {
-      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.clearTimeout(timer)
       controller.abort()
     }
   }, [open, projectId, activeRun?.runId])
