@@ -107,7 +107,7 @@ function downloadBlob(blob: Blob, filename: string) {
   window.document.body.appendChild(link)
   link.click()
   link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 function base64ToBlob(encoded: string, mimeType: string) {

@@ -66,12 +66,13 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
 
   useEffect(() => {
     const controller = new AbortController()
-    request(route, isWordStatus, { signal: controller.signal }).then((value) => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
+    request(route, isWordStatus, { signal }).then((value) => {
       if (!controller.signal.aborted) setStatus(value)
     }).catch((err: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(err))
     })
-    void listMaterials(projectId, controller.signal).then((page) => {
+    void listMaterials(projectId, signal).then((page) => {
       if (controller.signal.aborted) return
       const docxTemplates = page.items.filter((item) => item.format === 'word' || /\.docx$/i.test(item.name))
       setTemplates(docxTemplates)
@@ -88,6 +89,7 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)])
     setBusy(true)
     setError('')
     try {
@@ -102,14 +104,14 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal,
       })
       if (!controller.signal.aborted) setStatus({ configured: true, file })
     } catch (err) {
       if (!controller.signal.aborted) setError(errorMessage(err))
     } finally {
+      if (active.current === controller) active.current = null
       if (!controller.signal.aborted) setBusy(false)
-      active.current = null
     }
   }
 

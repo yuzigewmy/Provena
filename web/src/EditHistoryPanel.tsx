@@ -79,11 +79,13 @@ function listEditHistory(
   projectId: string,
   filters: { path: string; status: string },
   signal: AbortSignal,
+  offset = 0,
 ) {
   const params = new URLSearchParams()
   if (filters.path) params.set('path', filters.path)
   if (filters.status) params.set('status', filters.status)
   params.set('limit', '50')
+  if (offset > 0) params.set('offset', String(offset))
   return request(
     `/api/v1/projects/${encodeURIComponent(projectId)}/edit-history?${params}`,
     isEditHistoryPage,
@@ -120,23 +122,35 @@ export function EditHistoryPanel({ projectId, onUndone }: {
   const [appliedPath, setAppliedPath] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [items, setItems] = useState<EditHistoryItem[]>([])
+  const [hasMore, setHasMore] = useState(false)
   const [error, setError] = useState('')
   const [undoingId, setUndoingId] = useState<string | null>(null)
   const [forceConfirmId, setForceConfirmId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const activeUndo = useRef<AbortController | null>(null)
+  const activeLoadMore = useRef<AbortController | null>(null)
 
-  useEffect(() => () => activeUndo.current?.abort(), [])
+  useEffect(() => () => {
+    activeUndo.current?.abort()
+    activeLoadMore.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (!open) return
+    activeLoadMore.current?.abort()
+    activeLoadMore.current = null
+    setLoadingMore(false)
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
     setLoading(true)
     setError('')
-    void listEditHistory(projectId, { path: appliedPath, status: statusFilter }, signal).then((page) => {
-      if (!controller.signal.aborted) setItems(page.items)
+    void listEditHistory(projectId, { path: appliedPath, status: statusFilter }, signal, 0).then((page) => {
+      if (!controller.signal.aborted) {
+        setItems(page.items)
+        setHasMore(page.hasMore)
+      }
     }).catch((cause) => {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     }).finally(() => {
@@ -144,6 +158,30 @@ export function EditHistoryPanel({ projectId, onUndone }: {
     })
     return () => controller.abort()
   }, [projectId, open, appliedPath, statusFilter, reloadTick])
+
+  async function loadMore() {
+    if (loading || loadingMore || !hasMore || activeLoadMore.current) return
+    const controller = new AbortController()
+    activeLoadMore.current = controller
+    setLoadingMore(true)
+    setError('')
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
+      const page = await listEditHistory(projectId, { path: appliedPath, status: statusFilter }, signal, items.length)
+      if (!controller.signal.aborted) {
+        setItems((current) => {
+          const seen = new Set(current.map((item) => item.editId))
+          return [...current, ...page.items.filter((item) => !seen.has(item.editId))]
+        })
+        setHasMore(page.hasMore)
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(errorMessage(cause))
+    } finally {
+      if (activeLoadMore.current === controller) activeLoadMore.current = null
+      if (!controller.signal.aborted) setLoadingMore(false)
+    }
+  }
 
   async function runUndo(item: EditHistoryItem, force: boolean) {
     if (activeUndo.current) return
@@ -273,6 +311,18 @@ export function EditHistoryPanel({ projectId, onUndone }: {
               </li>
             ))}
           </ul>
+        )}
+        {hasMore && (
+          <div className="workspace-actions">
+            <button
+              className="button outline"
+              type="button"
+              disabled={loading || loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {loadingMore ? '正在加载更多…' : '加载更多历史记录'}
+            </button>
+          </div>
         )}
       </div>
     </details>

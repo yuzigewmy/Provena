@@ -11,6 +11,7 @@ import { ProjectDate } from './ProjectDetails'
 import { taskStatusLabels } from './tasks'
 import { pushSubscriptionCountLabel, t, unreadCountLabel, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
+import { isAssistantMuted } from './WorkbenchAssistant'
 import './notifications.css'
 
 const pollInterval = 5_000
@@ -219,6 +220,7 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
     if (previous !== undefined && id <= previous) return
     newest.current = id
     if (previous === undefined) return
+    if (isAssistantMuted()) return
     const item = page.items.find(candidate => !candidate.read && /^\d+$/.test(candidate.notificationId)
       && BigInt(candidate.notificationId) > previous)
     if (!item) return
