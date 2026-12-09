@@ -102,9 +102,28 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 		}
 		switch action {
 		case "import_host":
-			writeError(w, http.StatusForbidden, "HOST_ISOLATION_ENFORCED", ccswitch.ErrHostIsolationEnforced.Error())
+			count, err := bridge.CCSwitch.ImportFromHostDB(r.Context())
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "CCSWITCH_IMPORT_FAILED", err.Error())
+				return
+			}
+			profiles, _ := bridge.CCSwitch.ListProfiles(r.Context())
+			writeJSON(w, http.StatusOK, map[string]any{
+				"imported":   count,
+				"hostStatus": sanitizeHostDBStatus(bridge.CCSwitch.HostStatus(r.Context())),
+				"profiles":   profiles,
+			})
 		case "set_shared_host":
-			writeError(w, http.StatusForbidden, "HOST_ISOLATION_ENFORCED", ccswitch.ErrHostIsolationEnforced.Error())
+			enabled := body.SharedMode != nil && *body.SharedMode
+			if err := bridge.CCSwitch.SetSharedHostMode(r.Context(), enabled); err != nil {
+				writeError(w, http.StatusBadRequest, "CCSWITCH_SHARED_FAILED", err.Error())
+				return
+			}
+			profiles, _ := bridge.CCSwitch.ListProfiles(r.Context())
+			writeJSON(w, http.StatusOK, map[string]any{
+				"hostStatus": sanitizeHostDBStatus(bridge.CCSwitch.HostStatus(r.Context())),
+				"profiles":   profiles,
+			})
 		case "probe":
 			resolved, err := bridge.CCSwitch.ResolveProfile(r.Context(), body.ProfileID, body.AppType)
 			if err != nil {
@@ -467,11 +486,14 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 func sanitizeHostDBStatus(st ccswitch.HostDBStatus) ccswitch.HostDBStatus {
 	st.Isolated = true
 	st.ProvenaDir = ".provena"
-	st.HostPath = ""
-	st.HostExists = false
-	st.HostProfiles = 0
-	st.SharedMode = false
-	st.ActiveDBPath = ".provena/cc-switch/cc-switch.db"
+	if st.HostPath != "" {
+		st.HostPath = "~/.cc-switch/cc-switch.db"
+	}
+	if st.SharedMode {
+		st.ActiveDBPath = "~/.cc-switch/cc-switch.db (只读共享) + .provena/cc-switch/cc-switch.db"
+	} else {
+		st.ActiveDBPath = ".provena/cc-switch/cc-switch.db"
+	}
 	return st
 }
 

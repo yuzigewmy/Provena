@@ -1490,7 +1490,7 @@ type Runtime interface {
 │   │   ├── claude-cli/             # 内置 Claude Code CLI 完整包
 │   │   ├── codex-cli/              # 内置对应平台/架构的 Codex CLI 原生二进制
 │   │   └── cc-switch/              # 内置 CC-Switch CLI（可选；同时内置原生 Go SQLite 引擎）
-│   ├── cc-switch/cc-switch.db      # Provena 独立供应商档案库（禁止共享宿主机 ~/.cc-switch）
+│   ├── cc-switch/cc-switch.db      # Provena 独立供应商档案库（支持以 mode=ro+query_only 只读导入/共享本机 ~/.cc-switch）
 │   ├── homes/                      # Provena 专属隔离 HOME（独立 OAuth 凭据与默认配置）
 │   │   ├── claude/                 # 仅作用于内置 claude-cli，绝不触碰 ~/.claude
 │   │   ├── codex/                  # 仅作用于内置 codex-cli，绝不触碰 ~/.codex
@@ -1755,7 +1755,7 @@ type Runtime interface {
 <tr>
 <td><code>/api/v1/ccswitch/profiles</code></td>
 <td><code>GET</code> / <code>POST</code> / <code>DELETE</code></td>
-<td>列出/维护 <code>.provena/cc-switch/cc-switch.db</code> 独立供应商档案与连通性探测（严格禁止共享或读取宿主机 <code>~/.cc-switch</code>）</td>
+<td>列出/维护 <code>.provena/cc-switch/cc-switch.db</code> 独立供应商档案与连通性探测；支持以严格只读（<code>mode=ro</code> + <code>query_only=ON</code>）一键导入或只读共享本机 <code>~/.cc-switch/cc-switch.db</code>，所有写入仅落盘 <code>.provena/</code></td>
 </tr>
 <tr>
 <td><code>/api/v1/ccswitch/activate-isolated</code></td>

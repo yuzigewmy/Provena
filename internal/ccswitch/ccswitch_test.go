@@ -2,6 +2,7 @@ package ccswitch
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -90,19 +91,62 @@ func TestStrictProvenaDirectoryIsolationBlocksHostSharingAndHostMutation(t *test
 		}
 	}
 
-	// Host sharing, host import, and host global mutation must all be refused.
-	status := mgr.HostStatus(ctx)
-	if !status.Isolated || status.HostExists || status.SharedMode || status.ActiveDBPath != ".provena/cc-switch/cc-switch.db" {
-		t.Fatalf("unexpected isolated status: %+v", status)
-	}
-	if err := mgr.SetSharedHostMode(ctx, true); !errors.Is(err, ErrHostIsolationEnforced) {
-		t.Fatalf("expected ErrHostIsolationEnforced on SetSharedHostMode(true), got %v", err)
-	}
-	if _, err := mgr.ImportFromHostDB(ctx); !errors.Is(err, ErrHostIsolationEnforced) {
-		t.Fatalf("expected ErrHostIsolationEnforced on ImportFromHostDB, got %v", err)
-	}
+	// Host global mutation must remain permanently blocked.
 	if err := mgr.ActivateHostDefault(ctx, AppClaude, "anthropic-official"); !errors.Is(err, ErrHostIsolationEnforced) {
 		t.Fatalf("expected ErrHostIsolationEnforced on ActivateHostDefault, got %v", err)
+	}
+
+	// Read-only host ~/.cc-switch/cc-switch.db import & shared read-through sync must work
+	// without modifying the host DB file, while all writes stay in .provena/.
+	hostDir := t.TempDir()
+	hostDBPath := filepath.Join(hostDir, "cc-switch.db")
+	hostDB, err := sql.Open("sqlite", hostDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostDB.Exec(ccSwitchSchema); err != nil {
+		t.Fatal(err)
+	}
+	_, err = hostDB.Exec(`INSERT INTO providers (id, app_type, name, settings_config, is_current) VALUES
+		('host-claude', 'claude', 'Host Claude', '{"env":{"ANTHROPIC_BASE_URL":"https://c.example.com","ANTHROPIC_AUTH_TOKEN":"host-claude-secret","ANTHROPIC_MODEL":"claude-sonnet-4-5"}}', 1),
+		('host-codex', 'codex', 'Host Codex', '{"auth":{"OPENAI_API_KEY":"host-codex-secret"},"config":"model_provider = \"openai\"\nmodel = \"gpt-5.2\"\n[model_providers.openai]\nbase_url = \"https://o.example.com/v1\"\nwire_api = \"responses\"\n"}', 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hostDB.Close()
+	beforeStat, err := os.Stat(hostDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.SetHostDBPath(hostDBPath)
+	status := mgr.HostStatus(ctx)
+	if !status.Isolated || !status.HostExists || status.HostProfiles != 2 || status.SharedMode {
+		t.Fatalf("unexpected host status before sync: %+v", status)
+	}
+
+	// Shared read-only mode exposes host profiles alongside .provena profiles without touching host DB.
+	if err := mgr.SetSharedHostMode(ctx, true); err != nil {
+		t.Fatalf("SetSharedHostMode(true) failed: %v", err)
+	}
+	if hc, err := mgr.ResolveProfile(ctx, "host-claude", AppClaude); err != nil || hc.Source != "host-shared-ro" || hc.APIKey != "host-claude-secret" {
+		t.Fatalf("expected shared read-only host-claude, got %+v (%v)", hc, err)
+	}
+	if err := mgr.SetSharedHostMode(ctx, false); err != nil {
+		t.Fatalf("SetSharedHostMode(false) failed: %v", err)
+	}
+
+	// One-click read-only import copies host profiles into .provena/cc-switch/cc-switch.db.
+	imported, err := mgr.ImportFromHostDB(ctx)
+	if err != nil || imported != 2 {
+		t.Fatalf("expected 2 imported profiles, got %d (%v)", imported, err)
+	}
+	if hx, err := mgr.ResolveProfile(ctx, "host-codex", AppCodex); err != nil || hx.Source != "provena-isolated-db" || hx.Model != "gpt-5.2" || hx.APIKey != "host-codex-secret" {
+		t.Fatalf("unexpected imported host-codex in .provena DB: %+v (%v)", hx, err)
+	}
+	afterStat, err := os.Stat(hostDBPath)
+	if err != nil || !afterStat.ModTime().Equal(beforeStat.ModTime()) || afterStat.Size() != beforeStat.Size() {
+		t.Fatalf("host cc-switch.db was unexpectedly mutated! before=%v after=%v", beforeStat.ModTime(), afterStat.ModTime())
 	}
 
 	// ActivateIsolatedDefault writes strictly inside .provena/homes/claude/settings.json.

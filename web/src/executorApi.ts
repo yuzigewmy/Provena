@@ -59,6 +59,7 @@ export interface CCSwitchProfile {
   notes?: string
   category?: string
   icon?: string
+  source?: string
 }
 
 export interface UpsertCCSwitchProfileInput {
@@ -240,6 +241,30 @@ export function deleteCCSwitchProfile(appType: string, profileId: string, signal
   return fetchJson<{ deleted: boolean }>(
     `/api/v1/ccswitch/profiles/${encodeURIComponent(appType)}/${encodeURIComponent(profileId)}`,
     { method: 'DELETE', signal },
+  )
+}
+
+export function importHostCCSwitchProfiles(signal?: AbortSignal) {
+  return fetchJson<{ imported: number; hostStatus: CCSwitchHostStatus; profiles: CCSwitchProfile[] }>(
+    '/api/v1/ccswitch/profiles',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'import_host' }),
+      signal,
+    },
+  )
+}
+
+export function setSharedHostCCSwitchMode(sharedMode: boolean, signal?: AbortSignal) {
+  return fetchJson<{ hostStatus: CCSwitchHostStatus; profiles: CCSwitchProfile[] }>(
+    '/api/v1/ccswitch/profiles',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_shared_host', sharedMode }),
+      signal,
+    },
   )
 }
 

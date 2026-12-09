@@ -26,11 +26,13 @@ const (
 
 	AuthModeAPIKey = "api_key"
 	AuthModeOAuth  = "oauth"
+
+	EnvHostCCSwitchDB = "PROVENA_HOST_CCSWITCH_DB"
 )
 
-// ErrHostIsolationEnforced is returned when any operation attempts to share or
-// mutate host ~/.cc-switch, ~/.claude, or ~/.codex directories.
-var ErrHostIsolationEnforced = errors.New("Provena 内置 codex / claude / cc-switch 已强制物理隔离在 .provena/ 目录内，禁止共享或修改宿主机配置目录")
+// ErrHostIsolationEnforced is returned when any operation attempts to mutate
+// host ~/.cc-switch, ~/.claude, or ~/.codex directories.
+var ErrHostIsolationEnforced = errors.New("Provena 内置 codex / claude / cc-switch 已强制物理隔离在 .provena/ 目录内，禁止修改宿主机配置目录")
 
 const ccSwitchSchema = `
 CREATE TABLE IF NOT EXISTS providers (
@@ -140,13 +142,18 @@ type HostDBStatus struct {
 }
 
 // Manager manages Provena's strictly isolated .provena/cc-switch/cc-switch.db
-// and .provena/homes/{claude,codex,cc-switch} directories.
+// and .provena/homes/{claude,codex,cc-switch} directories, with optional read-only
+// import or read-only live sharing from host ~/.cc-switch/cc-switch.db.
 type Manager struct {
-	mu          sync.RWMutex
-	db          *sql.DB
-	provenaDir  string
-	homesDir    string
-	localDBPath string
+	mu             sync.RWMutex
+	db             *sql.DB
+	provenaDir     string
+	homesDir       string
+	localDBPath    string
+	hostDBPath     string
+	sharedHostMode bool
+	hostMtime      time.Time
+	cachedHost     []ResolvedProfile
 }
 
 // NormalizeProvenaDir guarantees all built-in runtime/config state lives under a .provena directory.
@@ -199,12 +206,40 @@ func Open(rootDir string) (*Manager, error) {
 		provenaDir:  provenaDir,
 		homesDir:    homesDir,
 		localDBPath: dbPath,
+		hostDBPath:  defaultHostCCSwitchDBPath(),
 	}
 	if err := m.seedDefaultTemplates(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	// Restore persisted read-only shared host mode preference if host DB is present.
+	var sharedVal string
+	if err := db.QueryRow(`SELECT value FROM settings WHERE key = 'provena_shared_host_mode'`).Scan(&sharedVal); err == nil && sharedVal == "true" {
+		if info, statErr := os.Stat(m.hostDBPath); statErr == nil && !info.IsDir() {
+			m.sharedHostMode = true
+		}
+	}
 	return m, nil
+}
+
+// SetHostDBPath overrides the read-only host cc-switch.db path (primarily for tests).
+func (m *Manager) SetHostDBPath(path string) {
+	m.mu.Lock()
+	m.hostDBPath = strings.TrimSpace(path)
+	m.hostMtime = time.Time{}
+	m.cachedHost = nil
+	m.mu.Unlock()
+}
+
+func defaultHostCCSwitchDBPath() string {
+	if override := strings.TrimSpace(os.Getenv(EnvHostCCSwitchDB)); override != "" {
+		return override
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".cc-switch", "cc-switch.db")
 }
 
 // ProvenaDir returns the isolated .provena root directory.
@@ -286,29 +321,132 @@ func (m *Manager) seedDefaultTemplates(ctx context.Context) error {
 	return nil
 }
 
-// HostStatus reports strict .provena/ isolation status. It never inspects host ~/.cc-switch.
-func (m *Manager) HostStatus(_ context.Context) HostDBStatus {
-	return HostDBStatus{
+// HostStatus reports Provena's .provena/ isolation status plus read-only detection of
+// host ~/.cc-switch/cc-switch.db for optional one-click import or read-only sharing.
+func (m *Manager) HostStatus(ctx context.Context) HostDBStatus {
+	m.mu.RLock()
+	hostPath := m.hostDBPath
+	shared := m.sharedHostMode
+	m.mu.RUnlock()
+
+	st := HostDBStatus{
 		Isolated:     true,
 		ProvenaDir:   ".provena",
-		HostExists:   false,
-		HostProfiles: 0,
-		SharedMode:   false,
+		HostPath:     hostPath,
+		SharedMode:   shared,
 		ActiveDBPath: ".provena/cc-switch/cc-switch.db",
 	}
-}
-
-// SetSharedHostMode rejects enabling host sharing to preserve strict .provena/ isolation.
-func (m *Manager) SetSharedHostMode(_ context.Context, enabled bool) error {
-	if enabled {
-		return ErrHostIsolationEnforced
+	if shared && hostPath != "" {
+		st.ActiveDBPath = "~/.cc-switch/cc-switch.db (只读共享) + .provena/cc-switch/cc-switch.db"
 	}
-	return nil
+	if hostPath == "" {
+		return st
+	}
+	info, err := os.Stat(hostPath)
+	if err != nil || info.IsDir() {
+		return st
+	}
+	st.HostExists = true
+	st.LastSyncMtime = info.ModTime().UTC().Format(time.RFC3339)
+	if items, err := readProfilesFromSQLiteReadOnly(ctx, hostPath, "host-shared-ro"); err == nil {
+		st.HostProfiles = len(items)
+	}
+	return st
 }
 
-// ImportFromHostDB rejects reading host ~/.cc-switch/cc-switch.db to preserve strict .provena/ isolation.
-func (m *Manager) ImportFromHostDB(_ context.Context) (int, error) {
-	return 0, ErrHostIsolationEnforced
+// SetSharedHostMode toggles read-only live sharing of host ~/.cc-switch/cc-switch.db.
+// Host DB is opened strictly read-only (mode=ro & query_only=ON); all writes still go to .provena/.
+func (m *Manager) SetSharedHostMode(ctx context.Context, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if enabled {
+		if m.hostDBPath == "" {
+			return errors.New("宿主机未配置 ~/.cc-switch/cc-switch.db 路径")
+		}
+		if info, err := os.Stat(m.hostDBPath); err != nil || info.IsDir() {
+			return errors.New("未检测到本机 ~/.cc-switch/cc-switch.db")
+		}
+	}
+	m.sharedHostMode = enabled
+	m.hostMtime = time.Time{}
+	m.cachedHost = nil
+	val := "false"
+	if enabled {
+		val = "true"
+	}
+	_, err := m.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('provena_shared_host_mode', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, val)
+	return err
+}
+
+// ImportFromHostDB opens host ~/.cc-switch/cc-switch.db strictly read-only (mode=ro & query_only=ON)
+// and copies claude/codex provider profiles into Provena's isolated .provena/cc-switch/cc-switch.db.
+func (m *Manager) ImportFromHostDB(ctx context.Context) (int, error) {
+	m.mu.RLock()
+	hostPath := m.hostDBPath
+	m.mu.RUnlock()
+	if hostPath == "" {
+		return 0, errors.New("宿主机 cc-switch.db 路径为空")
+	}
+	if info, err := os.Stat(hostPath); err != nil || info.IsDir() {
+		return 0, errors.New("未检测到本机 ~/.cc-switch/cc-switch.db")
+	}
+	roDB, err := sql.Open("sqlite", sqliteURI(hostPath, "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)"))
+	if err != nil {
+		return 0, err
+	}
+	defer roDB.Close()
+
+	rows, err := roDB.QueryContext(ctx, `SELECT id, app_type, name, settings_config,
+		COALESCE(website_url,''), COALESCE(category,''), COALESCE(created_at,0),
+		COALESCE(sort_index,100), COALESCE(notes,''), COALESCE(meta,'{}'),
+		COALESCE(is_current,0), COALESCE(provider_type,'')
+		FROM providers WHERE lower(app_type) IN ('claude', 'codex')`)
+	if err != nil {
+		return 0, fmt.Errorf("read host cc-switch providers: %w", err)
+	}
+	defer rows.Close()
+
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	imported := 0
+	for rows.Next() {
+		var id, appType, name, settingsCfg, websiteURL, category, notes, meta, providerType string
+		var createdAt, sortIndex int64
+		var isCurrent bool
+		if err := rows.Scan(&id, &appType, &name, &settingsCfg, &websiteURL, &category,
+			&createdAt, &sortIndex, &notes, &meta, &isCurrent, &providerType); err != nil {
+			return 0, err
+		}
+		appType = strings.ToLower(strings.TrimSpace(appType))
+		if _, err := tx.ExecContext(ctx, `INSERT INTO providers
+			(id, app_type, name, settings_config, website_url, category, created_at, sort_index, notes, meta, is_current, provider_type)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id, app_type) DO UPDATE SET
+				name = excluded.name,
+				settings_config = excluded.settings_config,
+				website_url = excluded.website_url,
+				category = excluded.category,
+				notes = excluded.notes,
+				meta = excluded.meta,
+				is_current = excluded.is_current,
+				provider_type = excluded.provider_type`,
+			id, appType, name, settingsCfg, websiteURL, category, createdAt, sortIndex, notes, meta, isCurrent, providerType); err != nil {
+			return 0, err
+		}
+		imported++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return imported, nil
 }
 
 // ListProfiles returns safe public profiles from the active DB (local or shared host with mtime hot-reload).
@@ -486,7 +624,67 @@ func (m *Manager) ActivateHostDefault(_ context.Context, _, _ string) error {
 }
 
 func (m *Manager) listResolved(ctx context.Context) ([]ResolvedProfile, error) {
-	return readProfilesFromDB(ctx, m.db, "provena-isolated-db")
+	localItems, err := readProfilesFromDB(ctx, m.db, "provena-isolated-db")
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.RLock()
+	shared := m.sharedHostMode
+	hostPath := m.hostDBPath
+	lastMtime := m.hostMtime
+	cached := m.cachedHost
+	m.mu.RUnlock()
+
+	if !shared || hostPath == "" {
+		return localItems, nil
+	}
+
+	var hostItems []ResolvedProfile
+	if info, statErr := os.Stat(hostPath); statErr == nil && !info.IsDir() {
+		if !info.ModTime().Equal(lastMtime) || cached == nil {
+			if items, readErr := readProfilesFromSQLiteReadOnly(ctx, hostPath, "host-shared-ro"); readErr == nil {
+				m.mu.Lock()
+				m.hostMtime = info.ModTime()
+				m.cachedHost = items
+				m.mu.Unlock()
+				hostItems = cloneResolved(items)
+			}
+		} else {
+			hostItems = cloneResolved(cached)
+		}
+	}
+	if len(hostItems) == 0 {
+		return localItems, nil
+	}
+	// Present read-only host profiles first, followed by any non-colliding profiles from .provena/cc-switch/cc-switch.db.
+	seen := make(map[string]struct{}, len(hostItems))
+	merged := make([]ResolvedProfile, 0, len(hostItems)+len(localItems))
+	for _, h := range hostItems {
+		seen[h.AppType+":"+h.ID] = struct{}{}
+		merged = append(merged, h)
+	}
+	for _, loc := range localItems {
+		if _, dup := seen[loc.AppType+":"+loc.ID]; !dup {
+			merged = append(merged, loc)
+		}
+	}
+	return merged, nil
+}
+
+func cloneResolved(in []ResolvedProfile) []ResolvedProfile {
+	out := make([]ResolvedProfile, len(in))
+	copy(out, in)
+	return out
+}
+
+func readProfilesFromSQLiteReadOnly(ctx context.Context, dbPath, source string) ([]ResolvedProfile, error) {
+	roDB, err := sql.Open("sqlite", sqliteURI(dbPath, "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)"))
+	if err != nil {
+		return nil, err
+	}
+	defer roDB.Close()
+	return readProfilesFromDB(ctx, roDB, source)
 }
 
 func readProfilesFromDB(ctx context.Context, db *sql.DB, source string) ([]ResolvedProfile, error) {
