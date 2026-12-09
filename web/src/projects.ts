@@ -386,6 +386,36 @@ export interface ProjectExperimentLog {
   finishedAt?: string
 }
 
+export interface ProjectClaimLedgerIssue {
+  line: number
+  claimId: string
+  message: string
+}
+
+export interface ProjectClaimLedgerSummary {
+  path: string
+  versionId: string
+  sha256: string
+  updatedAt: string
+  total: number
+  verified: number
+  pending: number
+  partial: number
+  refuted: number
+  unverifiedEvidenceCount: number
+  issues: ProjectClaimLedgerIssue[]
+}
+
+export interface ProjectMethodologyFile {
+  id: string
+  label: string
+  path: string
+  present: boolean
+  versionId?: string
+  sha256?: string
+  updatedAt?: string
+}
+
 export interface ProjectMemorySummary {
   project: {
     projectId: string
@@ -399,6 +429,8 @@ export interface ProjectMemorySummary {
   }
   reviewDefaults?: CreateProjectReviewOptions
   researchBrief?: ProjectMemoryBrief
+  claimLedger?: ProjectClaimLedgerSummary
+  methodologyFiles?: ProjectMethodologyFile[]
   verifiedCitationCount: number
   completedComparisonCount: number
   latestWorkflow?: ProjectMemoryWorkflow
@@ -450,6 +482,26 @@ function isProjectArchiveImportResult(value: unknown): value is ProjectArchiveIm
     && isNonNegativeInt(value.artifactCount)
 }
 
+function isClaimLedgerSummary(value: unknown): value is ProjectClaimLedgerSummary {
+  return isRecord(value)
+    && typeof value.path === 'string'
+    && isNonNegativeInt(value.total)
+    && isNonNegativeInt(value.verified)
+    && isNonNegativeInt(value.pending)
+    && isNonNegativeInt(value.partial)
+    && isNonNegativeInt(value.refuted)
+    && isNonNegativeInt(value.unverifiedEvidenceCount)
+    && Array.isArray(value.issues)
+}
+
+function isMethodologyFile(value: unknown): value is ProjectMethodologyFile {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.label === 'string'
+    && typeof value.path === 'string'
+    && typeof value.present === 'boolean'
+}
+
 function isProjectMemorySummary(value: unknown): value is ProjectMemorySummary {
   return isRecord(value)
     && isRecord(value.project)
@@ -459,6 +511,8 @@ function isProjectMemorySummary(value: unknown): value is ProjectMemorySummary {
     && isNonNegativeInt(value.verifiedCitationCount)
     && isNonNegativeInt(value.completedComparisonCount)
     && (value.reviewDefaults === undefined || isReviewOptions(value.reviewDefaults))
+    && (value.claimLedger === undefined || isClaimLedgerSummary(value.claimLedger))
+    && (value.methodologyFiles === undefined || (Array.isArray(value.methodologyFiles) && value.methodologyFiles.every(isMethodologyFile)))
     && Array.isArray(value.evidenceChain)
     && Array.isArray(value.affectedClaims)
     && Array.isArray(value.missingEvidenceFiles)

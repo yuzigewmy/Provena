@@ -44,22 +44,22 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-home-light.png" alt="首页与 21 种科研模板画廊（浅色模式）" />
-      <p align="center"><sub><strong>首页与 21 种模板分类画廊</strong> · 纯白画布 + 微灰侧栏 + 三种建项方式</sub></p>
+      <img src="./docs/assets/workbench-home-light.png" alt="首页与 21 种科研模板画廊（天青浅色主题）" />
+      <p align="center"><sub><strong>首页与 21 种模板分类画廊</strong> · 天青渐变主视觉 + 顶部彩色流星特效 + 三种建项方式</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/assets/workbench-project-copilot.png" alt="三栏项目工作台与右侧 AI 协同分栏" />
-      <p align="center"><sub><strong>三栏分域工作台</strong> · 8 大业务分区标签 + 右侧常驻 AI 科研协同分栏</sub></p>
+      <p align="center"><sub><strong>三栏分域工作台</strong> · 8 大业务分区胶囊标签 + 右侧常驻 AI 科研协同分栏</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-manuscript-dark.png" alt="曜石深色模式与稿件工作区" />
-      <p align="center"><sub><strong>曜石深色模式</strong> · 稿件与排版工作区、版本恢复与编辑历史</sub></p>
+      <img src="./docs/assets/workbench-manuscript-dark.png" alt="深海深色模式与稿件工作区" />
+      <p align="center"><sub><strong>深海深色模式</strong> · 稿件与排版工作区、版本恢复与编辑历史</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/assets/workbench-system-components.png" alt="系统配置与 6 项本机外部组件全绿探针" />
-      <p align="center"><sub><strong>环境与系统配置</strong> · 6 项外部组件一键就绪探测（PDF / Word / XeLaTeX / WPS）</sub></p>
+      <img src="./docs/assets/workbench-system-components.png" alt="环境与系统配置及本机外部组件检查" />
+      <p align="center"><sub><strong>环境与系统配置</strong> · 模型连接、计算节点、工作区备份与本机组件一键检查（PDF / Word / XeLaTeX / WPS）</sub></p>
     </td>
   </tr>
 </table>

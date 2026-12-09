@@ -2,52 +2,55 @@
 
 ## Visual Theme & Mood
 
-**Scene**: A researcher at a bright desk under daylight LED lighting spending 3-hour focus blocks reading PDFs, running statistical models, and polishing Word/LaTeX manuscripts — requiring clinical readability, crisp hairline structure, and warm amber-copper focal precision without visual fatigue.
+**Scene**: A researcher at a bright desk under daylight LED lighting spending 3-hour focus blocks reading PDFs, running statistical models, and polishing Word/LaTeX manuscripts — requiring clinical readability, crisp structure, and a calm 天青 / sky-blue focal accent that feels airy without visual fatigue.
 
-- **Color Strategy**: Restrained (pure neutral surfaces + ≤10% amber-copper primary + slate-cobalt secondary accent).
-- **Brand Seed**: `oklch(0.505 0.142 46)` (deep amber-copper, derived from seed-168, WCAG AA white text ≥ 5.1:1).
-- **Default Theme**: Pure Light mode, with a full first-class Obsidian Dark mode (`data-workbench-theme="dark"`).
+- **Color Strategy**: Sky Celadon (天青) — airy sky-tinted canvas + pure white elevated cards + 天蓝 sky-blue primary + 天青 celadon-cyan secondary accent. Brand gradients are reserved for primary CTAs, selected tabs/pills, and hero headers.
+- **Brand Seed**: `oklch(0.555 0.128 234)` (sky blue, WCAG AA white text ≥ 4.5:1).
+- **Brand Gradient**: `linear-gradient(135deg, oklch(0.650 0.120 214), oklch(0.555 0.135 238))` (celadon → sky).
+- **Default Theme**: Light mode, with a full first-class Deep-Sea Dark mode (`data-workbench-theme="dark"`).
 
 ## Color Palette (OKLCH)
 
 ### Light Theme (`:root`)
 | Token | Value | Role |
 |---|---|---|
-| `--bg` | `oklch(1.000 0.000 0)` | Pure white primary workspace canvas |
-| `--bg-subtle` | `oklch(0.972 0.003 250)` | Sidebar rail, toolbar chrome, tab tracks |
+| `--bg` | `oklch(0.982 0.010 225)` | Airy sky-tinted workspace canvas (with soft radial glow) |
+| `--bg-subtle` | `oklch(0.966 0.016 226)` | Sidebar rail, toolbar chrome, tab tracks |
 | `--surface` | `oklch(1.000 0.000 0)` | Cards, editors, inputs, popovers |
-| `--surface-elevated` | `oklch(0.986 0.002 250)` | Nested callouts, code blocks, table headers |
-| `--ink` | `oklch(0.185 0.012 255)` | Primary text (>15:1 on `--bg`) |
-| `--ink-secondary` | `oklch(0.390 0.012 255)` | Secondary prose & labels (>7.5:1) |
-| `--muted` | `oklch(0.505 0.010 255)` | Muted metadata & placeholders (>4.8:1) |
-| `--primary` | `oklch(0.505 0.142 46)` | Primary CTA, active nav indicator, focus ring |
-| `--primary-hover` | `oklch(0.445 0.145 46)` | Primary hover/active fill |
-| `--primary-soft` | `oklch(0.958 0.024 52)` | Selected row, active pill tint |
-| `--primary-border` | `oklch(0.790 0.085 48)` | Active tab/card highlight border |
-| `--accent` | `oklch(0.485 0.135 252)` | Informational links, active badges, secondary highlight |
-| `--accent-soft` | `oklch(0.954 0.022 252)` | Info badge & subtle tint |
-| `--success` / `--success-soft` | `oklch(0.460 0.125 152)` / `oklch(0.952 0.028 152)` | Ready, passed, verified states |
-| `--warning` / `--warning-soft` | `oklch(0.535 0.140 72)` / `oklch(0.962 0.036 78)` | Stale, pending review, caution states |
-| `--error` / `--error-soft` | `oklch(0.505 0.185 26)` / `oklch(0.958 0.030 24)` | Validation errors, conflicts, failed runs |
-| `--line` | `oklch(0.908 0.004 250)` | Hairline structural borders |
-| `--control-line` | `oklch(0.815 0.008 250)` | Interactive control borders |
+| `--surface-elevated` | `oklch(0.980 0.010 225)` | Nested callouts, code blocks, table headers |
+| `--ink` | `oklch(0.225 0.030 242)` | Primary text |
+| `--ink-secondary` | `oklch(0.395 0.032 240)` | Secondary prose & labels |
+| `--muted` | `oklch(0.515 0.028 236)` | Muted metadata & placeholders |
+| `--primary` | `oklch(0.555 0.128 234)` | 天蓝 primary CTA, active nav indicator |
+| `--primary-hover` | `oklch(0.490 0.128 238)` | Primary hover/active fill |
+| `--primary-text` | `oklch(0.495 0.122 238)` | Sky-blue link/icon text |
+| `--primary-soft` | `oklch(0.952 0.032 226)` | Selected row, active pill tint |
+| `--primary-border` | `oklch(0.815 0.072 228)` | Active tab/card highlight border |
+| `--accent` | `oklch(0.530 0.098 205)` | 天青 informational links, running badges |
+| `--accent-soft` | `oklch(0.952 0.032 200)` | Info badge & subtle tint |
+| `--success` / `--success-soft` | `oklch(0.505 0.115 165)` / `oklch(0.955 0.032 165)` | Ready, passed, verified states |
+| `--warning` / `--warning-soft` | `oklch(0.560 0.130 70)` / `oklch(0.965 0.036 80)` | Stale, pending review, caution states |
+| `--error` / `--error-soft` | `oklch(0.525 0.185 22)` / `oklch(0.960 0.028 20)` | Validation errors, conflicts, failed runs |
+| `--line` | `oklch(0.912 0.018 228)` | Hairline structural borders |
+| `--control-line` | `oklch(0.830 0.030 228)` | Interactive control borders |
+| `--focus` | `oklch(0.620 0.135 230)` | Focus ring |
 
 ### Dark Theme (`:root[data-workbench-theme='dark']`)
 | Token | Value | Role |
 |---|---|---|
-| `--bg` | `oklch(0.138 0.004 255)` | Obsidian canvas |
-| `--bg-subtle` | `oklch(0.168 0.005 255)` | Sidebar & topbar chrome |
-| `--surface` | `oklch(0.188 0.006 255)` | Panel & card surfaces |
-| `--surface-elevated` | `oklch(0.222 0.007 255)` | Table headers, code surfaces, hover fills |
-| `--ink` | `oklch(0.945 0.004 255)` | Primary text (>14:1) |
-| `--ink-secondary` | `oklch(0.805 0.006 255)` | Secondary text |
-| `--muted` | `oklch(0.675 0.008 255)` | Metadata (>5.2:1) |
-| `--primary` | `oklch(0.575 0.150 46)` | Saturated primary button fill (white text) |
-| `--primary-text` | `oklch(0.755 0.135 50)` | Readable amber-copper link/icon text on dark bg |
-| `--primary-hover` | `oklch(0.625 0.155 46)` | Primary hover fill |
-| `--primary-soft` | `oklch(0.245 0.036 48)` | Selected row / pill fill |
-| `--accent` / `--accent-soft` | `oklch(0.705 0.135 252)` / `oklch(0.245 0.036 252)` | Links & info pills |
-| `--line` / `--control-line` | `oklch(0.272 0.006 255)` / `oklch(0.365 0.008 255)` | Crisp dark hairlines |
+| `--bg` | `oklch(0.170 0.024 245)` | Deep-sea canvas |
+| `--bg-subtle` | `oklch(0.198 0.027 244)` | Sidebar & topbar chrome |
+| `--surface` | `oklch(0.212 0.028 244)` | Panel & card surfaces |
+| `--surface-elevated` | `oklch(0.242 0.030 243)` | Table headers, code surfaces, hover fills |
+| `--ink` | `oklch(0.950 0.010 230)` | Primary text |
+| `--ink-secondary` | `oklch(0.825 0.016 230)` | Secondary text |
+| `--muted` | `oklch(0.690 0.022 232)` | Metadata |
+| `--primary` | `oklch(0.575 0.125 232)` | Sky-blue primary button fill (white text) |
+| `--primary-text` | `oklch(0.790 0.108 222)` | Readable sky link/icon text on dark bg |
+| `--primary-hover` | `oklch(0.635 0.128 228)` | Primary hover fill |
+| `--primary-soft` | `oklch(0.285 0.052 234)` | Selected row / pill fill |
+| `--accent` / `--accent-soft` | `oklch(0.775 0.100 202)` / `oklch(0.275 0.045 205)` | 天青 links & info pills |
+| `--line` / `--control-line` | `oklch(0.298 0.028 244)` / `oklch(0.405 0.034 240)` | Dark hairlines |
 
 ## Typography
 
@@ -58,20 +61,20 @@
 
 ## Radii, Elevation & Z-Index
 
-- **Radii**: `--radius-sm: 0.3125rem` (5px), `--radius: 0.4375rem` (7px controls), `--radius-md: 0.625rem` (10px panels/cards), `--radius-pill: 999px` (pills/badges). Never ≥32px on cards.
-- **Elevation**: Flat hairline borders (`1px solid var(--line)`) on structural surfaces. Subtle defined shadow (`0 4px 12px oklch(0 0 0 / 0.08)`) ONLY on floating popovers and drawers — never paired with heavy shadows on static cards.
-- **Z-index scale**: `--z-sticky: 20`, `--z-dropdown: 40`, `--z-drawer: 60`, `--z-modal: 80`, `--z-toast: 100`.
+- **Radii**: `--radius-sm: 0.375rem` (6px), `--radius: 0.5rem` (8px controls), `--radius-md: 0.75rem` (12px panels/cards), `--radius-lg: 1rem` (16px hero headers & main cards), `--radius-pill: 999px` (pills, badges, segmented tabs, domain tabs). Never ≥32px on cards.
+- **Elevation**: Hairline borders plus a soft sky-tinted card shadow (`--shadow-card`) on panel cards; `--shadow-card-hover` on interactive template cards; `--shadow-primary` under gradient CTAs and selected pills; `--shadow-popover` only on floating popovers and drawers.
+- **Z-index scale**: `--z-sticky: 20`, `--z-dropdown: 40`, `--z-drawer: 60`, `--z-modal: 80`, `--z-toast: 100`. On phones (≤56rem) the sidebar drawer and its backdrop use `--z-modal` so they always stack above the copilot sheet.
 
 ## Layout Architecture
 
 1. **Three-Pane App Shell (`100dvh` viewport)**
-   - **Left Sidebar (`272px`, collapsible)**: Brand mark, primary "+ 新建项目" CTA, Active/Archived segmented scope switcher, instant search bar, compact project list with template tags & active selection state, and pinned bottom System Utilities rail (`模型连接` / `计算节点` / `工作区备份` / `本机组件`).
-   - **Top Bar (`52px` sticky)**: Sidebar toggle, dynamic breadcrumb (`工作台 / 项目名`), quick theme switch, `中/EN` language toggle, AI Copilot split-pane toggle (when inside a project), and Notification popover button with live unread dot.
+   - **Left Sidebar (`272px`, collapsible, celadon→sky vertical wash)**: Brand mark, primary "+ 新建项目" CTA, Active/Archived segmented scope switcher, instant search bar, compact project list with template tags & active selection state, and pinned bottom System Utilities rail (`模型连接` / `计算节点` / `工作区备份` / `本机组件`).
+   - **Top Bar (`56px` sticky, frosted translucent glass)**: Decorative multi-colour meteor shower canvas behind the controls (palette `--meteor-palette`: sky / celadon / periwinkle / jade / wisteria; `pointer-events: none`, `aria-hidden`, fades out ~4.5rem below the bar, pauses on hidden tabs, hidden under `prefers-reduced-motion`, toggled by the topbar meteor button and persisted in `localStorage`), Sidebar toggle, dynamic breadcrumb (`工作台 / 项目名`), quick theme switch, `中/EN` language toggle, AI Copilot split-pane toggle (when inside a project), and Notification popover button with live unread dot.
    - **Center Main Stage (fluid, `max-width: 1200px` centered inside scroll container)**:
-     - **Home / Create Mode**: Visual 21-template categorized gallery + streamlined creation card + tab switch for "对话草稿建项" & "导入项目归档 ZIP".
+     - **Home / Create Mode**: Gradient hero header + pill segmented tabs + visual 21-template categorized gallery + streamlined creation card + tab switch for "对话草稿建项" & "导入项目归档 ZIP".
      - **System Utility View / Drawer**: Clicking any bottom sidebar utility opens a focused, uncluttered system settings panel with instant return to current project.
-     - **Project Workspace Mode**: Compact project header strip (title, status badge, template tag, revision, quick meta) + horizontal domain tab bar (`总览与记忆` · `自动工作流` · `稿件与排版` · `资料与文献` · `实验与市调` · `图表与成果` · `对话协同` · `项目设置`).
-   - **Right AI Copilot Split Pane (`400px–440px`, optional dock on ≥1200px)**: Keeps `Conversation` live alongside manuscripts, materials, or workflows; gracefully collapses into the `对话协同` tab on smaller viewports without losing conversation state.
+     - **Project Workspace Mode**: Compact project header strip with a soft sky wash (title, status badge, template tag, revision, quick meta) + pill-style domain tab bar (wraps on desktop, horizontally scrolls on phones; with the copilot docked only the active tab keeps its icon so all 8 tabs fit on one row) (`总览与记忆` · `自动工作流` · `稿件与排版` · `资料与文献` · `实验与市调` · `图表与成果` · `对话协同` · `项目设置`).
+   - **Right AI Copilot Split Pane (`400px–440px`, optional dock on ≥1200px)**: Keeps `Conversation` live alongside manuscripts, materials, or workflows; becomes an overlay drawer below 78rem and a full-height sheet with its own close button on phones, without losing conversation state. The pane body keeps extra bottom room so the composer never sits under the floating page assistant.
 
 ## Motion
 

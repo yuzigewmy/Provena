@@ -81,18 +81,122 @@ func reviewSourcesMarkdown(sources []reviewSource) string {
 
 var reviewCitation = regexp.MustCompile(`\[@([^\]\s]+)\]`)
 
+// stripMarkdownCode removes fenced code blocks and inline code spans so that
+// formatting hints such as `[@ref-…]` in outlines do not trigger false positives,
+// while leaving unmatched backticks intact so prose citations cannot bypass checks.
+func stripMarkdownCode(markdown string) string {
+	var out strings.Builder
+	out.Grow(len(markdown))
+	lines := strings.SplitAfter(markdown, "\n")
+	var fenceChar byte
+	var fenceLen int
+	var prose strings.Builder
+	flushProse := func() {
+		if prose.Len() == 0 {
+			return
+		}
+		out.WriteString(stripInlineCodeSpans(prose.String()))
+		prose.Reset()
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		leadingSpaces := len(line) - len(trimmed)
+		if fenceLen == 0 {
+			if leadingSpaces <= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
+				ch := trimmed[0]
+				n := countLeadingByte(trimmed, ch)
+				if ch != '`' || !strings.ContainsRune(trimmed[n:], '`') {
+					flushProse()
+					fenceChar = ch
+					fenceLen = n
+					out.WriteByte('\n')
+					continue
+				}
+			}
+			prose.WriteString(line)
+			continue
+		}
+		if leadingSpaces <= 3 && len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
+			n := countLeadingByte(trimmed, fenceChar)
+			if n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+				fenceChar = 0
+				fenceLen = 0
+			}
+		}
+		out.WriteByte('\n')
+	}
+	flushProse()
+	return out.String()
+}
+
+func countLeadingByte(s string, target byte) int {
+	n := 0
+	for n < len(s) && s[n] == target {
+		n++
+	}
+	return n
+}
+
+func stripInlineCodeSpans(s string) string {
+	if !strings.ContainsRune(s, '`') {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		tickLen := countLeadingByte(s[i:], '`')
+		j := i + tickLen
+		closed := -1
+		for j < len(s) {
+			if s[j] == '\n' {
+				next := j + 1
+				for next < len(s) && (s[next] == ' ' || s[next] == '\t' || s[next] == '\r') {
+					next++
+				}
+				if next < len(s) && s[next] == '\n' {
+					break
+				}
+			}
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			closeLen := countLeadingByte(s[j:], '`')
+			if closeLen == tickLen {
+				closed = j + closeLen
+				break
+			}
+			j += closeLen
+		}
+		if closed >= 0 {
+			out.WriteByte(' ')
+			i = closed
+		} else {
+			out.WriteString(s[i : i+tickLen])
+			i += tickLen
+		}
+	}
+	return out.String()
+}
+
 func checkWorkflowCitations(markdown string, sources []reviewSource, requireCitation bool) error {
 	allowed := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		allowed[source.Key] = true
 	}
-	matches := reviewCitation.FindAllStringSubmatch(markdown, -1)
+	cleaned := stripMarkdownCode(markdown)
+	matches := reviewCitation.FindAllStringSubmatch(cleaned, -1)
 	if requireCitation && len(matches) == 0 {
 		return errors.New("综述结果缺少文献引用。")
 	}
 	for _, match := range matches {
 		if !allowed[match[1]] {
-			return errors.New("稿件引用了本轮来源清单之外的文献键。")
+			return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
 		}
 	}
 	return nil

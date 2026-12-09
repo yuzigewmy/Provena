@@ -16,7 +16,7 @@
   cursor: pointer;
 }
 .diagram-panel .workspace-note { overflow-wrap: anywhere; }
-.diagram-panel .workspace-actions > .field { min-inline-size: 0; flex: 1 1 7rem; }
+.diagram-panel .workspace-actions > .field { min-inline-size: 0; flex: 1 1 11rem; max-inline-size: 20rem; }
 .diagram-panel .workspace-actions { align-items: end; }
 .diagram-panel .workspace-list > li { min-inline-size: 0; }
 .diagram-editor { min-inline-size: 0; }

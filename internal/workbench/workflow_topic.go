@@ -91,7 +91,7 @@ func (s *Store) generateTopicStep(ctx context.Context, model *inference.Client, 
 	}
 	input += "\n\n本轮选题要求（JSON）\n" + options + "\n\n本轮固定的文献元数据（JSON）\n" + evidence
 	if len(sources) == 0 {
-		input += "\n本轮暂无已核验来源，请注明证据缺口。"
+		input += "\n本轮暂无已核验来源，请注明证据缺口，严禁在输出中编写任何 [@...] 引用键或占位示例。"
 	}
 	switch task.workflowStep {
 	case topicBrainstormStep:

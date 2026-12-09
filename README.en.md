@@ -44,22 +44,22 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-home-light.png" alt="Home and 21 Research Templates Gallery (Light Mode)" />
-      <p align="center"><sub><strong>Home &amp; 21-Template Categorized Gallery</strong> · Pure white canvas, cool-neutral sidebar, 3 creation modes</sub></p>
+      <img src="./docs/assets/workbench-home-light.png" alt="Home and 21 Research Templates Gallery (Sky Celadon Light Theme)" />
+      <p align="center"><sub><strong>Home &amp; 21-Template Categorized Gallery</strong> · Sky-celadon gradients, colourful meteor shower in the top bar, 3 creation modes</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/assets/workbench-project-copilot.png" alt="Three-Pane Project Workspace with Docked AI Copilot" />
-      <p align="center"><sub><strong>Three-Pane Domain Workspace</strong> · 8 structured domain tabs + docked right-hand AI Copilot</sub></p>
+      <p align="center"><sub><strong>Three-Pane Domain Workspace</strong> · 8 pill-style domain tabs + docked right-hand AI Copilot</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/assets/workbench-manuscript-dark.png" alt="Obsidian Dark Mode Manuscript Workspace" />
-      <p align="center"><sub><strong>Obsidian Dark Mode</strong> · Manuscript editing, batch version restore &amp; edit history</sub></p>
+      <img src="./docs/assets/workbench-manuscript-dark.png" alt="Deep-Sea Dark Mode Manuscript Workspace" />
+      <p align="center"><sub><strong>Deep-Sea Dark Mode</strong> · Manuscript editing, batch version restore &amp; edit history</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/assets/workbench-system-components.png" alt="System Settings and 6 Local External Component Probes" />
-      <p align="center"><sub><strong>System &amp; Environment</strong> · 6-component readiness check (PDF.js / Word / XeLaTeX / WPS / Python)</sub></p>
+      <img src="./docs/assets/workbench-system-components.png" alt="System Settings and Local External Component Checks" />
+      <p align="center"><sub><strong>System &amp; Environment</strong> · Model connection, compute nodes, workspace backup &amp; one-click component check (PDF.js / Word / XeLaTeX / WPS / Python)</sub></p>
     </td>
   </tr>
 </table>

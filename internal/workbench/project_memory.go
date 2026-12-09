@@ -23,6 +23,8 @@ type ProjectMemorySummary struct {
 	Project                  projectMemoryMeta            `json:"project"`
 	ReviewDefaults           *projectReviewDefaults       `json:"reviewDefaults,omitempty"`
 	ResearchBrief            *projectMemoryBrief          `json:"researchBrief,omitempty"`
+	ClaimLedger              *projectClaimLedgerSummary   `json:"claimLedger,omitempty"`
+	MethodologyFiles         []projectMethodologyFile     `json:"methodologyFiles,omitempty"`
 	VerifiedCitationCount    int                          `json:"verifiedCitationCount"`
 	CompletedComparisonCount int                          `json:"completedComparisonCount"`
 	LatestWorkflow           *projectMemoryWorkflow       `json:"latestWorkflow,omitempty"`
@@ -187,6 +189,17 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return ProjectMemorySummary{}, err
+	}
+
+	if ledger, ledgerErr := s.readProjectClaimLedger(ctx, tx, projectID); ledgerErr == nil {
+		summary.ClaimLedger = ledger
+	} else {
+		return ProjectMemorySummary{}, ledgerErr
+	}
+	if methodFiles, mfErr := readProjectMethodologyFiles(ctx, tx, projectID); mfErr == nil {
+		summary.MethodologyFiles = methodFiles
+	} else {
+		return ProjectMemorySummary{}, mfErr
 	}
 
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM literature_citations WHERE project_id = ?`, projectID).

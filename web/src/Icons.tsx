@@ -37,7 +37,7 @@ export function BrandMarkIcon({ size = 18, ...props }: IconProps) {
     >
       <path d="M6.5 20.5V7.2A2.7 2.7 0 0 1 9.2 4.5h4a5.5 5.5 0 0 1 0 11H9.4l3.6-3.6" />
       <path d="M6.5 14.2 10.9 9.8a2.2 2.2 0 0 1 1.7-.6" />
-      <circle cx="14.3" cy="10" r="1.65" fill="var(--primary, #A84B14)" stroke="none" />
+      <circle cx="14.3" cy="10" r="1.65" fill="var(--primary, #2B8AC6)" stroke="none" />
     </svg>
   )
 }
@@ -85,6 +85,17 @@ export function BellIcon(props: IconProps) {
     <Icon {...props}>
       <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </Icon>
+  )
+}
+
+export function MeteorIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="16.5" cy="7.5" r="2.5" />
+      <path d="M14.6 9.4 5 19" />
+      <path d="M12.5 6.5 7 12" />
+      <path d="M17.5 11.5 12 17" />
     </Icon>
   )
 }

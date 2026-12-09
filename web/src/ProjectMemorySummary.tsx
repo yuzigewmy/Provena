@@ -166,6 +166,53 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
                 <p className="project-management-help">尚未在工作区保存 <code>research/brief.md</code> 研究简报。</p>
               )}
             </div>
+            <div className="project-memory-section" aria-label="主张-证据账本">
+              <h5>主张-证据账本（research/claim-ledger.md）</h5>
+              {data.claimLedger ? (
+                <>
+                  <p className="project-management-help">
+                    版本 <code>{data.claimLedger.versionId.slice(0, 8)}</code> · 共 {data.claimLedger.total} 条主张：
+                    已证 {data.claimLedger.verified} · 待证 {data.claimLedger.pending} · 部分成立 {data.claimLedger.partial} · 已推翻 {data.claimLedger.refuted}
+                    {data.claimLedger.unverifiedEvidenceCount > 0 && (
+                      <> · <span className="project-memory-warn">{data.claimLedger.unverifiedEvidenceCount} 条已证缺证据</span></>
+                    )}
+                  </p>
+                  {data.claimLedger.issues.length > 0 && (
+                    <ul className="project-memory-chain" role="list">
+                      {data.claimLedger.issues.map((issue) => (
+                        <li key={`${issue.claimId}-${issue.line}`} className="project-memory-chain-item">
+                          <div className="project-memory-chain-head">
+                            <span className="project-memory-warn">证据核验异常</span>
+                            <code>{issue.claimId}</code>
+                            <span className="project-management-help">第 {issue.line} 行</span>
+                          </div>
+                          <p className="project-management-help">{issue.message}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <p className="project-management-help">
+                  尚未建立 <code>research/claim-ledger.md</code>。可在「稿件与排版」新建文件中选用「主张-证据账本」模板，将核心论点与数据/文献版本逐条绑定。
+                </p>
+              )}
+            </div>
+            {data.methodologyFiles && data.methodologyFiles.length > 0 && (
+              <div className="project-memory-section" aria-label="研究方法论文档就绪度">
+                <h5>
+                  研究方法论文档（{data.methodologyFiles.filter((item) => item.present).length}/{data.methodologyFiles.length} 已建立）
+                </h5>
+                <ul className="project-methodology-chips" role="list">
+                  {data.methodologyFiles.map((item) => (
+                    <li key={item.id} data-present={item.present} title={item.path}>
+                      <span>{item.label}</span>
+                      <span className="project-methodology-state">{item.present ? '已建' : '待建'}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="project-memory-section">
               <h5>跨阶段证据来源链（{data.evidenceChain.length} 条）</h5>
               {data.evidenceChain.length === 0 ? (

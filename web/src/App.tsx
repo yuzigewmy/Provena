@@ -16,6 +16,7 @@ import { ProjectDetails } from './ProjectDetails'
 import type { ProjectDomainTab } from './ProjectDetails'
 import { ProjectDraftPanel } from './ProjectDraftPanel'
 import { ProjectList, useProjectList } from './ProjectList'
+import { MeteorEffect } from './MeteorEffect'
 import { listProjectTemplates } from './projectTemplates'
 import type { ProjectTemplate } from './projectTemplates'
 import { errorMessage } from './projects'
@@ -74,10 +75,18 @@ function projectUrl(projectId: string | null, target?: ProjectTarget) {
     url.searchParams.delete('tab')
     url.searchParams.delete('scriptRun')
   }
-  if (projectId !== null && target?.taskId) url.searchParams.set('task', target.taskId)
-  else url.searchParams.delete('task')
-  if (projectId !== null && target?.workflowRunId) url.searchParams.set('workflowRun', target.workflowRunId)
-  else url.searchParams.delete('workflowRun')
+  if (projectId !== null && target?.taskId) {
+    url.searchParams.set('tab', 'compute')
+    url.searchParams.set('task', target.taskId)
+  } else {
+    url.searchParams.delete('task')
+  }
+  if (projectId !== null && target?.workflowRunId) {
+    url.searchParams.set('tab', 'workflow')
+    url.searchParams.set('workflowRun', target.workflowRunId)
+  } else {
+    url.searchParams.delete('workflowRun')
+  }
   if (projectId !== null && target?.scriptRunId) {
     url.searchParams.set('scriptRun', target.scriptRunId)
     url.searchParams.set('tab', 'compute')
@@ -197,6 +206,22 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     }
     focusOnNavigate.current = true
     setSelection(next)
+  }
+
+  function clearTarget(replaceUrl = true) {
+    if (replaceUrl && typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      url.searchParams.delete('workflowRun')
+      url.searchParams.delete('task')
+      url.searchParams.delete('scriptRun')
+      url.searchParams.delete('review')
+      url.searchParams.delete('reviewVersion')
+      url.searchParams.delete('reviewKind')
+      if (url.href !== window.location.href) {
+        window.history.replaceState(null, '', url.href)
+      }
+    }
+    setSelection((current) => current.target ? { projectId: current.projectId } : current)
   }
 
   function followProjectLink(event: MouseEvent<HTMLAnchorElement>, projectId: string | null, nextTarget?: ProjectTarget) {
@@ -333,6 +358,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
         {/* Main Right Column: Topbar + Stage */}
         <div className="app-main-col">
           <header className="app-topbar">
+            <MeteorEffect enabled={preferences.meteors} />
             <div className="topbar-left">
               <button
                 className="icon-btn"
@@ -374,6 +400,8 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                 chooseTheme={preferences.chooseTheme}
                 language={preferences.language}
                 chooseLanguage={preferences.chooseLanguage}
+                meteors={preferences.meteors}
+                toggleMeteors={preferences.toggleMeteors}
               />
               <Notifications hrefFor={projectUrl} onOpen={followProjectLink} onNavigate={navigate} language={locale} />
             </div>
@@ -455,6 +483,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                   workflowRunLink={target?.workflowRunId ? target : undefined}
                   reviewLink={target?.reviewId ? target : undefined}
                   scriptRunLink={target?.scriptRunId ? target : undefined}
+                  onClearTarget={clearTarget}
                   copilotOpen={copilotOpen}
                   onToggleCopilot={toggleCopilot}
                   requestedTab={requestedTab}
