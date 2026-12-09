@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -41,7 +42,7 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		}
 		lines := strings.Split(doc.Content, "\n")
 		if len(review.Rounds) == 0 || review.Rounds[len(review.Rounds)-1].VersionID != doc.VersionID {
-			round, err := reviewManuscriptRound(ctx, model, review, doc.WorkspaceFile, lines)
+			round, err := s.reviewManuscriptRound(ctx, model, projectID, review, doc.WorkspaceFile, lines)
 			if err != nil {
 				return taskResult{}, err
 			}
@@ -51,6 +52,17 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 			}
 		}
 		round := review.Rounds[len(review.Rounds)-1]
+		// FAROS feedback compilation: convert round findings into typed RevisionTickets.
+		tickets := compileRevisionTickets(round.Findings)
+		_ = s.saveRevisionTickets(ctx, projectID, reviewID, tickets)
+
+		// SmartPause check on stagnant/declining scores over 2+ rounds in gate-auto mode (§5.6).
+		stalledRounds := countStalledReviewRounds(review.Rounds)
+		if stalledRounds >= 2 && s.getProjectHITLMode(ctx, projectID) == hitlGateAuto {
+			if decision := s.checkProjectSmartPause(ctx, projectID, SmartPauseSignal{StalledReviewRounds: stalledRounds}); decision.ShouldPause {
+				return automaticReviewResult(review, automaticReviewNoProgress), nil
+			}
+		}
 		switch {
 		case round.Score >= float64(review.TargetScore):
 			return automaticReviewResult(review, automaticReviewTargetMet), nil
@@ -59,7 +71,7 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		case len(round.Findings) == 0 || repeatedReviewFindings(review.Rounds):
 			return automaticReviewResult(review, automaticReviewNoProgress), nil
 		}
-		revised, err := reviseReviewedLines(ctx, model, round, review.Criteria, lines)
+		revised, err := s.reviseReviewedLines(ctx, model, projectID, reviewID, round, review.Criteria, lines, tickets)
 		if err != nil {
 			return taskResult{}, err
 		}
@@ -70,15 +82,58 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, workPath, &revised); err != nil {
 			return taskResult{}, err
 		}
+		if bridge := s.ExecutorBridge(); bridge != nil {
+			if _, _, revExecModel, ok := bridge.ResolveRoleModel(ctx, projectID, executor.RoleRevision); ok && review.workVersion != "" {
+				_ = s.setWorkspaceGeneratorModel(ctx, review.workVersion, revExecModel)
+			}
+		}
 	}
 }
 
-func reviewManuscriptRound(ctx context.Context, model *inference.Client, review automaticReview, file WorkspaceFile, lines []string) (automaticReviewRound, error) {
+func countStalledReviewRounds(rounds []automaticReviewRound) int {
+	if len(rounds) < 2 {
+		return 0
+	}
+	stalled := 0
+	for i := len(rounds) - 1; i > 0; i-- {
+		if rounds[i].Score <= rounds[i-1].Score {
+			stalled++
+		} else {
+			break
+		}
+	}
+	return stalled
+}
+
+func (s *Store) reviewManuscriptRound(ctx context.Context, model *inference.Client, projectID string, review automaticReview, file WorkspaceFile, lines []string) (automaticReviewRound, error) {
 	input := fmt.Sprintf("投稿目标：%q\n审稿提示词与评审标准（请严格遵循）：%q\n审稿轮次：%d\n\n稿件正文：\n%s",
 		review.Target, review.Criteria, len(review.Rounds)+1, numberedManuscript(lines))
-	output, err := streamTaskMarkdownWithBudget(ctx, model, automaticReviewPrompt, input, 4096)
-	if err != nil {
-		return automaticReviewRound{}, err
+	var output string
+	var err error
+	if bridge := s.ExecutorBridge(); bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleBlindReview) {
+		waived := strings.Contains(review.Target, "[same_model_waived]")
+		genModel := s.getWorkspaceGeneratorModel(ctx, file.VersionID)
+		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:            fmt.Sprintf("%s_r%d_rev", review.ReviewID, len(review.Rounds)+1),
+			ProjectID:        projectID,
+			Role:             executor.RoleBlindReview,
+			ForbidModelID:    genModel,
+			WaiveAdversarial: waived,
+			AllowWebSearch:   true,
+			Skills:           executor.SkillsForWorkflowStep("automatic_review", "review", false, false),
+			SystemContract:   automaticReviewPrompt,
+			UserPrompt:       input,
+			Sandbox:          executor.SandboxReadOnly,
+		}, nil)
+		if execErr != nil {
+			return automaticReviewRound{}, execErr
+		}
+		output = extractJSONBlock(res.Deliverable)
+	} else {
+		output, err = streamTaskMarkdownWithBudget(ctx, model, automaticReviewPrompt, input, 4096)
+		if err != nil {
+			return automaticReviewRound{}, err
+		}
 	}
 	var verdict struct {
 		Score    *float64        `json:"score"`
@@ -119,15 +174,35 @@ func repeatedReviewFindings(rounds []automaticReviewRound) bool {
 	return true
 }
 
-func reviseReviewedLines(ctx context.Context, model *inference.Client, round automaticReviewRound, criteria string, lines []string) (string, error) {
+func (s *Store) reviseReviewedLines(ctx context.Context, model *inference.Client, projectID, reviewID string, round automaticReviewRound, criteria string, lines []string, tickets []executor.RevisionTicket) (string, error) {
+	originalText := strings.Join(lines, "\n")
 	findings, err := json.Marshal(round.Findings)
 	if err != nil {
 		return "", err
 	}
 	input := fmt.Sprintf("补充评审标准：%q\n本轮评审意见：%s\n\n稿件正文：\n%s", criteria, findings, numberedManuscript(lines))
-	output, err := streamTaskMarkdownWithBudget(ctx, model, automaticRevisionPrompt, input, 4096)
-	if err != nil {
-		return "", err
+	var output string
+	if bridge := s.ExecutorBridge(); bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleRevision) {
+		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:           fmt.Sprintf("%s_r%d_fix", reviewID, round.Number),
+			ProjectID:       projectID,
+			Role:            executor.RoleRevision,
+			AllowWebSearch:  true,
+			Skills:          executor.SkillsForWorkflowStep("automatic_review", "revision", false, false),
+			SystemContract:  automaticRevisionPrompt,
+			UserPrompt:      input,
+			RevisionTickets: tickets,
+			Sandbox:         executor.SandboxWorkspaceWrite,
+		}, nil)
+		if execErr != nil {
+			return "", execErr
+		}
+		output = extractJSONBlock(res.Deliverable)
+	} else {
+		output, err = streamTaskMarkdownWithBudget(ctx, model, automaticRevisionPrompt, input, 4096)
+		if err != nil {
+			return "", err
+		}
 	}
 	var result struct {
 		Edits []struct {
@@ -157,6 +232,11 @@ func reviseReviewedLines(ctx context.Context, model *inference.Client, round aut
 	revised := strings.Join(lines, "\n")
 	if len(revised) > maxReviewSourceBytes || strings.TrimSpace(revised) == "" {
 		return "", errAutomaticRevision
+	}
+	if s.ExecutorBridge() != nil {
+		if guardErr := validateProseOnlyRevision(originalText, revised, tickets); guardErr != nil {
+			return "", errAutomaticRevision
+		}
 	}
 	return revised, nil
 }

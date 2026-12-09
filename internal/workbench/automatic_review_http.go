@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"research-agent/internal/ccswitch"
+	"research-agent/internal/executor"
 )
 
 func (api manuscriptReviews) registerAutomaticReviews(mux *http.ServeMux) {
@@ -48,17 +52,19 @@ func (api manuscriptReviews) listAutomaticReviews(w http.ResponseWriter, r *http
 		writeStoreError(w, "read automatic review defaults", err)
 		return
 	}
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), r.PathValue("id"), executor.RoleBlindReview))
 	writeJSON(w, http.StatusOK, struct {
 		Items           []automaticReview     `json:"items"`
 		NextCursor      string                `json:"nextCursor,omitempty"`
 		ModelConfigured bool                  `json:"modelConfigured"`
 		Defaults        projectReviewDefaults `json:"defaults"`
-	}{items, next, api.model != nil, defaults})
+	}{items, next, modelReady, defaults})
 }
 
 func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *http.Request) {
 	input := struct {
-		RequestID string `json:"requestId"`
+		RequestID        string `json:"requestId"`
+		WaiveAdversarial bool   `json:"waiveAdversarial,omitempty"`
 		automaticReviewOptions
 	}{automaticReviewOptions: automaticReviewOptions{MaxRounds: defaultReviewRounds, TargetScore: defaultReviewScore}}
 	if !readJSON(w, r, &input, 32<<10) {
@@ -90,7 +96,30 @@ func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *htt
 		return
 	}
 	projectID := r.PathValue("id")
-	review, created, err := api.store.startAutomaticReview(r.Context(), projectID, file.VersionID, input.RequestID, input.automaticReviewOptions, api.reviewModel)
+	if api.bridge != nil {
+		genModel := api.store.getWorkspaceGeneratorModel(r.Context(), file.VersionID)
+		_, _, revModel, ok := api.bridge.ResolveRoleModel(r.Context(), projectID, executor.RoleBlindReview)
+		if ok && genModel != "" {
+			verdict := ccswitch.CheckAdversarial(genModel, revModel, input.WaiveAdversarial)
+			if !verdict.Allowed {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error": map[string]any{
+						"code":             "SAME_MODEL_ADVERSARIAL_WARNING",
+						"message":          verdict.WarningMessage,
+						"generatorModel":   verdict.GeneratorModel,
+						"reviewerModel":    verdict.ReviewerModel,
+						"canWaive":         true,
+						"adversarialState": verdict.Status,
+					},
+				})
+				return
+			}
+			if verdict.Status == executor.AdversarialSameWaived && !strings.Contains(input.Target, "[same_model_waived]") {
+				input.Target = input.Target + " [same_model_waived]"
+			}
+		}
+	}
+	review, created, err := api.store.startAutomaticReview(r.Context(), projectID, file.VersionID, input.RequestID, input.automaticReviewOptions, api.effectiveReviewModel(r.Context(), projectID))
 	api.respondAutomaticReview(w, projectID, review, created, err)
 }
 
@@ -108,7 +137,7 @@ func (api manuscriptReviews) retryAutomaticReview(w http.ResponseWriter, r *http
 	}
 	projectID := r.PathValue("id")
 	review, applied, err := api.store.retryAutomaticReview(r.Context(), projectID, r.PathValue("versionId"), r.PathValue("reviewId"),
-		input.RequestID, input.ExpectedRevision, api.reviewModel)
+		input.RequestID, input.ExpectedRevision, api.effectiveReviewModel(r.Context(), projectID))
 	api.respondAutomaticReview(w, projectID, review, applied, err)
 }
 
@@ -121,7 +150,7 @@ func (api manuscriptReviews) respondAutomaticReview(w http.ResponseWriter, proje
 		writeTaskError(w, "queue automatic review", err)
 		return
 	}
-	if review.Status == taskQueued && api.model != nil {
+	if review.Status == taskQueued && (api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(context.Background(), projectID, executor.RoleBlindReview))) {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK

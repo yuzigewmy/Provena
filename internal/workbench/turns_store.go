@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -174,6 +175,21 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 		len(input.ManuscriptSelections) == 0 || len(input.ManuscriptSelections) > maxManuscriptSelections) {
 		return Turn{}, Project{}, false, errInvalidManuscriptSelection
 	}
+	// Pre-resolve ExecutorBridge routing outside the SQLite write transaction to avoid
+	// re-entering the single-connection DB pool while tx is open.
+	var bridgeReady bool
+	var bridgeModel string
+	if model == nil {
+		if bridge := s.ExecutorBridge(); bridge != nil {
+			bridgeReady = bridge.HasConfiguredRoute(ctx, projectID, executor.RoleConversation)
+			if bridgeReady {
+				_, _, bridgeModel, _ = bridge.ResolveRoleModel(ctx, projectID, executor.RoleConversation)
+				if bridgeModel == "" && bridge.MockRuntime != nil {
+					bridgeModel = "mock-cli"
+				}
+			}
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Turn{}, Project{}, false, err
@@ -214,7 +230,7 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 	if err != nil {
 		return Turn{}, Project{}, false, err
 	}
-	if model == nil {
+	if model == nil && !bridgeReady {
 		if modelID == alternateConversationModelID {
 			return Turn{}, Project{}, false, errConversationModelUnavailable
 		}
@@ -275,7 +291,11 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 	turn = Turn{TurnID: rand.Text(), RequestID: input.RequestID, Text: input.Text, References: references, TaskResults: results,
 		ManuscriptSelection: selection, ManuscriptSelections: selections, Mode: mode, Status: "RUNNING",
 		CreatedAt: time.Now().UTC().Format(createdAtLayout), ModelID: modelID}
-	turn.Model, turn.ReasoningEffort = model.ModelInfo()
+	if model != nil {
+		turn.Model, turn.ReasoningEffort = model.ModelInfo()
+	} else if bridgeModel != "" {
+		turn.Model = bridgeModel
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO turns(turn_id, project_id, request_id, user_text, status, created_at,
 		references_json, task_results_json, mode, manuscript_selection_json, manuscript_selections_json, model_name, reasoning_effort, model_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ordinal`, turn.TurnID, projectID, input.RequestID, turn.Text,

@@ -30,8 +30,8 @@ type ComponentStatus struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Source         string   `json:"source"` // "bundled" | "builtin" | "env" | "path" | "missing"
-	Command        string   `json:"command,omitempty"`
-	ArgsPrefix     []string `json:"argsPrefix,omitempty"`
+	Command        string   `json:"-"`
+	ArgsPrefix     []string `json:"-"`
 	Version        string   `json:"version,omitempty"`
 	ExpectedSHA256 string   `json:"expectedSha256,omitempty"`
 	ActualSHA256   string   `json:"actualSha256,omitempty"`
@@ -42,7 +42,7 @@ type ComponentStatus struct {
 
 // Report is the full runtime/ integrity and availability snapshot.
 type Report struct {
-	RuntimeDir    string            `json:"runtimeDir,omitempty"`
+	RuntimeDir    string            `json:"-"`
 	Bundled       bool              `json:"bundled"`
 	ManifestValid bool              `json:"manifestValid"`
 	ManifestError string            `json:"manifestError,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -55,13 +56,15 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	if selected, ok := stepModels[stage.key]; ok {
 		modelName, reasoningEffort = selected.Model, selected.ReasoningEffort
 	}
-	if modelName != "" {
-		if connection != model.ConnectionFingerprint() {
+	bridge := s.ExecutorBridge()
+	useBridge := bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleWorkflowExecute)
+	if modelName != "" && !useBridge {
+		if model == nil || connection != model.ConnectionFingerprint() {
 			return taskResult{}, workflowOutputError{errWorkflowModelConnection}
 		}
 		model = model.ForModel(modelName, reasoningEffort)
 	}
-	if project.MaxOutputTokens > 0 {
+	if model != nil && project.MaxOutputTokens > 0 {
 		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
 	}
 	if sourceTurnID != "" {
@@ -134,6 +137,57 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	if err != nil {
 		return taskResult{}, err
 	}
+	if useBridge {
+		_, hasNetCard := s.workspaceFile(ctx, projectID, networkDatasetCardPath)
+		complexity := executor.ComplexityStandard
+		if key == "math_modeling" || key == "big_data_contest" || strings.Contains(stage.key, "solve") || strings.Contains(stage.key, "model") {
+			complexity = executor.ComplexityDeepExecute
+		}
+		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:          task.TaskID,
+			ProjectID:      projectID,
+			Role:           executor.RoleWorkflowExecute,
+			ComplexityTier: complexity,
+			AllowWebSearch: true,
+			EnablePeerMCP:  true,
+			Skills:         executor.SkillsForWorkflowStep(key, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure")),
+			SystemContract: stage.prompt,
+			UserPrompt:     input + previous,
+			Sandbox:        executor.SandboxWorkspaceWrite,
+			MaxOutputBytes: planMaxSize,
+		}, func(_ context.Context, _ *executor.StagedSandbox, r *executor.ExecResult) (string, error) {
+			if usesLiterature {
+				// Re-read latest citations so newly verified 2/3 DOIs are allowed immediately.
+				if latest, lErr := s.listCitations(ctx, projectID, 0, 120); lErr == nil && len(latest) > 0 {
+					expanded := make([]reviewSource, 0, len(sources)+len(latest))
+					seen := map[string]bool{}
+					for _, src := range sources {
+						seen[src.Key] = true
+						expanded = append(expanded, src)
+					}
+					for _, c := range latest {
+						k := citationKey(c.DOI)
+						if !seen[k] {
+							seen[k] = true
+							expanded = append(expanded, reviewSource{Key: k, DOI: c.DOI, Title: c.Title})
+						}
+					}
+					if invalid := checkWorkflowCitations(r.Deliverable, expanded, key == reviewWorkflow); invalid != nil {
+						return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
+					}
+					return "", nil
+				}
+				if invalid := checkWorkflowCitations(r.Deliverable, sources, key == reviewWorkflow); invalid != nil {
+					return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
+				}
+			}
+			return "", nil
+		})
+		if execErr != nil {
+			return taskResult{}, execErr
+		}
+		return taskResult{markdown: res.Deliverable}, nil
+	}
 	markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input+previous)
 	if err == nil && usesLiterature {
 		if invalid := checkWorkflowCitations(markdown, sources, key == reviewWorkflow); invalid != nil {
@@ -152,7 +206,8 @@ func (s *Store) ResumeQueuedTasks(ctx context.Context, model *inference.Client) 
 	}
 	s.tasks.mu.Unlock()
 
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, effectiveModel != nil)
+	bridgeReady := s.ExecutorBridge() != nil && s.ExecutorBridge().HasConfiguredRoute(ctx, "", executor.RoleWorkflowExecute)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, effectiveModel != nil || bridgeReady)
 	if err != nil {
 		return err
 	}

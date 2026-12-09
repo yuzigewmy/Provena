@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -96,14 +97,57 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 		prompt = manuscriptReviewPrompt + "\n\n" + perspectiveGuidance
 	}
 	input := fmt.Sprintf("投稿目标：%q\n\n以下是本轮固定版本的稿件正文，每行开头为稿件行号。\n%s", task.Instruction, numberedManuscript(lines))
-	output, err := streamTaskMarkdown(ctx, model, prompt, input)
-	if err != nil {
-		return taskResult{}, err
+	var output string
+	var adversarialLine string
+	if bridge := s.ExecutorBridge(); bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleBlindReview) {
+		waived := strings.Contains(task.Instruction, "[same_model_waived]")
+		genModel := s.getWorkspaceGeneratorModel(ctx, file.VersionID)
+		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:            task.TaskID,
+			ProjectID:        projectID,
+			Role:             executor.RoleBlindReview,
+			ForbidModelID:    genModel,
+			WaiveAdversarial: waived,
+			AllowWebSearch:   true,
+			Skills:           executor.SkillsForWorkflowStep("manuscript_review", "review", false, false),
+			SystemContract:   prompt,
+			UserPrompt:       input,
+			Sandbox:          executor.SandboxReadOnly,
+			MaxOutputBytes:   planMaxSize,
+		}, func(_ context.Context, _ *executor.StagedSandbox, r *executor.ExecResult) (string, error) {
+			var probe modelReview
+			if uErr := json.Unmarshal([]byte(extractJSONBlock(r.Deliverable)), &probe); uErr != nil || probe.Score == nil ||
+				*probe.Score < 0 || *probe.Score > 100 || reviewRecommendations[probe.Recommendation] == "" ||
+				strings.TrimSpace(probe.Summary) == "" || !validateReviewFindings(probe.Findings, lines) {
+				return "评审 JSON 格式、评分范围或原文引用行号校验未通过，请严格输出合法 JSON（包含 score、recommendation、summary 与逐行精准 quote 的 findings）。", errManuscriptReviewOutput
+			}
+			r.Deliverable = extractJSONBlock(r.Deliverable)
+			return "", nil
+		})
+		if execErr != nil {
+			return taskResult{}, execErr
+		}
+		output = res.Deliverable
+		if res.AdversarialStatus == executor.AdversarialSameWaived {
+			adversarialLine = "- 对抗审稿标记：`same_model_waived`（同模型临时放行）\n"
+		} else if res.AdversarialStatus == executor.AdversarialHeterogeneous {
+			adversarialLine = fmt.Sprintf("- 对抗审稿标记：`heterogeneous_verified`（评审模型 `%s` ≠ 生成模型 `%s`）\n", res.ResolvedModel, genModel)
+		}
+	} else {
+		output, err = streamTaskMarkdown(ctx, model, prompt, input)
+		if err != nil {
+			return taskResult{}, err
+		}
 	}
 	var review modelReview
 	if err := json.Unmarshal([]byte(output), &review); err != nil || review.Score == nil || *review.Score < 0 || *review.Score > 100 ||
 		reviewRecommendations[review.Recommendation] == "" || strings.TrimSpace(review.Summary) == "" || !validateReviewFindings(review.Findings, lines) {
 		return taskResult{}, errManuscriptReviewOutput
+	}
+	// FAROS Feedback Compiler: compile findings into strongly-typed RevisionTickets (§5.6).
+	if len(review.Findings) > 0 {
+		tickets := compileRevisionTickets(review.Findings)
+		_ = s.saveRevisionTickets(ctx, projectID, task.TaskID, tickets)
 	}
 	for _, finding := range review.Findings {
 		if finding.Severity == "major" && review.Recommendation == "ACCEPT" {
@@ -115,8 +159,8 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 	if perspectiveLabel != "" {
 		perspectiveLine = fmt.Sprintf("- 审稿视角：%s\n", perspectiveLabel)
 	}
-	fmt.Fprintf(&report, "# 投稿模拟评审\n\n- 投稿目标：%s\n%s- 稿件 SHA-256：`%s`\n- 模拟评分：%d / 100\n- 模拟结论：%s\n\n## 总体判断\n\n%s\n\n## 修改建议\n\n",
-		task.Instruction, perspectiveLine, file.SHA256, *review.Score, reviewRecommendations[review.Recommendation], review.Summary)
+	fmt.Fprintf(&report, "# 投稿模拟评审\n\n- 投稿目标：%s\n%s%s- 稿件 SHA-256：`%s`\n- 模拟评分：%d / 100\n- 模拟结论：%s\n\n## 总体判断\n\n%s\n\n## 修改建议\n\n",
+		task.Instruction, perspectiveLine, adversarialLine, file.SHA256, *review.Score, reviewRecommendations[review.Recommendation], review.Summary)
 	if len(review.Findings) == 0 {
 		report.WriteString("本轮未列出具体修改事项。\n")
 	}
@@ -150,4 +194,23 @@ func validateReviewFindings(findings []reviewFinding, lines []string) bool {
 		}
 	}
 	return true
+}
+
+func extractJSONBlock(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "```") {
+		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+			trimmed = trimmed[nl+1:]
+		}
+		if end := strings.LastIndex(trimmed, "```"); end >= 0 {
+			trimmed = trimmed[:end]
+		}
+		trimmed = strings.TrimSpace(trimmed)
+	}
+	if start := strings.IndexByte(trimmed, '{'); start >= 0 {
+		if end := strings.LastIndexByte(trimmed, '}'); end > start {
+			return strings.TrimSpace(trimmed[start : end+1])
+		}
+	}
+	return trimmed
 }

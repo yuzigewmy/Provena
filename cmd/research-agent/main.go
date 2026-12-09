@@ -84,6 +84,13 @@ func run(address, dataDir, webDir string) error {
 		}
 	}
 
+	var execBridge *workbench.ExecutorBridge
+	if os.Getenv("PROVENA_LEGACY_HTTP_ONLY") != "1" {
+		execBridge, err = workbench.NewExecutorBridge(store, dataDir, "", "http://"+listener.Addr().String())
+		if err != nil {
+			return fmt.Errorf("init CLI executor & CC-Switch bridge: %w", err)
+		}
+	}
 	webFS, err := webassets.Files(webDir)
 	if err != nil {
 		return fmt.Errorf("open Web assets: %w", err)
@@ -91,6 +98,7 @@ func run(address, dataDir, webDir string) error {
 	runScriptPath := resolveRunScriptPath()
 	handler := workbench.NewDynamicHandler(store, webFS, workbench.HandlerConfig{
 		ComputeNode:                 computeNode,
+		ExecutorBridge:              execBridge,
 		Model:                       model,
 		ModelBaseURL:                config.BaseURL,
 		ModelHasAPIKey:              config.APIKey != "",

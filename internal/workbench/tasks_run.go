@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -115,8 +116,9 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		}
 		// Hold the lock through the claim so cancellation can always find
 		// the new context and a concurrent confirmation cannot lose its wakeup.
+		bridgeReady := s.ExecutorBridge() != nil && s.ExecutorBridge().HasConfiguredRoute(context.Background(), projectID, executor.RoleWorkflowExecute)
 		claimCtx, stopClaim := context.WithTimeout(context.Background(), taskDBLimit)
-		task, err := s.claimQueuedTask(claimCtx, projectID, model != nil)
+		task, err := s.claimQueuedTask(claimCtx, projectID, model != nil || bridgeReady)
 		stopClaim()
 		if err != nil {
 			delete(workers.active, projectID)
@@ -129,9 +131,15 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		deadline := planTimeout
 		if task.workflowRunID != "" || task.reviewVersionID != "" || task.selectionEdit || task.findingRecheck {
 			deadline = workflowTaskTimeout
+			if s.ExecutorBridge() != nil && !task.selectionEdit {
+				deadline = 10 * time.Minute
+			}
 		}
 		if task.automaticReview {
 			deadline = automaticReviewTimeout
+			if s.ExecutorBridge() != nil {
+				deadline = 30 * time.Minute
+			}
 		}
 		switch task.Kind {
 		case experimentComparisonTask:
@@ -298,11 +306,13 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	if err != nil {
 		return taskResult{}, err
 	}
-	model = model.WithBeforeDispatch(func(ctx context.Context) error {
-		return s.recordModelDispatch(ctx, projectID, task.TaskID, "")
-	})
-	if project.MaxOutputTokens > 0 {
-		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+	if model != nil {
+		model = model.WithBeforeDispatch(func(ctx context.Context) error {
+			return s.recordModelDispatch(ctx, projectID, task.TaskID, "")
+		})
+		if project.MaxOutputTokens > 0 {
+			model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+		}
 	}
 	switch task.Kind {
 	case imageReviewTask:
@@ -310,8 +320,12 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	case imageGenerationTask:
 		return s.runImageGeneration(ctx, model, projectID, task)
 	}
-	if task.model.Model != "" {
-		if task.model.connection != model.ConnectionFingerprint() {
+	// When v1.2 CC-Switch ExecutorBridge is active for the task role, bypass single-origin
+	// ConnectionFingerprint lock so heterogeneous cross-provider review/revision works cleanly.
+	bridge := s.ExecutorBridge()
+	useBridge := bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, roleForTask(task))
+	if task.model.Model != "" && !useBridge {
+		if model == nil || task.model.connection != model.ConnectionFingerprint() {
 			if task.selectionEdit {
 				return taskResult{}, errEditModelConnection
 			}
@@ -352,6 +366,31 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 		}
 		input += excerpts
 	}
+	if useBridge {
+		systemContract := researchPlanPrompt
+		if task.Kind == focusedResearchTask {
+			systemContract = focusedResearchPrompt
+		}
+		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:          task.TaskID,
+			ProjectID:      projectID,
+			Role:           executor.RoleWorkflowExecute,
+			AllowWebSearch: true,
+			EnablePeerMCP:  true,
+			Skills:         executor.SkillsForWorkflowStep(project.TemplateID, "", false, false),
+			SystemContract: systemContract,
+			UserPrompt:     input,
+			Sandbox:        executor.SandboxWorkspaceWrite,
+			MaxOutputBytes: planMaxSize,
+		}, nil)
+		if execErr != nil {
+			return taskResult{}, execErr
+		}
+		if task.Kind == focusedResearchTask {
+			return focusedResearchReport(res.Deliverable, task.Inputs)
+		}
+		return taskResult{markdown: res.Deliverable}, nil
+	}
 	if task.Kind == focusedResearchTask {
 		analysis, err := streamTaskMarkdown(ctx, model, focusedResearchPrompt, input)
 		if err != nil {
@@ -361,6 +400,21 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	}
 	markdown, err := streamTaskMarkdown(ctx, model, researchPlanPrompt, input)
 	return taskResult{markdown: markdown}, err
+}
+
+func roleForTask(task Task) executor.Role {
+	switch {
+	case task.automaticReview, task.reviewVersionID != "":
+		return executor.RoleBlindReview
+	case task.findingRecheck:
+		return executor.RoleRevision
+	case task.selectionEdit:
+		return executor.RoleSelectionEdit
+	case task.Kind == imageReviewTask, task.Kind == imageGenerationTask:
+		return executor.RoleMultimodal
+	default:
+		return executor.RoleWorkflowExecute
+	}
 }
 
 func researchTaskInput(project Project, instruction string) string {

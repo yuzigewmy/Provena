@@ -21,7 +21,7 @@ import (
 
 const (
 	workspaceDatabase      = "projects.sqlite3"
-	workspaceSchemaVersion = 72
+	workspaceSchemaVersion = 73
 	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
@@ -96,6 +96,23 @@ type Store struct {
 	detachedMu       sync.Mutex
 	detachedClosing  bool
 	detachedWG       sync.WaitGroup
+	execBridgeMu     sync.RWMutex
+	execBridge       *ExecutorBridge
+}
+
+// SetExecutorBridge attaches the v1.2 CLI executor & CC-Switch runtime bridge.
+func (s *Store) SetExecutorBridge(bridge *ExecutorBridge) {
+	s.execBridgeMu.Lock()
+	s.execBridge = bridge
+	s.execBridgeMu.Unlock()
+}
+
+// ExecutorBridge returns the attached v1.2 runtime bridge, or nil in legacy-only mode.
+func (s *Store) ExecutorBridge() *ExecutorBridge {
+	s.execBridgeMu.RLock()
+	b := s.execBridge
+	s.execBridgeMu.RUnlock()
+	return b
 }
 
 // Open creates the data directory if necessary and opens and migrates its database.
@@ -180,6 +197,9 @@ func (s *Store) Close() error {
 	s.tasks.close()
 	s.scripts.close()
 	s.closeWebPush()
+	if b := s.ExecutorBridge(); b != nil {
+		_ = b.Close()
+	}
 	return s.db.Close()
 }
 
@@ -561,6 +581,11 @@ func migrate(db *sql.DB, target int) error {
 	}
 	if version < 72 && target >= 72 {
 		if _, err := tx.Exec(automaticReviewScoreAndDefaultsSchema); err != nil {
+			return err
+		}
+	}
+	if version < 73 && target >= 73 {
+		if err := migrateExecutorV73(tx); err != nil {
 			return err
 		}
 	}

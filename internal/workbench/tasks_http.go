@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -19,6 +20,7 @@ type researchTasks struct {
 	store     *Store
 	model     *inference.Client
 	editModel modelSnapshot
+	bridge    *ExecutorBridge
 }
 
 type taskPage struct {
@@ -114,7 +116,8 @@ func (api researchTasks) list(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, "list tasks", err)
 		return
 	}
-	page := taskPage{Items: items, ModelConfigured: api.model != nil}
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(ctx, projectID, executor.RoleWorkflowExecute))
+	page := taskPage{Items: items, ModelConfigured: modelReady}
 	if len(items) > limit {
 		page.NextCursor = strconv.FormatInt(items[limit-1].ordinal, 10)
 		page.Items = items[:limit]
@@ -189,7 +192,8 @@ func (api researchTasks) change(action string) http.HandlerFunc {
 
 func (api researchTasks) apply(w http.ResponseWriter, r *http.Request, req taskRequest) {
 	req.editModel = api.editModel
-	task, applied, err := api.store.applyTaskRequest(r.Context(), req, api.model != nil)
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), req.ProjectID, executor.RoleWorkflowExecute))
+	task, applied, err := api.store.applyTaskRequest(r.Context(), req, modelReady)
 	switch {
 	case errors.Is(err, errInvalidTaskSource):
 		writeError(w, http.StatusUnprocessableEntity, "INVALID_TASK_SOURCE", "请选择此项目中已完成的对话。")

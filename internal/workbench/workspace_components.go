@@ -36,7 +36,7 @@ type workspaceComponentReport struct {
 	Components []workspaceComponent `json:"components"`
 }
 
-func registerWorkspaceComponents(mux *http.ServeMux, checks *sync.Mutex, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string) {
+func registerWorkspaceComponents(mux *http.ServeMux, checks *sync.Mutex, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string, bridge *ExecutorBridge) {
 	if checks == nil {
 		checks = &sync.Mutex{}
 	}
@@ -58,11 +58,30 @@ func registerWorkspaceComponents(mux *http.ServeMux, checks *sync.Mutex, assets 
 		if r.Context().Err() != nil {
 			return
 		}
+		components := []workspaceComponent{pdf, word, softwarePDF, latex, script, docxPages}
+		if bridge != nil && bridge.Locator != nil {
+			rtReport := bridge.Locator.InspectAll(ctx)
+			for _, c := range rtReport.Components {
+				st := "unavailable"
+				if c.Ready {
+					st = "ready"
+				} else if c.Source == "missing" {
+					st = "unconfigured"
+				}
+				components = append(components, workspaceComponent{
+					ID:      "runtime." + strings.ReplaceAll(c.ID, "-", "_"),
+					Status:  st,
+					Version: c.Version,
+					Message: c.Message,
+				})
+			}
+		}
 		slog.Debug("workspace components checked", "elapsed_ms", time.Since(start).Milliseconds(),
 			"pdf_preview", pdf.Status, "word_export", word.Status, "software_pdf", softwarePDF.Status,
 			"latex_compiler", latex.Status, "script_python", script.Status, "docx_render_pages", docxPages.Status)
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, workspaceComponentReport{
-			Components: []workspaceComponent{pdf, word, softwarePDF, latex, script, docxPages},
+			Components: components,
 		})
 	})
 	mux.HandleFunc(workspaceComponentCheckPath, methodNotAllowed("POST"))
