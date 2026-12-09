@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -44,6 +45,54 @@ type MaterialStructuredPreview struct {
 	TotalLines   int                   `json:"totalLines,omitempty"`
 	Lines        []CodePreviewLine     `json:"lines,omitempty"`
 	Truncated    bool                  `json:"truncated"`
+}
+
+// MarshalJSON ensures empty archives always emit "entries":[] and empty code
+// files always emit "lines":[] instead of omitting them via omitempty.
+func (p MaterialStructuredPreview) MarshalJSON() ([]byte, error) {
+	switch p.Kind {
+	case "archive":
+		entries := p.Entries
+		if entries == nil {
+			entries = []ArchivePreviewEntry{}
+		}
+		return json.Marshal(struct {
+			Kind         string                `json:"kind"`
+			Format       string                `json:"format,omitempty"`
+			TotalEntries int                   `json:"totalEntries"`
+			UnsafeCount  int                   `json:"unsafeCount,omitempty"`
+			Entries      []ArchivePreviewEntry `json:"entries"`
+			Truncated    bool                  `json:"truncated"`
+		}{
+			Kind:         p.Kind,
+			Format:       p.Format,
+			TotalEntries: p.TotalEntries,
+			UnsafeCount:  p.UnsafeCount,
+			Entries:      entries,
+			Truncated:    p.Truncated,
+		})
+	case "code":
+		lines := p.Lines
+		if lines == nil {
+			lines = []CodePreviewLine{}
+		}
+		return json.Marshal(struct {
+			Kind       string            `json:"kind"`
+			Language   string            `json:"language"`
+			TotalLines int               `json:"totalLines"`
+			Lines      []CodePreviewLine `json:"lines"`
+			Truncated  bool              `json:"truncated"`
+		}{
+			Kind:       p.Kind,
+			Language:   p.Language,
+			TotalLines: p.TotalLines,
+			Lines:      lines,
+			Truncated:  p.Truncated,
+		})
+	default:
+		type rawPreview MaterialStructuredPreview
+		return json.Marshal(rawPreview(p))
+	}
 }
 
 func structuredCodeLanguage(name string) string {

@@ -166,16 +166,20 @@ function isMaterialStructuredPreview(value: unknown): value is MaterialStructure
   const preview = value as Partial<MaterialStructuredPreview> | null
   if (!preview || typeof preview.truncated !== 'boolean') return false
   if (preview.kind === 'archive') {
-    return Array.isArray(preview.entries)
+    return preview.entries === undefined || Array.isArray(preview.entries)
   }
   if (preview.kind === 'code') {
-    return typeof preview.language === 'string' && Array.isArray(preview.lines)
+    return typeof preview.language === 'string' && (preview.lines === undefined || Array.isArray(preview.lines))
   }
   return false
 }
 
-export function getMaterialStructuredPreview(projectId: string, materialId: string, signal: AbortSignal) {
-  return request(`${materialPath(projectId, materialId)}/structured-preview`, isMaterialStructuredPreview, { signal })
+export async function getMaterialStructuredPreview(projectId: string, materialId: string, signal: AbortSignal): Promise<MaterialStructuredPreview> {
+  const preview = await request(`${materialPath(projectId, materialId)}/structured-preview`, isMaterialStructuredPreview, { signal })
+  if (preview.kind === 'archive') {
+    return { ...preview, entries: preview.entries ?? [] }
+  }
+  return { ...preview, lines: preview.lines ?? [] }
 }
 
 function isDeleteMaterialReceipt(value: unknown): value is { deleted: boolean; materialId: string } {

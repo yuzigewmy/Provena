@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
-import type { TemplateId } from './projects'
+import { projectStartModeHelp, projectStartModeLabels, templates } from './projects'
+import type { ProjectStartMode, TemplateId } from './projects'
 
 export type WorkbenchLanguage = 'zh-CN' | 'en'
 
@@ -92,7 +93,7 @@ const zhMessages = {
   'projects.scope.READY': '当前项目',
   'projects.scope.ARCHIVED': '归档项目',
   'projects.searchGroup': '项目检索',
-  'projects.searchLabel': '搜索显示名或研究题目',
+  'projects.searchLabel': '搜索项目名称或题目',
   'projects.searchSubmit': '搜索',
   'projects.searchClear': '清除',
   'projects.loading': '正在加载项目…',
@@ -276,7 +277,7 @@ const enMessages: Record<I18nKey, string> = {
   'projects.scope.READY': 'Active Projects',
   'projects.scope.ARCHIVED': 'Archived Projects',
   'projects.searchGroup': 'Project Search',
-  'projects.searchLabel': 'Search display name or research title',
+  'projects.searchLabel': 'Search projects',
   'projects.searchSubmit': 'Search',
   'projects.searchClear': 'Clear',
   'projects.loading': 'Loading projects…',
@@ -439,4 +440,86 @@ export function workflowTitle(locale: WorkbenchLanguage, templateId: WorkflowTem
 export function unreadCountLabel(locale: WorkbenchLanguage, count: number): string {
   if (count <= 0) return ''
   return locale === 'en' ? `${count} unread` : `${count} 条未读`
+}
+
+export function pushSubscriptionCountLabel(locale: WorkbenchLanguage, count: number): string {
+  return locale === 'en' ? ` (${count} registered)` : `（已登记 ${count} 个订阅）`
+}
+
+const enTemplateLabels: Record<TemplateId, string> = {
+  freeform: 'Freeform Research',
+  topic: 'Research Topic Selection',
+  proposal: 'Thesis Proposal',
+  literature_review: 'Literature Review',
+  paper: 'Academic Paper',
+  course_paper: 'Course Paper',
+  course_report: 'Course Report',
+  software_registration: 'Software Copyright Materials',
+  patent_disclosure: 'Patent Technical Disclosure',
+  interactive_survey: 'Interactive Survey',
+  engineering_project: 'Engineering Project',
+  experiment: 'Experiment Plan',
+  automatic_review: 'Multi-Round Manuscript Review',
+  full_research: 'Full Research Pipeline',
+  chinese_paper: 'Chinese Academic Paper',
+  humanities_paper: 'Humanities & Social Sciences Paper',
+  thesis: 'Degree Thesis',
+  existing_materials: 'Draft from Existing Materials',
+  market_research: 'Market Research',
+  math_modeling: 'Math Modeling Contest',
+  big_data_contest: 'Big Data Contest',
+}
+
+const enTemplateSummaries: Record<TemplateId, string> = {
+  freeform: 'Start directly with project chat, materials, and standalone research tasks.',
+  topic: 'Generate candidate topics from verified literature and select a research direction.',
+  proposal: 'Draft a structured degree proposal section by section with defense preparation and delivery checks.',
+  literature_review: 'Organize themes and evidence strictly from verified references in your literature library.',
+  paper: 'Plan arguments from an outline, write the manuscript, and run structural consistency checks.',
+  course_paper: 'Organize research methods and evidence to write a structured course paper with Word export.',
+  course_report: 'Audit factual materials first, then draft implementation, observations, and reflections.',
+  software_registration: 'Assemble versioned source documentation and user manuals with PDF and Word exports.',
+  patent_disclosure: 'Synthesize technical disclosures from materials with schematic SVG figures and evidence checks.',
+  interactive_survey: 'Author and publish interactive questionnaires, collect responses, and run survey analytics.',
+  engineering_project: 'Edit static web prototypes in the workspace with version-pinned sandboxed HTML preview.',
+  experiment: 'Define research scope and build an auditable experiment plan with optional checklists.',
+  automatic_review: 'Review saved Markdown drafts across rounds with authorized revisions and re-evaluation.',
+  full_research: 'End-to-end research pipeline from scope and literature to experiment plan, manuscript, and checks.',
+  chinese_paper: 'Targeted at Chinese journals and conferences: scope, Chinese outline, manuscript, and checks.',
+  humanities_paper: 'Tailored for humanities and social sciences: research framing, outline, manuscript, and checks.',
+  thesis: 'Structured degree thesis drafting with literature grounding, chapters, and formatting checks.',
+  existing_materials: 'Consolidate uploaded notes, data, and drafts into a cohesive verifiable manuscript.',
+  market_research: 'Combine survey cleaning, statistical modeling, and structured market research reporting.',
+  math_modeling: 'Contest-ready workflow supporting public math modeling rules, modeling, and paper delivery.',
+  big_data_contest: 'Structured big data competition workflow from problem framing to methodology and delivery.',
+}
+
+const enStartModeLabels: Record<ProjectStartMode, string> = {
+  save_only: 'Save Project Only (Default)',
+  start_workflow: 'Start Workflow Immediately',
+  collaborate: 'Enter Collaborative Chat',
+}
+
+const enStartModeHelp: Record<ProjectStartMode, string> = {
+  save_only: 'Save project settings first and decide next steps inside the project workspace.',
+  start_workflow: 'Launch the workflow immediately with default settings and show live run status.',
+  collaborate: 'Set default collaboration mode to task proposals and focus the conversation pane.',
+}
+
+export function templateLabel(locale: WorkbenchLanguage, templateId: TemplateId, fallback?: string): string {
+  if (locale === 'en') return enTemplateLabels[templateId] ?? fallback ?? templates[templateId]
+  return fallback ?? templates[templateId]
+}
+
+export function templateSummary(locale: WorkbenchLanguage, templateId: TemplateId, fallback: string): string {
+  if (locale === 'en') return enTemplateSummaries[templateId] ?? fallback
+  return fallback
+}
+
+export function startModeLabel(locale: WorkbenchLanguage, mode: ProjectStartMode): string {
+  return locale === 'en' ? enStartModeLabels[mode] : projectStartModeLabels[mode]
+}
+
+export function startModeHelp(locale: WorkbenchLanguage, mode: ProjectStartMode): string {
+  return locale === 'en' ? enStartModeHelp[mode] : projectStartModeHelp[mode]
 }

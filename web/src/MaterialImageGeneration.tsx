@@ -61,7 +61,9 @@ function matchesGeneration(value: unknown, generationId?: string): value is Gene
     && typeof generation.quality === 'string' && typeof generation.model === 'string'
     && typeof generation.createdAt === 'string' && Number.isFinite(Date.parse(generation.createdAt))
     && (generation.message === undefined || typeof generation.message === 'string')
-    && (generation.status === 'SUCCEEDED' ? isMaterial(generation.material) : generation.material === undefined)
+    && (generation.status === 'SUCCEEDED'
+      ? (generation.material === undefined || isMaterial(generation.material))
+      : generation.material === undefined)
 }
 
 export function MaterialImageGeneration({ projectId, onMaterial }: { projectId: string; onMaterial: (material: Material) => void }) {
@@ -215,6 +217,9 @@ export function MaterialImageGeneration({ projectId, onMaterial }: { projectId: 
       {' · '}<bdi>{generation.prompt}</bdi>
     </p>}
     {generation?.sourceGenerationId && <p className="material-note">原生成记录 <bdi>{generation.sourceGenerationId}</bdi></p>}
+    {generation?.status === 'SUCCEEDED' && !material && <p className="material-note">
+      关联的生成图片已从项目资料库删除，可点击「按原规格重绘」重新生成。
+    </p>}
     {generation?.message && <p className="material-note" dir="auto">{generation.message}</p>}
     {generation?.status === 'INTERRUPTED' && <p className="material-note">
       无法确认生图服务是否已完成上一次请求。生成新图片或确认重绘会发起新的任务。

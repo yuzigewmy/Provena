@@ -3,7 +3,10 @@ import { errorMessage, getProjectEvents, subscribeProjectEvents } from './projec
 import type { ProjectEvent, ProjectEventsConnectionState } from './projects'
 
 const eventKindLabels: Record<string, string> = {
+  'project.launch': '项目创建与启动',
   'file.saved': '文件保存',
+  'workspace.batch_restore': '工作区批量恢复',
+  'archive.imported': '归档导入',
   'turn.updated': '对话回复',
   'task.updated': '任务更新',
   'workflow.step': '工作流步骤',

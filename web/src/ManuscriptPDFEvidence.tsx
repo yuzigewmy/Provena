@@ -33,7 +33,7 @@ function isPathId(value: unknown): value is string {
 }
 
 export function isPDFEvidenceReference(reference: Partial<TurnReference> | null): reference is PDFEvidenceReference {
-  if (!reference || !isPathId(reference.materialId) || typeof reference.name !== 'string' || !reference.name.length) return false
+  if (!reference || reference.renderedPdfSha256 !== undefined || !isPathId(reference.materialId) || typeof reference.name !== 'string' || !reference.name.length) return false
   const { materialId, sha256, page, quote } = reference
   return isPdfQuotes({ [materialId]: { sha256, page, text: quote } }, [materialId])
 }

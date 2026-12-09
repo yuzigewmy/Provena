@@ -53,3 +53,25 @@
   color: var(--muted);
   font-size: 0.75rem;
 }
+.markdown-preview-table-wrap {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+.markdown-preview-content table {
+  border-collapse: collapse;
+  inline-size: max-content;
+  min-inline-size: 100%;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.markdown-preview-content :is(th, td) {
+  padding: 0.4375rem 0.6875rem;
+  border: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+.markdown-preview-content thead th {
+  background: var(--surface-elevated);
+  color: var(--ink);
+  font-weight: 620;
+}

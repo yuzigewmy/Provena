@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
-import { t, useLocale } from './i18n'
-import { errorMessage, getProjectMemorySummary, templates } from './projects'
+import { t, templateLabel, useLocale } from './i18n'
+import type { WorkbenchLanguage } from './i18n'
+import { errorMessage, getProjectMemorySummary } from './projects'
 import type { ProjectMemorySummary as MemorySummaryData } from './projects'
 
 type MemoryState =
@@ -9,17 +10,45 @@ type MemoryState =
   | { kind: 'ready'; data: MemorySummaryData }
   | { kind: 'error'; message: string; data?: MemorySummaryData }
 
-const workflowStatusLabels: Record<string, string> = {
-  READY: '就绪',
-  QUEUED: '排队中',
-  RUNNING: '运行中',
-  WAITING_CONFIRMATION: '等待确认',
-  SUCCEEDED: '已完成',
-  IMPORTED: '导入的历史成果',
-  FAILED: '失败',
-  TIMED_OUT: '已超时',
-  CANCELLED: '已取消',
-  INTERRUPTED: '已中断',
+const workflowStatusLabels: Record<WorkbenchLanguage, Record<string, string>> = {
+  'zh-CN': {
+    READY: '就绪',
+    QUEUED: '排队中',
+    RUNNING: '运行中',
+    WAITING_CONFIRMATION: '等待确认',
+    WAITING_CHECKPOINT: '等待检查点确认',
+    WAITING_TOPIC: '等待选定题目',
+    RANGE_COMPLETED: '阶段区间已完成',
+    PAUSING: '正在暂停',
+    PAUSED: '已暂停',
+    CANCELLING: '正在取消',
+    SUCCEEDED: '已完成',
+    COMPLETED: '已完成',
+    IMPORTED: '导入的历史成果',
+    FAILED: '失败',
+    TIMED_OUT: '已超时',
+    CANCELLED: '已取消',
+    INTERRUPTED: '已中断',
+  },
+  en: {
+    READY: 'Ready',
+    QUEUED: 'Queued',
+    RUNNING: 'Running',
+    WAITING_CONFIRMATION: 'Awaiting Confirmation',
+    WAITING_CHECKPOINT: 'Awaiting Checkpoint',
+    WAITING_TOPIC: 'Awaiting Topic Selection',
+    RANGE_COMPLETED: 'Stage Range Completed',
+    PAUSING: 'Pausing',
+    PAUSED: 'Paused',
+    CANCELLING: 'Cancelling',
+    SUCCEEDED: 'Completed',
+    COMPLETED: 'Completed',
+    IMPORTED: 'Imported History',
+    FAILED: 'Failed',
+    TIMED_OUT: 'Timed Out',
+    CANCELLED: 'Cancelled',
+    INTERRUPTED: 'Interrupted',
+  },
 }
 
 const experimentDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
@@ -76,7 +105,7 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
             <dl className="project-memory-stats">
               <div>
                 <dt>项目模板</dt>
-                <dd>{templates[data.project.templateId]}</dd>
+                <dd>{templateLabel(locale, data.project.templateId)}</dd>
               </div>
               {data.reviewDefaults && (
                 <>
@@ -102,8 +131,8 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
                 <dt>最近工作流</dt>
                 <dd>
                   {data.latestWorkflow
-                    ? `${workflowStatusLabels[data.latestWorkflow.status] ?? data.latestWorkflow.status}（${data.latestWorkflow.succeededSteps}/${data.latestWorkflow.totalSteps} 步）`
-                    : '暂无运行记录'}
+                    ? `${workflowStatusLabels[locale][data.latestWorkflow.status] ?? data.latestWorkflow.status}（${data.latestWorkflow.succeededSteps}/${data.latestWorkflow.totalSteps} ${locale === 'en' ? 'steps' : '步'}）`
+                    : (locale === 'en' ? 'No runs yet' : '暂无运行记录')}
                 </dd>
               </div>
               <div>
@@ -228,7 +257,7 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
                             <td dir="auto">{log.title}</td>
                             <td>
                               <span className={log.status === 'SUCCEEDED' ? 'project-memory-badge' : 'project-memory-warn'}>
-                                {workflowStatusLabels[log.status] ?? log.status}
+                                {workflowStatusLabels[locale][log.status] ?? log.status}
                               </span>
                             </td>
                             <td>

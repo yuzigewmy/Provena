@@ -4,7 +4,7 @@ import { t, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 
 const assistantOpenKey = 'research-agent.assistant.open'
-const assistantMutedKey = 'research-agent.assistant.muted'
+export const assistantMutedKey = 'research-agent.assistant.muted'
 
 function readFlag(key: string): boolean {
   try {
@@ -12,6 +12,10 @@ function readFlag(key: string): boolean {
   } catch {
     return false
   }
+}
+
+export function isAssistantMuted(): boolean {
+  return readFlag(assistantMutedKey)
 }
 
 function writeFlag(key: string, value: boolean) {

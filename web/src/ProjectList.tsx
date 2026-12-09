@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { ChevronRightIcon, CloseIcon, SearchIcon } from './Icons'
-import { t, useLocale } from './i18n'
+import { t, templateLabel, useLocale } from './i18n'
 import { LoadingState, ProjectDate, RequestError } from './ProjectDetails'
-import { errorMessage, listProjects, templates } from './projects'
+import { errorMessage, listProjects } from './projects'
 import type { Project, ProjectFilters, ProjectStatus } from './projects'
 import './project-management.css'
 
@@ -140,7 +140,7 @@ export function ProjectList({ list, hidden, selectedId, hrefFor, onOpen }: Proje
           filter({ q })
         }}>
           <label htmlFor={queryId} className="sr-only-select">{t(locale, 'projects.searchLabel')}</label>
-          <div className="sidebar-search-box">
+          <div className="sidebar-search-box" data-has-clear={filters.q ? 'true' : undefined}>
             <SearchIcon size={14} className="sidebar-search-icon" />
             <input id={queryId} ref={queryInput} type="search" value={query} autoComplete="off"
               placeholder={t(locale, 'projects.searchLabel')}
@@ -175,7 +175,7 @@ export function ProjectList({ list, hidden, selectedId, hrefFor, onOpen }: Proje
                   {project.displayName && project.displayName !== project.title && (
                     <span className="project-row-research-title"><bdi>{project.title}</bdi></span>
                   )}
-                  <span>{templates[project.templateId]}</span>
+                  <span>{templateLabel(locale, project.templateId)}</span>
                   <ProjectDate value={project.createdAt} />
                 </span>
                 <span className="project-arrow" aria-hidden="true"><ChevronRightIcon size={14} /></span>

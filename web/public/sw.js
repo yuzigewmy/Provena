@@ -41,9 +41,14 @@ self.addEventListener('push', (event) => {
     : '收到一条新的研究任务通知，点击查看详情。'
   const target = notificationUrl(payload.url)
   const url = target.pathname + target.search + target.hash
+  const eventTagParts = [payload.kind, payload.entityId, payload.status]
+    .filter((value) => typeof value === 'string' && value.trim())
+    .map((value) => value.trim())
   const tag = typeof payload.tag === 'string' && payload.tag.trim()
     ? payload.tag.trim()
-    : 'research-workbench-push'
+    : eventTagParts.length > 0
+      ? `research-push:${eventTagParts.join(':')}`
+      : `research-push:${Date.now()}`
 
   event.waitUntil(
     self.registration.showNotification(title, {

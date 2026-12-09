@@ -34,9 +34,10 @@ type SystemSection = 'model' | 'compute' | 'backup' | 'components'
 type CreateModeTab = 'form' | 'draft' | 'import'
 
 export type ProjectTarget =
-  | (TaskLink & { workflowRunId?: never; reviewId?: never })
-  | (WorkflowRunLink & { taskId?: never; reviewId?: never })
-  | (ReviewLink & { taskId?: never; workflowRunId?: never })
+  | (TaskLink & { workflowRunId?: never; reviewId?: never; scriptRunId?: never })
+  | (WorkflowRunLink & { taskId?: never; reviewId?: never; scriptRunId?: never })
+  | (ReviewLink & { taskId?: never; workflowRunId?: never; scriptRunId?: never })
+  | { scriptRunId: string; taskId?: never; workflowRunId?: never; reviewId?: never }
 
 type Selection = { projectId: string | null; target?: ProjectTarget }
 
@@ -45,8 +46,10 @@ function selectedFromUrl(): Selection {
   const projectId = params.get('project')
   const workflowRunId = params.get('workflowRun')
   const taskId = params.get('task')
+  const scriptRunId = params.get('scriptRun')
   if (projectId && workflowRunId) return { projectId, target: { workflowRunId } }
   if (projectId && taskId) return { projectId, target: { taskId } }
+  if (projectId && scriptRunId) return { projectId, target: { scriptRunId } }
   const target = readReviewLink(params.get('review'), params.get('reviewVersion'), params.get('reviewKind'))
   if (projectId && target) return { projectId, target }
   return { projectId }
@@ -57,6 +60,7 @@ function sameSelection(a: Selection, b: Selection) {
   const bReview = b.target?.reviewId ? b.target : undefined
   return a.projectId === b.projectId && a.target?.taskId === b.target?.taskId
     && a.target?.workflowRunId === b.target?.workflowRunId
+    && a.target?.scriptRunId === b.target?.scriptRunId
     && aReview?.reviewId === bReview?.reviewId && aReview?.reviewVersionId === bReview?.reviewVersionId
     && aReview?.reviewKind === bReview?.reviewKind
 }
@@ -74,6 +78,10 @@ function projectUrl(projectId: string | null, target?: ProjectTarget) {
   else url.searchParams.delete('task')
   if (projectId !== null && target?.workflowRunId) url.searchParams.set('workflowRun', target.workflowRunId)
   else url.searchParams.delete('workflowRun')
+  if (projectId !== null && target?.scriptRunId) {
+    url.searchParams.set('scriptRun', target.scriptRunId)
+    url.searchParams.set('tab', 'compute')
+  }
   if (projectId !== null && target?.reviewId) {
     url.searchParams.set('review', target.reviewId)
     url.searchParams.set('reviewVersion', target.reviewVersionId)
@@ -102,17 +110,26 @@ function readCopilotDefault(): boolean {
 const QuestionnaireRespond = lazy(() => import('./QuestionnaireRespond'))
 
 export function App() {
+  const preferences = useWorkbenchPreferences()
   const publicId = new URLSearchParams(window.location.search).get('questionnaire')
-  if (publicId === null) return <Workbench />
+  if (publicId === null) {
+    return (
+      <LocaleProvider value={preferences.language}>
+        <Workbench preferences={preferences} />
+      </LocaleProvider>
+    )
+  }
 
   return (
-    <Suspense fallback={<main className="workbench"><p role="status">正在读取问卷…</p></main>}>
-      <QuestionnaireRespond key={publicId} publicId={publicId} />
-    </Suspense>
+    <LocaleProvider value={preferences.language}>
+      <Suspense fallback={<main className="workbench"><p role="status">{preferences.language === 'en' ? 'Loading questionnaire…' : '正在读取问卷…'}</p></main>}>
+        <QuestionnaireRespond key={publicId} publicId={publicId} />
+      </Suspense>
+    </LocaleProvider>
   )
 }
 
-function Workbench() {
+function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenchPreferences> }) {
   const [selection, setSelection] = useState(selectedFromUrl)
   const { projectId: selectedId, target } = selection
   const [projectLaunch, setProjectLaunch] = useState<(CreateProjectLaunchOptions & { projectId: string }) | undefined>()
@@ -120,9 +137,8 @@ function Workbench() {
   const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
-  const [requestedTab, setRequestedTab] = useState<{ tab: ProjectDomainTab; seq: number } | undefined>()
+  const [requestedTab, setRequestedTab] = useState<{ projectId: string; tab: ProjectDomainTab; seq: number } | undefined>()
   const list = useProjectList()
-  const preferences = useWorkbenchPreferences()
   const heading = useRef<HTMLHeadingElement>(null)
   const focusOnNavigate = useRef(false)
   const creating = selectedId === null
@@ -145,6 +161,7 @@ function Workbench() {
     const next = selectedFromUrl()
     if (sameSelection(next, selection)) return
     setSystemSection(null)
+    setRequestedTab(undefined)
     focusOnNavigate.current = true
     setSelection(next)
   })
@@ -162,8 +179,16 @@ function Workbench() {
     }
   }, [selection, systemSection])
 
+  function closeSidebarOnNarrow() {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 56rem)').matches && !preferences.sidebarHidden) {
+      preferences.closeSidebarTransient()
+    }
+  }
+
   function navigate(projectId: string | null, nextTarget?: ProjectTarget) {
     setSystemSection(null)
+    setRequestedTab(undefined)
+    closeSidebarOnNarrow()
     const next = { projectId, target: nextTarget }
     if (!sameSelection(next, selectedFromUrl())) window.history.pushState(null, '', projectUrl(projectId, nextTarget))
     else if (!nextTarget) {
@@ -195,9 +220,10 @@ function Workbench() {
     })
   }
 
-  function openSystem(section: SystemSection) {
-    const opening = systemSection !== section
+  function openSystem(section: SystemSection, options?: { forceOpen?: boolean }) {
+    const opening = options?.forceOpen ? true : systemSection !== section
     setSystemSection(opening ? section : null)
+    closeSidebarOnNarrow()
     if (!opening) return
     window.setTimeout(() => {
       const selector = section === 'model' ? '.model-connection'
@@ -213,11 +239,12 @@ function Workbench() {
 
   function handleQuickNavigate(quick: AssistantQuickTarget) {
     if (quick === 'components') {
-      openSystem('components')
+      openSystem('components', { forceOpen: true })
       return
     }
     setSystemSection(null)
-    setRequestedTab((prev) => ({ tab: quick, seq: (prev?.seq ?? 0) + 1 }))
+    if (selectedId === null) return
+    setRequestedTab((prev) => ({ projectId: selectedId, tab: quick, seq: (prev?.seq ?? 0) + 1 }))
   }
 
   const locale = preferences.language
@@ -229,7 +256,6 @@ function Workbench() {
       : (currentProject?.displayName || currentProject?.title || t(locale, 'app.projectDetails'))
 
   return (
-    <LocaleProvider value={locale}>
       <div className="app-shell" data-sidebar-hidden={preferences.sidebarHidden}>
         {/* Left Collapsible Navigation & Project Sidebar */}
         <aside className="app-sidebar" hidden={preferences.sidebarHidden} aria-label={t(locale, 'projects.title')}>
@@ -428,6 +454,7 @@ function Workbench() {
                   taskLink={target?.taskId ? target : undefined}
                   workflowRunLink={target?.workflowRunId ? target : undefined}
                   reviewLink={target?.reviewId ? target : undefined}
+                  scriptRunLink={target?.scriptRunId ? target : undefined}
                   copilotOpen={copilotOpen}
                   onToggleCopilot={toggleCopilot}
                   requestedTab={requestedTab}
@@ -444,6 +471,5 @@ function Workbench() {
 
         <WorkbenchAssistant projectId={selectedId} language={locale} onQuickNavigate={handleQuickNavigate} />
       </div>
-    </LocaleProvider>
   )
 }

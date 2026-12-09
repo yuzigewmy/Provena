@@ -78,12 +78,16 @@ export function useWorkbenchPreferences() {
     rememberPreference(sidebarKey, next ? 'hidden' : 'visible')
   }
 
+  function closeSidebarTransient() {
+    setSidebarHidden(true)
+  }
+
   function chooseLanguage(next: WorkbenchLanguage) {
     setLanguage(next)
     rememberPreference(languageKey, next)
   }
 
-  return { theme, chooseTheme, sidebarHidden, toggleSidebar, language, chooseLanguage }
+  return { theme, chooseTheme, sidebarHidden, toggleSidebar, closeSidebarTransient, language, chooseLanguage }
 }
 
 export function WorkbenchPreferences({ theme, chooseTheme, language, chooseLanguage }: Pick<

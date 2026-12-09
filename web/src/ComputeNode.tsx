@@ -92,7 +92,7 @@ export function ComputeNode() {
     }
   }
 
-  return <details className="model-connection" id="compute-node" onToggle={(event) => {
+  return <details className="model-connection compute-node" id="compute-node" onToggle={(event) => {
     if (event.target !== event.currentTarget) return
     const expanded = event.currentTarget.open
     if (expanded) loadConfig()
