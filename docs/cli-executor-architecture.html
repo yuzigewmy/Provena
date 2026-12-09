@@ -1,0 +1,2030 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provena 底层执行器重构架构规格书</title>
+<meta name="description" content="Provena 底层执行器重构设计：Claude CLI / Codex CLI 双引擎、CC-Switch 模型切换控制面、瞬态物化沙箱与跨模型对抗协作">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap">
+<style>
+/* Layout: the console's mono world as a spec sheet — teal hairline grid ground, a sticky contents rail,
+   one reading column whose figures and tables run full width as instrument panels with + registration marks. */
+:root {
+  color-scheme: dark;
+  --paper: #040a0b; --paper-2: #071112; --grid: #0c1e21; --rule: #1b3f45; --rule-soft: #11292d;
+  --chalk: #d3eef3; --dim: #7ea3ab; --faint: #4e7078;
+  --cyan: #2ba6da; --amber: #fe9900; --red: #ff2157; --green: #35c98b;
+  --screen: #020506; --screen-ink: #9cc7cf;
+  --display: "Space Mono", ui-monospace, Menlo, monospace;
+  --body: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, "PingFang SC", "Noto Sans SC", monospace;
+  --cyan-wash: color-mix(in srgb, var(--cyan) 9%, transparent);
+  --cyan-line: color-mix(in srgb, var(--cyan) 45%, transparent);
+  --amber-wash: color-mix(in srgb, var(--amber) 9%, transparent);
+  --amber-line: color-mix(in srgb, var(--amber) 45%, transparent);
+  --green-wash: color-mix(in srgb, var(--green) 9%, transparent);
+  --green-line: color-mix(in srgb, var(--green) 45%, transparent);
+  --card: color-mix(in srgb, var(--paper-2) 92%, transparent);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --paper: #e8eff1; --paper-2: #f5f9fa; --grid: #dde7ea; --rule: #a7c3ca; --rule-soft: #cfdfe3;
+  --chalk: #08242a; --dim: #3b6670; --faint: #5c7f88;
+  --cyan: #0e6e9c; --amber: #a65c00; --red: #c8103c; --green: #0d7a50;
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+body {
+  margin: 0; color: var(--chalk); background-color: var(--paper);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  font: 15px/1.75 var(--body);
+}
+a { color: var(--cyan); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.wrap { max-width: 1320px; margin: 0 auto; padding: 32px 24px 80px; }
+.num, code, kbd, pre { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* ---------- header ---------- */
+.top { display: grid; gap: 16px; padding-block: 8px 28px; border-bottom: 1px solid var(--rule); margin-bottom: 28px; }
+.mark { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.plate {
+  position: relative; display: inline-flex; gap: 10px; align-items: baseline; padding: 6px 14px;
+  border: 1px solid var(--rule); font-family: var(--display); font-size: 14px; letter-spacing: 0.02em;
+}
+.plate em { font-style: normal; color: var(--cyan); font-weight: 700; }
+.plate::before, .plate::after, .panel::before, .panel::after {
+  content: "+"; position: absolute; font: 400 13px/1 var(--display); color: var(--faint);
+}
+.plate::before { top: -8px; left: -6px; } .plate::after { bottom: -8px; right: -6px; }
+.mark-sub { font: 12px var(--display); color: var(--dim); text-transform: uppercase; letter-spacing: 0.14em; }
+.top h1 { margin: 6px 0 0; font: 700 34px/1.25 var(--body); letter-spacing: 0.01em; text-wrap: balance; }
+.lede { margin: 0; max-width: 68ch; color: var(--dim); font-size: 16px; }
+.meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.chip { font: 12px/1 var(--display); padding: 6px 9px; border: 1px solid var(--rule); color: var(--dim); background: var(--paper); }
+.chip.warn { color: var(--amber); border-color: var(--amber-line); background: var(--amber-wash); }
+.chip.mono { font-family: var(--mono); }
+button.chip { cursor: pointer; }
+button.chip:hover { border-color: var(--cyan); color: var(--cyan); }
+.review { border: 1px solid var(--cyan-line); background: var(--cyan-wash); padding: 14px 18px; max-width: 880px; }
+.review-h { font: 700 12px var(--display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--cyan); }
+.review-l { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 3px; }
+
+/* ---------- layout ---------- */
+.layout { display: grid; grid-template-columns: 256px minmax(0, 1fr); gap: 40px; align-items: start; }
+.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow: auto; font-size: 13px; }
+.toc summary { font: 700 12px var(--display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); cursor: pointer; padding-block: 4px 8px; }
+.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.toc ol.sub { padding-left: 12px; margin-block: 2px 6px; display: none; }
+.toc li.open > ol.sub { display: grid; }
+.toc a { display: block; color: var(--dim); padding: 3px 8px; border-left: 1px solid var(--rule-soft); line-height: 1.45; }
+.toc a:hover { color: var(--chalk); text-decoration: none; }
+.toc a.on { color: var(--chalk); border-left-color: var(--cyan); background: var(--cyan-wash); }
+
+/* ---------- document ---------- */
+.doc { min-width: 0; }
+.doc > * { max-width: 78ch; }
+.doc > .tbl, .doc > pre, .doc > figure { max-width: 100%; }
+.doc h2 {
+  font: 700 23px/1.35 var(--body); margin: 56px 0 14px; padding-top: 14px; border-top: 1px solid var(--rule);
+  text-wrap: balance; scroll-margin-top: 16px;
+}
+.doc h3 { font: 700 17px/1.45 var(--body); margin: 34px 0 8px; color: var(--chalk); text-wrap: balance; scroll-margin-top: 16px; }
+.doc h2:first-child { margin-top: 0; }
+.doc p { margin: 10px 0; }
+.doc ul, .doc ol { padding-left: 22px; margin: 8px 0; }
+.doc li { margin: 3px 0; }
+.doc li > ul, .doc li > ol { margin: 3px 0; }
+.doc strong { color: var(--chalk); font-weight: 700; }
+.doc code { font-size: 0.86em; padding: 1px 5px; border: 1px solid var(--rule-soft); background: var(--paper-2); color: var(--chalk); white-space: break-spaces; }
+.doc pre {
+  margin: 14px 0; padding: 14px 16px; overflow-x: auto; background: var(--paper-2); border: 1px solid var(--rule-soft);
+  border-left: 2px solid var(--rule); font-size: 12.5px; line-height: 1.6;
+}
+.doc :not(pre) > code { overflow-wrap: anywhere; }
+.doc pre code { border: 0; padding: 0; background: none; white-space: pre; font-size: inherit; }
+.tbl { overflow-x: auto; margin: 14px 0; border: 1px solid var(--rule-soft); background: var(--card); }
+.tbl table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.6; }
+.tbl th {
+  text-align: left; font: 700 11.5px/1.4 var(--display); letter-spacing: 0.06em; color: var(--dim);
+  padding: 9px 12px; border-bottom: 1px solid var(--rule); background: var(--paper-2); white-space: nowrap;
+}
+.tbl td { padding: 8px 12px; border-bottom: 1px solid var(--rule-soft); vertical-align: top; }
+.tbl tr:last-child td { border-bottom: 0; }
+.tbl td:first-child { white-space: nowrap; }
+
+/* ---------- figures ---------- */
+.fig { margin: 22px 0 26px; }
+.panel { position: relative; border: 1px solid var(--rule); background: var(--card); padding: 14px; }
+.panel::before { top: -8px; left: -6px; } .panel::after { bottom: -8px; right: -6px; }
+.fig svg { display: block; width: 100%; height: auto; }
+.fig figcaption { margin-top: 10px; font-size: 13px; color: var(--dim); max-width: 82ch; }
+
+.svg-spec .panel { overflow-x: auto; }
+.svg-spec svg { font-family: var(--body); min-width: 780px; }
+.svg-spec .frame { fill: none; stroke: var(--rule); stroke-width: 1; }
+.svg-spec .frame.strong { stroke: var(--cyan-line); fill: var(--cyan-wash); }
+.svg-spec .frame.amber { stroke: var(--amber-line); fill: var(--amber-wash); }
+.svg-spec .box { fill: var(--paper); stroke: var(--rule); stroke-width: 1; }
+.svg-spec .box.accent { stroke: var(--cyan); }
+.svg-spec .box.reflex { stroke: var(--amber); fill: var(--amber-wash); }
+.svg-spec .box.ok { stroke: var(--green-line); fill: var(--green-wash); }
+.svg-spec .dashed { stroke-dasharray: 5 4; }
+.svg-spec text { fill: var(--chalk); font-size: 12.5px; }
+.svg-spec .t-strong { font-weight: 700; font-size: 13px; }
+.svg-spec .t-dim { fill: var(--dim); font-size: 11.5px; }
+.svg-spec .t-xs { fill: var(--faint); font-size: 10.5px; font-family: var(--mono); }
+.svg-spec .t-band { fill: var(--faint); font: 700 11px var(--display); letter-spacing: 0.11em; }
+.svg-spec .t-cyan { fill: var(--cyan); font-size: 12px; font-weight: 700; }
+.svg-spec .t-amber { fill: var(--amber); font-size: 12px; font-weight: 700; }
+.svg-spec .t-green { fill: var(--green); font-size: 12px; font-weight: 700; }
+.svg-spec .ln-ink { stroke: var(--dim); stroke-width: 1.4; fill: none; }
+.svg-spec .ln-cyan { stroke: var(--cyan); stroke-width: 1.6; fill: none; }
+.svg-spec .ln-amber { stroke: var(--amber); stroke-width: 1.6; fill: none; }
+.svg-spec .ln-green { stroke: var(--green); stroke-width: 1.6; fill: none; }
+.svg-spec .m-ink { fill: var(--dim); }
+.svg-spec .m-cyan { fill: var(--cyan); }
+.svg-spec .m-amber { fill: var(--amber); }
+.svg-spec .m-green { fill: var(--green); }
+
+/* ---------- timeline figure ---------- */
+#fig-timeline .zoom { fill: var(--cyan-wash); stroke: none; }
+#fig-timeline .trig { stroke: var(--amber); stroke-width: 1.5; stroke-dasharray: 4 3; }
+#fig-timeline .bar-safe { fill: var(--green); }
+#fig-timeline .bar-reflex { fill: var(--amber); }
+#fig-timeline .band-model { fill: var(--amber-wash); stroke: var(--amber-line); }
+#fig-timeline .band-e2e { fill: var(--amber-line); }
+#fig-timeline .tick-amber { stroke: var(--amber); stroke-width: 2; }
+#fig-timeline .tick-limit { stroke: var(--red); stroke-width: 2; stroke-dasharray: 3 2; }
+#fig-timeline .bar-brain { fill: var(--cyan); }
+#fig-timeline .bar-brain.soft { fill: var(--cyan-line); }
+#fig-timeline .ax { stroke: var(--dim); stroke-width: 1; }
+
+/* ---------- mock console ---------- */
+.mock { display: grid; gap: 14px; font-size: 13px; }
+.mock-note { justify-self: end; font: 11px var(--display); letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+.ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--rule); background: var(--paper); padding: 10px; display: grid; gap: 8px; align-content: start; }
+.tile.sel { border-color: var(--cyan); box-shadow: inset 0 0 0 1px var(--cyan-line); }
+.tile.new { border-style: dashed; }
+.tile-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-family: var(--mono); }
+.thumb { padding: 10px; background: var(--screen); display: grid; gap: 4px; align-content: center; min-height: 68px; border: 1px solid var(--rule-soft); }
+.thumb span { font: 11px/1.45 var(--mono); color: var(--screen-ink); }
+.thumb span.hl { color: var(--cyan); }
+.thumb span.am { color: var(--amber); }
+.tile-vals { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 12px; }
+.tile-vals b { color: var(--chalk); font-weight: 500; }
+.tile-foot { font-size: 12px; color: var(--cyan); }
+.pill { font: 11px/1 var(--mono); padding: 4px 7px; border: 1px solid var(--rule); white-space: nowrap; }
+.pill.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+.pill.busy { color: var(--amber); border-color: var(--amber-line); }
+.pill.info { color: var(--cyan); border-color: var(--cyan-line); }
+
+.dev { border: 1px solid var(--rule); background: var(--paper); padding: 12px; display: grid; gap: 12px; }
+.dev-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dev-name { font: 700 15px var(--mono); }
+.dev-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.t-dim { color: var(--dim); } .t-red { color: var(--red); } .t-amber { color: var(--amber); }
+.stop { font: 700 12px var(--display); color: var(--red); background: transparent; border: 1px solid var(--red); padding: 6px 12px; cursor: pointer; }
+.stop:hover { background: color-mix(in srgb, var(--red) 12%, transparent); }
+.grid2 { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ctl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ctl .span2 { grid-column: span 2; }
+.w { border: 1px solid var(--rule-soft); background: var(--paper-2); padding: 10px; display: grid; gap: 7px; align-content: start; min-width: 0; }
+.w-tag { font: 11px/1.4 var(--mono); color: var(--cyan); }
+.w-foot { font: 11px/1.4 var(--mono); color: var(--faint); }
+.screen { background: var(--screen); border: 1px solid var(--rule-soft); }
+.screen svg { display: block; width: 100%; height: auto; }
+.term { padding: 10px 12px; font: 11.5px/1.6 var(--mono); color: var(--screen-ink); display: grid; gap: 3px; }
+.term .c-ts { color: var(--faint); }
+.term .c-cy { color: var(--cyan); }
+.term .c-am { color: var(--amber); }
+.term .c-ok { color: var(--green); }
+.kv { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.kv span { color: var(--dim); font: 12px var(--mono); }
+.kv b { font: 500 14px var(--mono); display: inline-flex; align-items: center; gap: 6px; }
+.kv b.enum { font-size: 11.5px; padding: 2px 7px; border: 1px solid var(--rule); }
+.gauge { position: relative; height: 8px; background: var(--rule-soft); }
+.gauge .fill { position: absolute; inset: 0 auto 0 0; background: var(--green); }
+.gauge .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; }
+.gauge .mark.bad { background: var(--red); } .gauge .mark.warn { background: var(--amber); }
+.gauge-scale { display: flex; justify-content: space-between; font: 10px var(--mono); color: var(--faint); }
+.lamp { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.lamp.on { background: var(--green); box-shadow: 0 0 6px color-mix(in srgb, var(--green) 60%, transparent); }
+.lamp.warn { background: var(--amber); box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 60%, transparent); }
+.lamp.off { background: var(--faint); }
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn, .run {
+  font: 12px var(--mono); color: var(--chalk); background: var(--paper); border: 1px solid var(--rule);
+  padding: 5px 9px; cursor: pointer;
+}
+.chip-btn.active { border-color: var(--cyan); color: var(--cyan); background: var(--cyan-wash); }
+.chip-btn:hover, .run:hover { border-color: var(--cyan); color: var(--cyan); }
+.run { justify-self: start; border-color: var(--cyan-line); color: var(--cyan); }
+.sl { display: grid; grid-template-columns: 44px minmax(0, 1fr) 54px; gap: 8px; align-items: center; font: 12px var(--mono); color: var(--dim); }
+.sl b { color: var(--chalk); font-weight: 500; text-align: right; }
+.sl input { width: 100%; accent-color: var(--cyan); }
+.paused { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font: 11.5px var(--mono); color: var(--amber); }
+
+/* ---------- narrow ---------- */
+@media (max-width: 1000px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .toc { position: static; max-height: none; border: 1px solid var(--rule-soft); background: var(--card); padding: 8px 12px; }
+  .toc ol.sub { display: none !important; }
+  .ctl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .wrap { padding: 20px 16px 60px; }
+  .top h1 { font-size: 26px; }
+  .ov, .grid2, .grid3, .ctl { grid-template-columns: minmax(0, 1fr); }
+  .ctl .span2 { grid-column: auto; }
+  .tbl table { font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+html { scroll-behavior: smooth; }
+.doc hr { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="mark">
+      <span class="plate"><b>Provena</b><em>×</em><b>CLI Runtime</b></span>
+      <span class="mark-sub">architecture specification</span>
+    </div>
+    <h1>底层执行器重构与 CC-Switch 模型路由架构</h1>
+    <p class="lede">只换发动机，强化三层协同：保留 Provena 现有的上层 Skill 资产（<code>.agents/</code>）与中层 17 套工作流状态机（<code>internal/workbench</code>），把底层重构为<strong>全量内置</strong>的 <strong>Claude CLI / Codex CLI</strong> 自治执行双引擎与 <strong>CC-Switch</strong> 模型路由控制面；同时博采 15+ 开源科研 Agent 精华，补齐<strong>零明文凭据回环代理、步内异构审稿 MCP 桥、三库 2/3 引文交叉验真、全稿共享黑板、反馈编译工单与反防御/锁证去 AI/五步制图 Skill 体系</strong>。</p>
+    <div class="meta">
+      <span class="chip warn">v1.2 开源博采升级 · 暂不执行代码</span>
+      <span class="chip">2026-12-09</span>
+      <span class="chip">只改了方案文档，代码没动</span>
+      <span class="chip mono">docs/cli-executor-architecture.html</span>
+      <button type="button" class="chip" id="theme-btn" aria-label="切换明暗主题">切换明暗主题</button>
+    </div>
+    <div class="review">
+      <div class="review-h">v1.1 已锁定四项基线 ＋ v1.2 开源架构博采升级要点</div>
+      <ol class="review-l">
+        <li><strong>四项锁定基线不变</strong>：① <code>cc-switch</code> 与双 CLI（含便携 Node）全量内置于 <code>runtime/</code>；② 开放 CLI 联网搜索；③ 右侧 Copilot 默认走 CLI 只读沙箱（<code>SandboxReadOnly</code>）；④ 同模型盲审「醒目告警 + 允许临时放行并记 <code>same_model_waived</code>」（<a href="#s-4-2">§4.2</a>、<a href="#s-4-3">§4.3</a>、<a href="#s-6-3">§6.3</a>）</li>
+        <li><strong>底层安全与协同加固（借鉴 AI-Scientist-v3 · ARIS · AutoResearchClaw · Claude Scholar）</strong>：本地回环凭据代理实现子进程<strong>零明文 API Key</strong> 防注入外泄；<code>0444</code> 封印自检脚本出沙箱重验哈希防作弊；内置步内异构审稿 MCP 桥替代已废弃的 <code>codex mcp-server</code>；支持复杂步 Beast Mode 升档与 Windows 短路径沙箱（<a href="#s-3-7">§3.7</a>、<a href="#s-4-5">§4.5</a>）</li>
+        <li><strong>中层验真与编排深化（借鉴 OpenDraft · PaSa · PaperOrchestra · FAROS · AutoResearchClaw）</strong>：两段式深搜 + <strong>Crossref / OpenAlex / Semantic Scholar 三库 2/3 交叉验真与摘要-主张对齐</strong>；<code>MANUSCRIPT_BLACKBOARD.json</code> 锁死跨节符号术语；盲审意见编译为强类型 <code>RevisionTicket</code>；三级 HITL + <code>SmartPause</code> 熔断与 Word 修订留痕导出（<a href="#s-5-3">§5.3</a>、<a href="#s-5-6">§5.6</a>）</li>
+        <li><strong>上层写作与制图 Skill 升级（借鉴 anti-defensive · academic-humanizer · PaperBanana · PaperSpine）</strong>：常驻 <code>AGENTS.md ≤ 4 KB</code> + 单语种挂载防指令稀释；融入 12 条反防御叙事准则、锁证据去 AI 味 + 标杆论文跟写校准、以及五步参考驱动科研制图闭环 <code>publication-figure</code>（<a href="#s-5-5">§5.5</a>、<a href="#s-B-5">§B.5</a>）</li>
+      </ol>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="toc" aria-label="目录">
+      <details open id="toc-details">
+        <summary>目录</summary>
+        <ol>
+          <li><a href="#s-1" data-id="s-1">1. 总览</a>
+            <ol class="sub">
+              <li><a href="#s-1-1" data-id="s-1-1">1.1 为什么要换底层</a></li>
+              <li><a href="#s-1-2" data-id="s-1-2">1.2 名字和三层边界</a></li>
+              <li><a href="#s-1-3" data-id="s-1-3">1.3 各层管什么、不管什么</a></li>
+            </ol>
+          </li>
+          <li><a href="#s-2" data-id="s-2">2. 六条设计铁律（已定）</a></li>
+          <li><a href="#s-3" data-id="s-3">3. 执行契约：internal/executor（中层 ↔ 底层）</a>
+            <ol class="sub">
+              <li><a href="#s-3-1" data-id="s-3-1">3.1 核心 Go 接口</a></li>
+              <li><a href="#s-3-2" data-id="s-3-2">3.2 双引擎适配器：claude-cli 与 codex-cli</a></li>
+              <li><a href="#s-3-3" data-id="s-3-3">3.3 JSONL 事件流归一化</a></li>
+              <li><a href="#s-3-4" data-id="s-3-4">3.4 会话续接与门禁打回热修补</a></li>
+              <li><a href="#s-3-5" data-id="s-3-5">3.5 取消、超时与跨平台进程树回收</a></li>
+              <li><a href="#s-3-6" data-id="s-3-6">3.6 多模态与极短编辑旁路（direct-http）</a></li>
+              <li><a href="#s-3-7" data-id="s-3-7">3.7 回环凭据代理与步内异构审稿 MCP 桥</a></li>
+            </ol>
+          </li>
+          <li><a href="#s-4" data-id="s-4">4. 模型切换与配置控制面：CC-Switch 集成</a>
+            <ol class="sub">
+              <li><a href="#s-4-1" data-id="s-4-1">4.1 全局配置文件的并发陷阱</a></li>
+              <li><a href="#s-4-2" data-id="s-4-2">4.2 内置 cc-switch.db + 单任务瞬态投影</a></li>
+              <li><a href="#s-4-3" data-id="s-4-3">4.3 角色路由矩阵与对抗告警豁免机制</a></li>
+              <li><a href="#s-4-4" data-id="s-4-4">4.4 与宿主机 CC-Switch 的双向同步</a></li>
+              <li><a href="#s-4-5" data-id="s-4-5">4.5 复杂度分级升档与受控经验蒸馏</a></li>
+            </ol>
+          </li>
+          <li><a href="#s-5" data-id="s-5">5. 瞬态物化沙箱与三层协同强化</a>
+            <ol class="sub">
+              <li><a href="#s-5-1" data-id="s-5-1">5.1 沙箱目录布局</a></li>
+              <li><a href="#s-5-2" data-id="s-5-2">5.2 上层 Skill 与契约按需挂载</a></li>
+              <li><a href="#s-5-3" data-id="s-5-3">5.3 两段深搜、三库 2/3 引文验真与脱敏</a></li>
+              <li><a href="#s-5-4" data-id="s-5-4">5.4 确定性门禁与原子版本入库</a></li>
+              <li><a href="#s-5-5" data-id="s-5-5">5.5 上层写作与制图 Skill 体系升级</a></li>
+              <li><a href="#s-5-6" data-id="s-5-6">5.6 全稿黑板、反馈编译与分级 HITL</a></li>
+            </ol>
+          </li>
+          <li><a href="#s-6" data-id="s-6">6. 工作台界面：执行器与路由控制台</a>
+            <ol class="sub">
+              <li><a href="#s-6-1" data-id="s-6-1">6.1 改哪里、不改哪里</a></li>
+              <li><a href="#s-6-2" data-id="s-6-2">6.2 面板结构与实时轨迹示意</a></li>
+              <li><a href="#s-6-3" data-id="s-6-3">6.3 全量内置 runtime/ 目录与完整性自检</a></li>
+            </ol>
+          </li>
+          <li><a href="#s-7" data-id="s-7">7. 现有代码去留对照（之后剩什么）</a></li>
+          <li><a href="#s-8" data-id="s-8">8. 实施顺序（评审通过后再动代码）</a></li>
+          <li><a href="#s-9" data-id="s-9">9. 端到端运行例子</a></li>
+          <li><a href="#s-10" data-id="s-10">10. 已锁定决策与默认参数清单</a></li>
+          <li><a href="#s-appA" data-id="s-appA">附录 A：数据表与北向 API 变更一览</a></li>
+          <li><a href="#s-appB" data-id="s-appB">附录 B：设计依据与开源项目博采拆解</a>
+            <ol class="sub">
+              <li><a href="#s-B-1" data-id="s-B-1">B.1 Modex · MH Agent 架构借鉴</a></li>
+              <li><a href="#s-B-2" data-id="s-B-2">B.2 Provena 现有推理层痛点定位</a></li>
+              <li><a href="#s-B-3" data-id="s-B-3">B.3 Claude CLI 与 Codex CLI 非交互能力核对</a></li>
+              <li><a href="#s-B-4" data-id="s-B-4">B.4 CC-Switch 存储与配置接管机制</a></li>
+              <li><a href="#s-B-5" data-id="s-B-5">B.5 15+ 开源科研写作 Agent 吸收矩阵</a></li>
+            </ol>
+          </li>
+        </ol>
+      </details>
+    </nav>
+
+    <main class="doc">
+<p><strong>这份文档定义 Provena 下一代底层执行引擎的重构规格。</strong> 目标很明确：上层已经沉淀好的复杂网络与科研写作 Skill（<code>.agents/</code>）、中层已经跑通的 17 套模板化工作流与版本化状态机（<code>internal/workbench</code>）<strong>全部保留</strong>；只把最底下那层「拼一段字符串发一次 OpenAI <code>/chat/completions</code>」的薄客户端（<code>internal/inference</code>），升级成真正能读资料、跑代码、调脚本自检、跨模型对抗审稿的 <strong>CLI 自治执行层（Claude CLI / Codex CLI）＋ CC-Switch 模型路由控制面</strong>。</p>
+<p>这里写清五件事：</p>
+<ul>
+  <li>中层工作流怎么在不改状态机的前提下，把任务交给 <code>claude</code> 或 <code>codex</code> 子进程跑（§3）；</li>
+  <li>怎么用 <code>cc-switch</code> 统一管供应商、密钥和模型切换，同时保证多任务/多视角并发时<strong>零配置冲突</strong>（§4）；</li>
+  <li>怎么把 Provena 的内容寻址对象库（<code>data/objects/SHA-256</code>）物化成 CLI 能直接读写的隔离沙箱，并在出沙箱时卡住确定性门禁（§5）；</li>
+  <li>现有的 <code>internal/inference</code> 和 <code>ModelConnection.tsx</code> 哪些保留、哪些退役（§6、§7）；</li>
+  <li>分几步落地、每步怎么验收（§8）。</li>
+</ul>
+<p>状态：v1.2 开源博采升级稿（2026-12-09）。四项核心开关保持锁定，并融合 15+ 主流开源论文写作与科研 Agent 的上中下三层优秀机制，暂不执行代码重构。</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>阶段演进</th>
+<th>底层执行方式与架构特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>现有基线（main <code>fcc712e</code>）</td>
+<td><strong>单轮 HTTP 直连</strong>：<code>internal/inference/client.go</code> 直接调单一 <code>BaseURL/chat/completions</code>；全局只绑一套 <code>ConnectionFingerprint</code>；<code>.agents/skills/</code> 仅给外部 IDE 用，工作台运行时并未挂载</td>
+</tr>
+<tr>
+<td>v1.0（初版草案）</td>
+<td>提出三层解耦 + <code>claude-cli</code> / <code>codex-cli</code> 双引擎 + <code>cc-switch</code> 瞬态配置投影 + 瞬态物化沙箱与 <code>--resume</code> 门禁热修补</td>
+</tr>
+<tr>
+<td>v1.1（评审定稿）</td>
+<td><strong>拍板四项关键工程取舍</strong>：1) <code>cc-switch</code> 与两个 CLI（含便携 Node）<strong>全量内置</strong>于发行包 <code>runtime/</code>；2) <strong>开放 CLI 联网搜索</strong>；3) 右侧 AI Copilot <strong>默认走 CLI 只读沙箱</strong>；4) 跨模型对抗审稿采用<strong>「醒目告警 + 允许临时放行并留审计标记」</strong></td>
+</tr>
+<tr>
+<td><strong>v1.2（开源博采升级）</strong></td>
+<td><strong>横向吸收 15+ 开源科研 Agent 精华强化三层</strong>：<strong>上层</strong>引入 <code>≤4KB</code> 精简常驻核心 + 单语种挂载、12 条反防御学术叙事、锁证据去 AI 味 + 标杆论文跟写、五步参考驱动制图 Skill（<code>PaperBanana</code> 范式）；<strong>中层</strong>升级为 <code>PaSa</code> 两段深搜 + <code>OpenDraft</code> 三库 2/3 引文交叉验真与摘要-主张对齐、<code>PaperOrchestra</code> 全稿共享黑板、<code>FAROS</code> 反馈编译工单（<code>RevisionTicket</code>）、三级 HITL + <code>SmartPause</code> 与 Word 修订留痕导出；<strong>底层</strong>引入 <code>AI-Scientist-v3</code> 本地回环零明文凭据代理 + <code>0444</code> 封印脚本防篡改、<code>ARIS</code> 步内异构审稿 MCP 桥与 Beast Mode 复杂度升档</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="s-1">1. 总览</h2>
+
+<figure class="fig svg-spec" id="fig-arch">
+<div class="panel">
+<svg viewBox="0 0 960 726" role="img" aria-label="Provena 三层架构图：上层沿用 .agents/skills 与规范，中层保留 internal/workbench 工作流状态机，底层重构为 Claude CLI / Codex CLI 执行器与 CC-Switch 模型控制面">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-ink"/></marker>
+    <marker id="ahc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-cyan"/></marker>
+    <marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-amber"/></marker>
+  </defs>
+
+  <!-- LAYER 1: SKILLS -->
+  <text x="16" y="20" class="t-band">LAYER 1 · 上层：SKILL 与科研规范资产（≤4KB 常驻核心 + 单语种按需挂载 + 封印自检脚本）</text>
+  <rect x="16" y="28" width="928" height="106" class="frame" />
+
+  <rect x="30" y="42" width="214" height="78" class="box" />
+  <text x="44" y="64" class="t-strong">精简核心红线 AGENTS.md</text>
+  <text x="44" y="83" class="t-dim">≤4KB 常驻 · 单语种防稀释</text>
+  <text x="44" y="101" class="t-xs">.agents/rules/AGENTS.md</text>
+
+  <rect x="258" y="42" width="214" height="78" class="box accent" />
+  <text x="272" y="64" class="t-strong">11+ 模块化科研 Skill</text>
+  <text x="272" y="83" class="t-dim">反防御叙事 · 锁证去AI · 制图</text>
+  <text x="272" y="101" class="t-xs">.agents/skills/*/SKILL.md</text>
+
+  <rect x="486" y="42" width="214" height="78" class="box" />
+  <text x="500" y="64" class="t-strong">0444 封印自检与分析脚本</text>
+  <text x="500" y="83" class="t-dim">出沙箱重验哈希防模型篡改</text>
+  <text x="500" y="101" class="t-xs">.agents/skills/*/scripts/*.py</text>
+
+  <rect x="714" y="42" width="216" height="78" class="box" />
+  <text x="728" y="64" class="t-strong">阶段契约 &amp; 全稿共享黑板</text>
+  <text x="728" y="83" class="t-dim">符号术语锁 · RevisionTicket</text>
+  <text x="728" y="101" class="t-xs">prompts/*.md · BLACKBOARD</text>
+
+  <line x1="616" y1="134" x2="616" y2="176" class="ln-cyan" marker-end="url(#ahc)" />
+  <line x1="822" y1="134" x2="822" y2="176" class="ln-cyan" marker-end="url(#ahc)" />
+
+  <!-- LAYER 2: WORKBENCH -->
+  <text x="16" y="164" class="t-band">LAYER 2 · 中层：WORKBENCH 编排内核（17 套状态机 + 全稿黑板 + 反馈编译 + 三库验真）</text>
+
+  <rect x="16" y="176" width="238" height="214" class="box" />
+  <text x="32" y="200" class="t-dim">React 19 工作台 · 127.0.0.1:8080</text>
+  <text x="32" y="223" class="t-strong">三栏前端 + 执行器控制台</text>
+  <text x="32" y="244" class="t-dim">三级 HITL · SmartPause 熔断</text>
+  <text x="32" y="264" class="t-dim">实时 CLI 思考/工具调用轨迹</text>
+  <text x="32" y="284" class="t-dim">角色 → CC-Switch 档案绑定</text>
+  <text x="32" y="316" class="t-xs">前端只认北向 /api/v1/* 与 SSE</text>
+  <text x="32" y="334" class="t-xs">支持导出带修订留痕 .docx</text>
+  <text x="32" y="352" class="t-xs">人工审批经验蒸馏回写 Skill</text>
+
+  <line x1="254" y1="278" x2="288" y2="278" class="ln-cyan" marker-start="url(#ahc)" marker-end="url(#ahc)" />
+
+  <rect x="288" y="176" width="656" height="214" class="frame strong" />
+  <text x="304" y="199" class="t-strong">internal/workbench · 编排调度、全稿一致性黑板、反馈编译与确定性门禁</text>
+  <text x="304" y="218" class="t-dim">管好「跑哪步、冻结哪些证据与符号、三库 2/3 引文验真、把审稿意见编译成强类型工单」</text>
+
+  <rect x="304" y="232" width="200" height="66" class="box" />
+  <text x="404" y="254" text-anchor="middle" class="t-strong">17 套模板化工作流</text>
+  <text x="404" y="273" text-anchor="middle" class="t-dim">自定义顺序 · 跳步 · 区间续跑</text>
+  <text x="404" y="289" text-anchor="middle" class="t-xs">单步重跑自动标脏下游 STALE</text>
+
+  <rect x="516" y="232" width="200" height="66" class="box" />
+  <text x="616" y="254" text-anchor="middle" class="t-strong">角色分派 &amp; 难度升档</text>
+  <text x="616" y="273" text-anchor="middle" class="t-dim">常规主力档 · Beast 重载档</text>
+  <text x="616" y="289" text-anchor="middle" class="t-xs">三级 HITL + SmartPause 熔断</text>
+
+  <rect x="728" y="232" width="200" height="66" class="box reflex" />
+  <text x="828" y="254" text-anchor="middle" class="t-amber">三库 2/3 验真 &amp; 门禁</text>
+  <text x="828" y="273" text-anchor="middle" class="t-dim">DOI 三库交叉 · 摘要主张对齐</text>
+  <text x="828" y="289" text-anchor="middle" class="t-xs">不合规打回 CLI --resume 热修</text>
+
+  <rect x="304" y="308" width="200" height="66" class="box accent" />
+  <text x="404" y="330" text-anchor="middle" class="t-strong">版本化对象库 SHA-256</text>
+  <text x="404" y="349" text-anchor="middle" class="t-dim">workspace_files · materials</text>
+  <text x="404" y="365" text-anchor="middle" class="t-xs">版本差异转 Word 修订留痕</text>
+
+  <rect x="516" y="308" width="200" height="66" class="box" />
+  <text x="616" y="330" text-anchor="middle" class="t-strong">全稿黑板 &amp; 反馈编译</text>
+  <text x="616" y="349" text-anchor="middle" class="t-dim">符号术语锁 · RevisionTicket</text>
+  <text x="616" y="365" text-anchor="middle" class="t-xs">区分改文字 / 补实验 / 缩主张</text>
+
+  <rect x="728" y="308" width="200" height="66" class="box" />
+  <text x="828" y="330" text-anchor="middle" class="t-strong">审计账本 &amp; 经验蒸馏</text>
+  <text x="828" y="349" text-anchor="middle" class="t-dim">模型指纹 · 对抗标记 · 账单</text>
+  <text x="828" y="365" text-anchor="middle" class="t-xs">故障沉淀至 lessons-learned</text>
+
+  <line x1="616" y1="390" x2="616" y2="404" class="ln-cyan" />
+  <rect x="16" y="404" width="928" height="30" class="box accent" />
+  <text x="480" y="424" text-anchor="middle" class="t-cyan">统一执行契约 internal/executor.Runtime · 回环零明文凭据代理 + 步内异构审稿 MCP 桥 + 受控产物收割</text>
+
+  <!-- LAYER 3: EXECUTOR + CC-SWITCH -->
+  <text x="16" y="458" class="t-band">LAYER 3 · 全量内置 RUNTIME/（双 CLI + CC-SWITCH + 回环凭据代理）</text>
+
+  <!-- Clean bus connections in unoccupied right-hand corridor -->
+  <line x1="616" y1="434" x2="616" y2="470" class="ln-cyan" marker-end="url(#ahc)" />
+  <line x1="646" y1="470" x2="646" y2="434" class="ln-amber dashed" marker-end="url(#aha)" />
+
+  <!-- Left: CC-Switch Control Plane -->
+  <rect x="16" y="470" width="286" height="222" class="frame" />
+  <text x="30" y="492" class="t-strong">内置 cc-switch · 模型控制面</text>
+  <text x="30" y="510" class="t-dim">runtime/cc-switch · 开箱自带档案库</text>
+
+  <rect x="30" y="522" width="258" height="72" class="box accent" />
+  <text x="44" y="544" class="t-cyan">内置 + 宿主 cc-switch.db</text>
+  <text x="44" y="563" class="t-dim">供应商档案 · 主力/重载档映射</text>
+  <text x="44" y="581" class="t-xs">真实密钥只留宿主内存与回环代理</text>
+
+  <rect x="30" y="606" width="258" height="72" class="box" />
+  <text x="44" y="628" class="t-strong">瞬态投影 + 回环令牌签发</text>
+  <text x="44" y="647" class="t-dim">子进程只拿一次性回环代理令牌</text>
+  <text x="44" y="665" class="t-xs">联网防注入窃取密钥 · 零全局污染</text>
+
+  <line x1="288" y1="642" x2="318" y2="642" class="ln-cyan" marker-end="url(#ahc)" />
+
+  <!-- Right: Sandbox + CLI Adapters -->
+  <rect x="318" y="470" width="626" height="222" class="frame" />
+  <text x="334" y="492" class="t-strong">内置双 CLI 执行引擎 · runtime/{node, claude-cli, codex-cli}</text>
+  <text x="334" y="510" class="t-dim">联网搜索 + 步内异构审稿 MCP 桥 · Copilot 默认只读沙箱</text>
+
+  <rect x="334" y="520" width="594" height="44" class="box" />
+  <text x="348" y="539" class="t-strong">短路径沙箱 runs/&lt;id&gt;/work/（零明文密钥 + 步内审稿 MCP 桥）</text>
+  <text x="348" y="556" class="t-xs">AGENTS(≤4KB) + 单语SKILL(0444) · BLACKBOARD.json · materials/(0444) · out/</text>
+
+  <!-- Short internal connectors between sandbox and engines (no crossing!) -->
+  <line x1="416" y1="564" x2="416" y2="582" class="ln-cyan" marker-end="url(#ahc)" />
+  <line x1="440" y1="582" x2="440" y2="564" class="ln-amber dashed" marker-end="url(#aha)" />
+
+  <line x1="619" y1="564" x2="619" y2="582" class="ln-cyan" marker-end="url(#ahc)" />
+  <line x1="643" y1="582" x2="643" y2="564" class="ln-amber dashed" marker-end="url(#aha)" />
+
+  <line x1="834" y1="564" x2="834" y2="582" class="ln-cyan dashed" marker-end="url(#ahc)" />
+
+  <rect x="334" y="582" width="188" height="98" class="box accent" />
+  <text x="348" y="603" class="t-strong">内置 claude-cli</text>
+  <text x="348" y="621" class="t-dim">执行 · 两段深搜 · Copilot</text>
+  <text x="348" y="639" class="t-xs">claude -p --output-format</text>
+  <text x="348" y="654" class="t-xs">stream-json --verbose</text>
+  <text x="348" y="670" class="t-cyan">可调步内 peer-critic MCP</text>
+
+  <rect x="537" y="582" width="188" height="98" class="box reflex" />
+  <text x="551" y="603" class="t-amber">内置 codex-cli</text>
+  <text x="551" y="621" class="t-dim">异构盲审 · 步内第二意见</text>
+  <text x="551" y="639" class="t-xs">codex exec --json</text>
+  <text x="551" y="654" class="t-xs">--sandbox read-only|write</text>
+  <text x="551" y="670" class="t-amber">同模型告警 · 支持临时豁免</text>
+
+  <rect x="740" y="582" width="188" height="98" class="box dashed" />
+  <text x="754" y="603" class="t-strong">direct-http 旁路</text>
+  <text x="754" y="621" class="t-dim">复用 CC-Switch 同一份密钥</text>
+  <text x="754" y="639" class="t-xs">VLM 审图 (五步科研制图)</text>
+  <text x="754" y="654" class="t-xs">image_gen 异步生图</text>
+  <text x="754" y="670" class="t-dim">单句选区 1s 极速润色</text>
+
+  <text x="16" y="714" class="t-band">子进程管道 · 受控生命周期</text>
+  <text x="520" y="714" class="t-cyan">任务派发与配置投影（实线）</text>
+  <text x="720" y="714" class="t-amber">JSONL 实时遥测与产物回流（橙虚线）</text>
+</svg>
+</div>
+<figcaption>Provena v1.2 三层全貌：上层保持 <code>≤4KB</code> 精简常驻红线并按单语种挂载反防御写作、锁证去 AI、五步制图等模块化 Skill，配套自检脚本 <code>0444</code> 封印防篡改；中层在保留 17 套工作流状态机的基础上，新增全稿一致性黑板（<code>BLACKBOARD.json</code>）、反馈编译工单（<code>RevisionTicket</code>）、三库 2/3 引文验真与三级 HITL；底层通过本地回环代理隔离真实 API Key，并提供步内异构审稿 MCP 桥让双 CLI 随时交叉挑刺。</figcaption>
+</figure>
+
+<h3 id="s-1-1">1.1 为什么要换底层</h3>
+<p>现有 <code>internal/inference/client.go</code> 是一个纯 HTTP 流式文本客户端，跑简单问答够用，但放到复杂网络科研和数学建模全流程里有三道硬天花板：</p>
+<ol>
+  <li><strong>单轮盲打，没有手脚</strong>：<code>streamTaskMarkdown</code> 一次请求只发 <code>system + user</code> 两段纯文本。模型既不能按需翻阅 64 MiB 的 CSV / 代码包，也不能在写论文前先跑一段 Python 验证公式、调 <code>network_profile.py</code> 算零模型 <span class="num">z-score</span>、或者调 <code>check_manuscript.py</code> 自查图号和引用键。一旦输出里漏了一个引用键，整步直接报错失败。</li>
+  <li><strong>单连接死锁，没法做真正的跨模型对抗</strong>：<code>tasks_run.go</code> 里靠 <code>ConnectionFingerprint()</code> 强校验任务模型必须属于同一个 <code>BaseURL + APIKey</code>。而在科研与竞赛写作里（参考 <code>modex-mh-agent</code> 的核心实践），<strong>同一个模型审自己写的稿子有系统性盲区</strong>——必须让「写代码/成文的执行模型」和「挑刺打分的评审模型」跨供应商、跨家族隔离（例如 Claude 写稿 + Codex/GPT/GLM/DeepSeek 盲审）。</li>
+  <li><strong>上层 Skill 资产没进运行时闭环</strong>：仓库已经沉淀了高质量的 <code>.agents/rules/AGENTS.md</code> 和 10 个模块化 <code>SKILL.md</code>，但 Go 服务端执行工作流时只读 <code>internal/workbench/prompts/*.md</code>，没有把 Skill 体系真正喂给执行引擎。而 <code>Claude CLI</code> 和 <code>Codex CLI</code> 天生就是认工作目录里 <code>AGENTS.md</code> / <code>CLAUDE.md</code> 与 <code>SKILL.md</code> 的行家。</li>
+</ol>
+
+<h3 id="s-1-2">1.2 名字和三层边界</h3>
+<pre><code>  .agents/rules/AGENTS.md ＋ .agents/skills/*/SKILL.md ＋ prompts/*.md
+        │  上层：Skill 与科研规范（纯 Markdown + 零依赖 Python 校验脚本，沿用现有）
+  internal/workbench（17 套工作流 · 检查点 · 版本对象库 · 确定性门禁）
+        │  北向契约：executor.Runtime（TaskSpec → ExecEvent 流 + HarvestResult）
+  internal/executor ＋ internal/ccswitch
+        │  南向进程：claude -p (stream-json)  │  codex exec (--json)  │  direct-http 旁路
+        └─ 配置真相源：~/.cc-switch/cc-switch.db（按运行投影独立 CLAUDE_CONFIG_DIR / CODEX_HOME）
+</code></pre>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>名字</th>
+<th>指什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Skill 层（上层）</strong></td>
+<td><code>.agents/rules/AGENTS.md</code>、<code>.agents/skills/*/SKILL.md</code> 及配套脚本，加 <code>internal/workbench/prompts/*.md</code> 的阶段交付格式契约。纯声明式资产，不绑特定 CLI</td>
+</tr>
+<tr>
+<td><strong>Workbench（中层）</strong></td>
+<td>现有的 Go 编排内核（<code>internal/workbench</code>）：管项目生命周期、17 套流程拓扑、跳步、检查点、重试预算、SQLite WAL 与 SHA-256 对象存储</td>
+</tr>
+<tr>
+<td><strong>Executor（底层执行器）</strong></td>
+<td>新包 <code>internal/executor</code>：负责瞬态沙箱物化、派生并监管 <code>claude</code> / <code>codex</code> 子进程、把两家异构 JSONL 输出洗成统一事件流、收割产物送门禁</td>
+</tr>
+<tr>
+<td><strong>CC-Switch 控制面</strong></td>
+<td>新包 <code>internal/ccswitch</code>：对接本机 <code>cc-switch</code>（<code>~/.cc-switch/cc-switch.db</code> 与 CLI），管理各家服务商 Endpoint/API Key/模型映射，并按业务角色做瞬态配置投影</td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-1-3">1.3 各层管什么、不管什么</h3>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>层 / 组件</th>
+<th>负责</th>
+<th>不管</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>上层 Skill（<code>.agents/</code>）</td>
+<td>领域方法论（倒推式写作、主张账本、复杂网络零模型与幂律检验、数模竞赛规范）、自检脚本工具、红线纪律</td>
+<td>当前跑到工作流第几步、用的哪家 API、SQLite 怎么存版本</td>
+</tr>
+<tr>
+<td>中层 Workbench</td>
+<td>工作流 DAG 推进、硬依赖与标脏（<code>STALE</code>）、人类检查点挂起/恢复、并发冲突 <code>409</code>、出沙箱后的确定性门禁验收、原子落库</td>
+<td>子进程怎么拼命令行、模型在沙箱里跑了几轮 Bash、API Key 从哪来</td>
+</tr>
+<tr>
+<td>底层 Executor</td>
+<td>搭建隔离沙箱目录、启动 <code>claude</code> / <code>codex</code>、实时解析 JSONL 轨迹、超时与进程树强杀、<code>--resume</code> 门禁热修补、提取 <code>out/</code> 变更</td>
+<td>业务上要不要跳过某一步、论文算不算通过评审、全局配置数据库怎么编辑</td>
+</tr>
+<tr>
+<td>CC-Switch 控制面</td>
+<td>读取/切换服务商 Profile、连通性探测、把选定 Profile 投影为单次运行的隔离环境变量与临时配置文件、跨模型异构冲突检查</td>
+<td>具体某一步提示词怎么写、工作流产物怎么存</td>
+</tr>
+<tr>
+<td>多模态旁路（<code>direct-http</code>）</td>
+<td>CLI 不擅长或没必要起进程的纯 API 动作：<code>image_review</code>（视觉看图）、<code>image_generation</code>（生图）及可选的极短选区改写</td>
+<td>多步工具调用、写代码、跑脚本（一律交给 CLI 引擎）</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="s-2">2. 六条设计铁律（已定）</h2>
+<ol>
+  <li><strong>全量内置运行时，开箱即用（Batteries-Included）。</strong> <code>cc-switch</code>、<code>claude-cli</code>、<code>codex-cli</code> 及所需的便携式 Node 运行时<strong>全部随发行包内置于 <code>runtime/</code> 目录</strong>，由 Provena 锁定兼容版本并优先调用；用户机器无需预装 Node / npm / Homebrew，装完填上 API Key 就能直接开跑。</li>
+  <li><strong>中层状态机零推翻。</strong> <code>projects</code>、<code>workflow_runs</code>、<code>tasks</code>、<code>turns</code>、<code>workspace_files</code>、<code>materials</code> 的既有表语义和前端工作流 API 保持兼容。中层只是把原来调 <code>streamTaskMarkdown(ctx, model, ...)</code> 的地方换成调 <code>runtime.Run(ctx, spec)</code>。</li>
+  <li><strong><code>cc-switch</code> 统一管配置，但任务执行绝不污染宿主机全局文件。</strong> 读内置或挂载的 <code>cc-switch.db</code> 拿供应商档案，派发子进程时投影到单次任务专属目录 <code>data/runs/&lt;taskId&gt;/.claude-home</code> 或 <code>.codex-home</code>（通过 <code>CLAUDE_CONFIG_DIR</code> 与 <code>CODEX_HOME</code> 隔离），多任务/三视角并发零竞态（§4.2）。</li>
+  <li><strong>CLI 永不直触 <code>data/objects/</code> 与 <code>workbench.db</code>；右侧 Copilot 默认走 CLI 只读沙箱。</strong> 所有 CLI 进程只能在瞬态沙箱 <code>data/runs/&lt;taskId&gt;/work/</code> 里活动；其中右侧 AI Copilot 默认绑定 <code>SandboxReadOnly</code>，能自己跨整个项目 <code>Read/Grep/Glob</code> 和联网查资料，但改不动任何正式工作区文件。</li>
+  <li><strong>开放 CLI 联网搜索，出沙箱守住确定性引文验真与门禁。</strong> 允许 CLI 在调研、选题、综述、数模和对话中使用联网搜索获取最新学术信息；但凡正文中新引用的文献，出沙箱时必须经 Provena Crossref 核验器自动验真并登记入库，查无此文的幻觉假引文一律由门禁拦下触发 <code>--resume</code> 热修补（§5.3）。</li>
+  <li><strong>跨模型对抗默认「醒目告警 + 允许临时放行」。</strong> 借鉴 <code>modex-mh-agent</code> 执行与审稿分离原则：当评审角色与被审稿件生成模型相同时，界面醒目提示同源盲区风险；允许单模型环境下勾选临时放行，并在评审报告与审计回执中如实标记 <code>same_model_waived</code>（§4.3）。</li>
+</ol>
+
+<h2 id="s-3">3. 执行契约：internal/executor（中层 ↔ 底层）</h2>
+
+<h3 id="s-3-1">3.1 核心 Go 接口</h3>
+<p>新增 <code>internal/executor</code> 包，彻底替代中层对 <code>*inference.Client</code> 的直接依赖。核心类型控制在 5 个以内：</p>
+<pre><code class="language-go">package executor
+
+type Role string
+const (
+    RoleWorkflowExecute Role = "workflow_execute" // 工作流主执行：大纲、求解、代码、成文
+    RoleBlindReview     Role = "blind_review"     // 独立盲审 / 多轮自动审稿评审员（异构对抗）
+    RoleRevision        Role = "revision"         // 审稿后定向修订 / finding_recheck
+    RoleConversation    Role = "conversation"     // 右侧 Copilot 对话（只读检索 + 提案）
+    RoleSelectionEdit   Role = "selection_edit"   // 局部选区快速改写（单轮无工具）
+    RoleMultimodal      Role = "multimodal"       // 视觉复查与异步生图（走 direct-http）
+)
+
+type EngineKind string
+const (
+    EngineClaudeCLI  EngineKind = "claude-cli"
+    EngineCodexCLI   EngineKind = "codex-cli"
+    EngineDirectHTTP EngineKind = "direct-http"
+)
+
+type SandboxPolicy string
+const (
+    SandboxReadOnly       SandboxPolicy = "read-only"       // 对话问答、独立盲审：只读资料与稿件，仅写 out/
+    SandboxWorkspaceWrite SandboxPolicy = "workspace-write" // 工作流执行、数模求解：可在沙箱内写文件、跑受限 Python
+    SandboxNoTools        SandboxPolicy = "no-tools"        // 选区润色：纯文本单轮输出，禁一切工具
+)
+
+type TaskSpec struct {
+    RunID              string            // 对应 task_id 或 turn_id
+    ProjectID          string
+    Language           string            // "zh-CN" | "en"：严格单语种挂载对应规范，禁止双语同场稀释注意力
+    Role               Role              // 决定走哪个 Engine + 哪个 cc-switch Profile
+    ComplexityTier     string            // "standard" (默认) | "deep_execute" (Beast Mode 重载升档：复杂仿真/证明)
+    ProfileOverride    string            // 可选：单次任务显式指定的 cc-switch Profile ID
+    ForbidModelID      string            // 对抗校验：传入被审稿生成模型 ID；同源时告警，WaiveAdversarial=true 时放行并留痕
+    WaiveAdversarial   bool              // 用户在单模型环境下确认临时豁免异构限制
+    AllowWebSearch     bool              // 默认 true：开放 CLI 联网搜索（出沙箱新引文走三库 2/3 交叉验真门禁）
+    EnablePeerMCP      bool              // 开启步内异构审稿 MCP 桥（consult_peer_reviewer），长步骤中途可询第二意见
+    Skills             []string          // 按需挂载的 .agents/skills/&lt;name&gt; 列表（脚本 0444 封印并在出沙箱后重验 SHA-256）
+    SystemContract     string            // 源自 prompts/*.md 的阶段格式与交付契约
+    UserPrompt         string            // 本步具体输入与上下文
+    BlackboardJSON     []byte            // 物化至 .provena/MANUSCRIPT_BLACKBOARD.json 的全稿符号/术语/核心数值锁
+    RevisionTickets    []RevisionTicket  // 仅改稿步：由盲审意见编译的强类型工单（prose_only / rerun_experiment / update_contract_ledger）
+    WorkspaceFiles     []VersionedFile   // 物化进 work/workspace/ 的项目文本快照（含 research/lessons-learned.md）
+    ReadOnlyMaterials  []MaterialMount   // 硬链接进 work/materials/ 的只读原件（含可选标杆跟写样文 reference-style/）
+    ExpectedOutputs    []OutputContract  // 例如 out/deliverable.md（必填）、out/discovered-citations.json（选填）
+    Sandbox            SandboxPolicy
+    MaxTurns           int               // CLI 最大自治轮数（默认执行 12 / 重载档 20，盲审 6，Copilot 对话 6，选区 1）
+    MaxOutputBytes     int               // 输出体积硬上限
+    ResumeSessionID    string            // 门禁打回热修补时续接原 CLI 会话
+}
+
+type Runtime interface {
+    Run(ctx context.Context, spec TaskSpec, onEvent func(ExecEvent)) (ExecResult, error)
+    ProbeEngines(ctx context.Context) ([]EngineStatus, error)
+}
+</code></pre>
+
+<h3 id="s-3-2">3.2 双引擎适配器：claude-cli 与 codex-cli</h3>
+<p>两个 CLI 的非交互参数、配置隔离变量、权限开关和流式协议各不相同，全部封死在各自的 <code>Adapter</code> 实现里，中层一行都不感知：</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>维度</th>
+<th><code>claude-cli</code> 适配器（Claude Code）</th>
+<th><code>codex-cli</code> 适配器（Codex CLI）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>二进制寻址优先级</td>
+<td>内置 <code>./runtime/node/bin/node ./runtime/claude-cli/cli.js</code> 优先（开发调试可由环境变量覆盖）</td>
+<td>内置 <code>./runtime/codex-cli/codex(.exe)</code> 原生二进制优先（开发调试可由环境变量覆盖）</td>
+</tr>
+<tr>
+<td>非交互启动命令</td>
+<td><code>claude -p --output-format stream-json --verbose</code></td>
+<td><code>codex exec --json --skip-git-repo-check</code></td>
+</tr>
+<tr>
+<td>提示词喂入方式</td>
+<td>长输入走 <code>stdin</code>，系统契约写进 <code>--append-system-prompt-file .provena/STEP_CONTRACT.md</code></td>
+<td>长输入走 <code>stdin</code>（<code>codex exec -</code>），沙箱根放 <code>AGENTS.md</code> + <code>.provena/STEP_CONTRACT.md</code></td>
+</tr>
+<tr>
+<td>瞬态配置隔离（§4.2）</td>
+<td>环境变量 <code>CLAUDE_CONFIG_DIR=&lt;runDir&gt;/.claude-home</code> + <code>--setting-sources user,project</code></td>
+<td>环境变量 <code>CODEX_HOME=&lt;runDir&gt;/.codex-home</code>（内含投影的 <code>config.toml</code> 与 <code>auth.json</code>）</td>
+</tr>
+<tr>
+<td>只读沙箱（Copilot 对话 / 盲审）</td>
+<td><code>--allowedTools "Read,Glob,Grep,WebSearch,WebFetch"</code>（可查全项目资料与联网核查，禁止改工作区）</td>
+<td><code>--sandbox read-only --search -o out/deliverable.md</code>（内核级只读沙箱 + 联网搜索）</td>
+</tr>
+<tr>
+<td>读写执行沙箱（调研 / 求解 / 成文）</td>
+<td><code>--allowedTools "Read,Write,Edit,Glob,Grep,Bash,WebSearch,WebFetch"</code> + <code>--permission-mode acceptEdits</code></td>
+<td><code>--sandbox workspace-write --full-auto --search -o out/deliverable.md</code></td>
+</tr>
+<tr>
+<td>轮数与预算护栏</td>
+<td><code>--max-turns &lt;spec.MaxTurns&gt;</code></td>
+<td>适配器在 JSONL 流上计数 turn，超 <code>spec.MaxTurns</code> 主动发终止信号并收割已有进展</td>
+</tr>
+<tr>
+<td>门禁热修补续接</td>
+<td><code>claude -p --resume &lt;session_id&gt; "门禁未通过：..."</code></td>
+<td><code>codex exec resume &lt;thread_id&gt; --json "门禁未通过：..."</code></td>
+</tr>
+<tr>
+<td>原生 Skill 发现</td>
+<td>自动读取沙箱内 <code>CLAUDE.md</code> 与 <code>.claude/skills/</code>（硬链接自 <code>.agents/skills/</code>）</td>
+<td>自动读取沙箱内 <code>AGENTS.md</code> 与 <code>.agents/skills/</code></td>
+</tr>
+</tbody>
+</table></div>
+
+<ul>
+  <li><strong>禁止交互卡死</strong>：子进程一律关闭 TTY（<code>stdin</code> 写完即 <code>Close()</code>），注入 <code>CI=1</code>、<code>TERM=dumb</code>、<code>NO_COLOR=1</code>，杜绝任何交互式授权弹窗把后台 Worker 挂死。</li>
+  <li><strong>环境变量白名单净化 + 零明文密钥注入</strong>：复用并收紧现有 <code>subprocess_security.go</code>——只放行基础系统路径、受限 Python 路径，以及指向本地回环凭据代理（§3.7）的一次性短效令牌 <code>ephemeralRunToken</code>；真实上游 API Key 与 Provena 自身的其他密钥、Web Push 私钥全部留在 Go 宿主进程内存，绝不进入子进程 <code>os.Environ()</code>。</li>
+  <li><strong>Windows 无空格短路径沙箱根（借鉴 <code>Claude Scholar</code> 跨平台加固）</strong>：Windows 用户目录常含中文或空格（如 <code>%USERPROFILE%\First Last\</code>），极易导致 CLI 派生的 Python/Shell 工具链转义崩坏；沙箱物化器在 Windows 下自动检验路径空格并优先解析 <code>GetShortPathNameW</code>（8.3 短路径）或落入无空格 ASCII 数据根。</li>
+</ul>
+
+<h3 id="s-3-3">3.3 JSONL 事件流归一化</h3>
+<p><code>claude</code> 的 <code>stream-json</code> 和 <code>codex exec --json</code> 吐出的 JSON 行结构不同。<code>StreamNormalizer</code> 按行扫描（单行缓冲上限 4 MiB，防超大 diff 撑爆 scanner），实时翻译成统一的 <code>ExecEvent</code>：</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>统一事件 <code>ExecEvent.Kind</code></th>
+<th>来自 <code>claude-cli</code>（stream-json）</th>
+<th>来自 <code>codex-cli</code>（--json）</th>
+<th>前端与中层用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session_init</code></td>
+<td><code>type: "system", subtype: "init"</code>（取 <code>session_id</code>、实际模型名）</td>
+<td><code>type: "thread.started"</code>（取 <code>thread_id</code>）</td>
+<td>记入审计表，供后续热修补 <code>resume</code> 和对抗模型核验</td>
+</tr>
+<tr>
+<td><code>thinking</code></td>
+<td><code>assistant</code> 消息里的 <code>thinking</code> 块摘要</td>
+<td><code>item.completed</code> 中 <code>item.type == "reasoning"</code></td>
+<td>工作流面板实时显示「正在推导 / 规划」摘要</td>
+</tr>
+<tr>
+<td><code>tool_call</code></td>
+<td><code>assistant</code> 消息里的 <code>tool_use</code>（Read / Edit / Bash）</td>
+<td><code>item.started</code>（<code>command_execution</code> / <code>file_change</code>）</td>
+<td>实时轨迹抽屉展示正在读哪份资料、跑哪个脚本</td>
+</tr>
+<tr>
+<td><code>tool_result</code></td>
+<td><code>user</code> 回传的 <code>tool_result</code>（截断至前 512 字节作遥测）</td>
+<td><code>item.completed</code>（含退出码、耗时、变更文件列表）</td>
+<td>记录脚本是否跑通（如 <code>check_manuscript.py</code> 0 错误）</td>
+</tr>
+<tr>
+<td><code>text_delta</code></td>
+<td>最终答复文本增量或助手正文块</td>
+<td><code>agent_message</code> 文本内容</td>
+<td>对话面板流式打字、任务进度预览</td>
+</tr>
+<tr>
+<td><code>usage_done</code></td>
+<td><code>type: "result"</code>（含 <code>usage</code>、<code>duration_ms</code>、<code>num_turns</code>、<code>is_error</code>）</td>
+<td><code>type: "turn.completed"</code>（含 <code>input_tokens</code>、<code>cached_input_tokens</code>、<code>output_tokens</code>）</td>
+<td>更新项目模型调用计数与 Token 账单（替代旧的 <code>WithBeforeDispatch</code>）</td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-3-4">3.4 会话续接与门禁打回热修补</h3>
+<p>这是底层换成 CLI 之后带来的质变能力。以前单轮 HTTP 生成论文初稿，如果正文里不小心写了一个来源清单之外的文献键 <code>[@smith2024]</code>，<code>checkWorkflowCitations</code> 直接判整步 <code>FAILED</code>，重跑时模型得从零再写几千字。</p>
+<p>现在改成<strong>两段式门禁热修补（Warm Self-Repair）</strong>：</p>
+<ol>
+  <li>CLI 完成初轮执行（例如花了 45 秒、跑了 5 轮工具，产出 <code>out/deliverable.md</code>），此时沙箱目录<strong>先不销毁</strong>，<code>session_id</code> / <code>thread_id</code> 留在内存里。</li>
+  <li>中层立即对 <code>out/deliverable.md</code> 跑确定性门禁（引文白名单、标题跳级、图号孤儿、主张账本同步、或评审 JSON 解析）。</li>
+  <li>如果门禁全部通过 → 直接进入 §5.4 原子收割并销毁沙箱。</li>
+  <li>如果门禁报出确定性缺陷（例如「第 84 行引用了未登记文献键 <code>@smith2024</code>；第 112 行图 3 未在正文引用」），且当前步骤允许热修补（默认最多 <strong>2 次</strong>轻量续接，每次上限 3 turns）：
+    <ul>
+      <li>Executor 不重建沙箱，直接对同一工作目录调 <code>--resume &lt;sessionId&gt;</code>，把门禁的精确行号和报错原样喂回去；</li>
+      <li>CLI 只用 <code>Edit</code> 工具花 3–5 秒改掉那两行，再过一遍门禁，通过后落库。既省掉 80% 重跑 Token，又把单步一次成活率拉高一个数量级。</li>
+    </ul>
+  </li>
+</ol>
+
+<h3 id="s-3-5">3.5 取消、超时与跨平台进程树回收</h3>
+<p>CLI 子进程自己还会再起 <code>python3</code>、<code>sh</code> 等孙进程。如果只杀顶层 <code>claude</code> / <code>codex</code> PID，孙进程会变成孤儿继续占 CPU 和锁文件（Windows 下更会导致临时沙箱目录 <code>EBUSY</code> 删不掉）。</p>
+<ul>
+  <li><strong>直接复用并抽离现有的进程树方案</strong>：把 <code>internal/workbench/script_run_proc_unix.go</code>（独立进程组 <code>Setpgid: true</code>，取消时对 <code>-pgid</code> 发 <code>SIGTERM</code> → 宽限 300 ms → <code>SIGKILL</code>）和 <code>script_run_proc_windows.go</code>（Windows Job Object <code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code> + <code>taskkill /T /F</code> 兜底）下沉到 <code>internal/executor/proc_*.go</code>，所有 CLI 任务统一受管。</li>
+  <li><strong>双层超时</strong>：
+    <ul>
+      <li><strong>总时长上限（Wall Timeout）</strong>：工作流普通步默认 10 分钟，数模求解/全流程长步 25 分钟，多轮自动审稿 30 分钟，选区改写 60 秒；</li>
+      <li><strong>心跳静默上限（Idle Watchdog）</strong>：如果 CLI 连续 <strong>180 秒</strong>既没吐任何 JSONL 事件、沙箱内也没文件 mtime 变化，判定为上游网关假死或进程挂起，立即杀进程树并按可重试超时处理。</li>
+    </ul>
+  </li>
+</ul>
+
+<figure class="fig svg-spec" id="fig-timeline">
+<div class="panel">
+<svg viewBox="0 0 960 304" role="img" aria-label="时间轴：0到1秒放大展示进程树强杀与瞬态沙箱物化耗时，1秒到15分钟压缩展示JSONL实时推流、CLI多步自治与门禁热修补耗时">
+  <rect x="170" y="24" width="380" height="232" class="zoom"/>
+  <text x="360" y="18" text-anchor="middle" class="t-band">0–1 秒 · 启动与止损（放大）</text>
+  <text x="740" y="18" text-anchor="middle" class="t-band">1 秒–15 分钟 · 自治循环与门禁热修（压缩）</text>
+  <line x1="170" y1="24" x2="170" y2="262" class="trig"/>
+  <text x="178" y="40" class="t-amber">触发：步骤派发 / 用户点停止</text>
+
+  <text x="16" y="74" class="t-strong">沙箱 + 配置投影</text><text x="16" y="90" class="t-dim">确定性 · 零拷贝</text>
+  <rect x="170" y="64" width="32" height="18" class="bar-safe"/>
+  <text x="210" y="78" class="t-dim">硬链接资料 + 生成瞬态 CLAUDE_CONFIG_DIR / CODEX_HOME · &lt; 80 ms</text>
+
+  <text x="16" y="124" class="t-strong">停止 / 取消回收</text><text x="16" y="140" class="t-dim">PGID / JobObject</text>
+  <rect x="170" y="114" width="48" height="18" class="bar-reflex"/>
+  <text x="226" y="128" class="t-dim">整棵 CLI + Python 孙进程树强杀释放锁 · 50–120 ms</text>
+
+  <text x="16" y="174" class="t-strong">JSONL 实时遥测</text><text x="16" y="190" class="t-dim">StreamNormalizer</text>
+  <rect x="284" y="164" width="246" height="18" class="band-model"/>
+  <line x1="284" y1="158" x2="284" y2="188" class="tick-amber"/>
+  <line x1="854" y1="158" x2="854" y2="188" class="tick-limit"/>
+  <text x="284" y="204" text-anchor="middle" class="t-xs">首事件 0.3–0.9 s</text>
+  <text x="854" y="204" text-anchor="middle" class="t-xs">静默 &gt; 180 s 判假死强杀</text>
+  <rect x="550" y="170" width="304" height="6" class="band-e2e"/>
+
+  <text x="16" y="238" class="t-strong">CLI 自治 + 热修</text><text x="16" y="253" class="t-dim">多步闭环</text>
+  <rect x="360" y="226" width="430" height="14" class="bar-brain"/>
+  <rect x="794" y="226" width="120" height="14" class="bar-brain soft"/>
+  <text x="556" y="220" class="t-dim">读表 → 跑 Python 求解 → 自调脚本核验（20 s–12 m）</text>
+  <text x="794" y="253" class="t-xs">--resume 热修 3–8 s</text>
+
+  <line x1="170" y1="262" x2="930" y2="262" class="ax"/>
+  <line x1="546" y1="256" x2="554" y2="268" class="ax"/><line x1="550" y1="256" x2="558" y2="268" class="ax"/>
+  <line x1="170" y1="262" x2="170" y2="268" class="ax"/><text x="170" y="284" text-anchor="middle" class="t-xs">0</text>
+  <line x1="246" y1="262" x2="246" y2="268" class="ax"/><text x="246" y="284" text-anchor="middle" class="t-xs">0.2 s</text>
+  <line x1="360" y1="262" x2="360" y2="268" class="ax"/><text x="360" y="284" text-anchor="middle" class="t-xs">0.5 s</text>
+  <line x1="550" y1="262" x2="550" y2="268" class="ax"/><text x="550" y="284" text-anchor="middle" class="t-xs">1 s</text>
+  <line x1="645" y1="262" x2="645" y2="268" class="ax"/><text x="645" y="284" text-anchor="middle" class="t-xs">30 s</text>
+  <line x1="740" y1="262" x2="740" y2="268" class="ax"/><text x="740" y="284" text-anchor="middle" class="t-xs">3 min</text>
+  <line x1="835" y1="262" x2="835" y2="268" class="ax"/><text x="835" y="284" text-anchor="middle" class="t-xs">8 min</text>
+  <line x1="930" y1="262" x2="930" y2="268" class="ax"/><text x="930" y="284" text-anchor="middle" class="t-xs">15 min</text>
+</svg>
+</div>
+<figcaption>时间尺度切分：沙箱硬链接和瞬态配置生成控制在 80 毫秒以内，开销几乎为零；用户点停止时整棵进程树 120 毫秒内干净回收；长耗时步骤靠 JSONL 实时流每几百毫秒往前端报一次动作，告别黑盒等待；末尾门禁不通过时用 <code>--resume</code> 花几秒钟修好，不用推倒重跑 10 分钟。</figcaption>
+</figure>
+
+<h3 id="s-3-6">3.6 多模态与极短编辑旁路（direct-http）</h3>
+<p>不搞教条式的「一刀切全走 CLI」。有三类活走直连 HTTP 旁路反而是最优解：</p>
+<ul>
+  <li><strong>五步科研制图的 VLM 视觉审图官（借鉴 <code>PaperBanana</code> / <code>PaperVizAgent</code>）</strong>：CLI 生成 SVG / Matplotlib / TikZ 渲染成 PNG 后，调用 <code>vision.go</code> 由视觉大模型检查文字重叠、坐标轴截断、色盲辨识度与图注一致性，把视觉缺陷列表秒级喂回 CLI 原地重绘；</li>
+  <li><strong>异步生图与视觉单图复查</strong>（<code>image_generation.go</code>、<code>vision.go</code>）：<code>/images/generations</code> 本来就不是编码 CLI 的职责；</li>
+  <li><strong>单句选区极速改写</strong>（<code>selection_edit</code>）：用户在编辑器里框选两句话点「学术润色」，期望 1–2 秒内出结果，不需要读文件也不需要跑 Bash，冷启动一个 CLI 进程白白多花 600 ms。</li>
+</ul>
+<p>做法：保留精简后的 HTTP 适配器作为 <code>EngineDirectHTTP</code>，<strong>但它不再自己管一套环境变量密钥</strong>，而是直接从 <code>cc-switch</code> 对应角色的 Profile 里取 <code>BaseURL + APIKey + Model</code>。用户体验上只有一套配置中心。</p>
+
+<h3 id="s-3-7">3.7 本地回环凭据代理与步内异构审稿 MCP 桥</h3>
+<p>结合 <code>SakanaAI/AI-Scientist-v3</code> 与 <code>wanshuiyin/Auto-claude-code-research-in-sleep</code>（ARIS）2026 年在真实 Coding Agent 编排中踩出来的两项关键底层架构经验，在 <code>internal/executor</code> 增加三道加固机制：</p>
+<ol>
+  <li><strong>本地回环凭据代理（Zero-Secret Subprocess Proxy，借鉴 <code>AI-Scientist-v3</code>）</strong>：
+    <ul>
+      <li><strong>风险根因</strong>：既然按决策开放了 CLI 联网搜索（<code>WebSearch/WebFetch</code>）并允许读写沙箱执行 Python，一旦外部网页混入恶意 Prompt Injection，传统做法下子进程跑一行 <code>env</code> 或读 <code>.claude-home/settings.json</code> 就能把用户的明文 API Key 外发窃走。</li>
+      <li><strong>架构解法</strong>：Provena 主服务在本地随机回环口暴露内部反向代理 <code>http://127.0.0.1:&lt;port&gt;/internal/llm-proxy/&lt;ephemeralRunToken&gt;</code>。瞬态投影进 <code>.claude-home/settings.json</code> 或 <code>.codex-home/auth.json</code> 的只是该回环地址与单任务一次性随机令牌（<code>runToken</code>）；请求到达 Go 宿主回环口时，宿主在内存里核验令牌存活与项目 Token 预算水位，再替换成 <code>cc-switch.db</code> 里的真实上游 <code>BaseURL + API Key</code> 转发，任务一结束令牌立即吊销（官方 OAuth 登录态不走 API Key，则在 Bash 工具子环境中剥离凭据路径变量并监控异常外连域名）。</li>
+    </ul>
+  </li>
+  <li><strong><code>0444</code> 封印评估脚本 + 出沙箱哈希重验（Sealed Evaluators，借鉴 <code>AI-Scientist-v3</code>）</strong>：
+    <ul>
+      <li>自治编码 Agent 面对自检报错时偶发「走捷径改松测试脚本让它返回 0 错误」的奖励黑客（Reward Hacking）行为。</li>
+      <li>除将沙箱内 <code>.agents/skills/*/scripts/*.py</code> 设为只读 <code>0444</code> 外，出沙箱第 ④ 步门禁一律由 Go 宿主调用应用安装目录下的<strong>原版干净校验脚本</strong>（如 <code>check_manuscript.py</code>、<code>network_profile.py</code>）二次独立复验，并比对沙箱脚本 <code>SHA-256</code>——一旦检出篡改企图直接判门禁违规打回。</li>
+    </ul>
+  </li>
+  <li><strong>步内异构审稿 MCP 桥（In-Step Peer-Critic MCP Bridge，借鉴 <code>ARIS</code>）</strong>：
+    <ul>
+      <li><code>ARIS</code> 的核心经验是让主执行 CLI 在推演中途就能随时调用异构模型挑刺；但在 2026 年新版 <code>codex-cli</code>（<code>0.154.0+</code>）移除了早期 <code>codex mcp-server</code> 子命令后，直接把 Codex 当原生 MCP Server 挂载已不可行。</li>
+      <li>Provena 直接在 Go 宿主内置极薄的 <code>/internal/mcp/peer-critic/&lt;runToken&gt;</code>（Streamable HTTP MCP 端点），自动写入主执行沙箱的瞬态 MCP 配置中，仅暴露一个只读工具 <code>consult_peer_reviewer(target_file, question)</code>。主执行 <code>claude-cli</code> 在敲定研究假设、复杂数学推导或实验方案中途调用该工具时，Go 宿主后台自动按 <code>RoleBlindReview</code> 路由拉起异构的 <code>codex exec --sandbox read-only</code>（或异构 Profile 的 <code>claude -p</code>，同任务内支持 <code>resume</code> 保持审稿上下文，限制单步最多咨询 2 次），把关键逻辑漏洞消灭在长文动笔之前。</li>
+    </ul>
+  </li>
+</ol>
+
+<h2 id="s-4">4. 模型切换与配置控制面：CC-Switch 集成</h2>
+
+<h3 id="s-4-1">4.1 全局配置文件的并发陷阱</h3>
+<p><code>cc-switch</code> 之所以好用，是因为它把 Claude Code（<code>~/.claude/settings.json</code>）、Codex（<code>~/.codex/config.toml</code> + <code>auth.json</code>）等工具碎成一地的供应商配置统一收进了本机 SQLite 库 <code>~/.cc-switch/cc-switch.db</code>。</p>
+<p>但 <code>cc-switch</code> 桌面端和普通 CLI 的「切换（Switch）」动作，本质是<strong>把当前选中的那一张供应商卡片覆写进宿主机的全局 <code>~/.claude/</code> 或 <code>~/.codex/</code></strong>。如果 Provena 服务端在跑任务前也靠调 <code>cc-switch switch &lt;profile&gt;</code> 改全局文件，会立刻撞上三个坑：</p>
+<ol>
+  <li><strong>一键三视角并发盲审直接串台</strong>：视角 A 刚把全局切成 DeepSeek，0.1 秒后视角 B 把全局切成了 GLM，两个子进程读到同一份被后写覆盖的配置；</li>
+  <li><strong>干扰用户自己的终端</strong>：BOSS 正在终端里用官方 Claude 写别的代码，工作台后台自动审稿一跑，把 BOSS 终端的全局配置偷偷改成了第三方中转；</li>
+  <li><strong>多项目队列并行互踩</strong>：Provena 的 <code>taskWorkers</code> 是按项目并发起 goroutine 的（<code>workers.active[projectID]</code>），项目 A 和项目 B 同时跑不同角色必然冲突。</li>
+</ol>
+
+<h3 id="s-4-2">4.2 内置 cc-switch.db + 单任务瞬态投影（含回环令牌隔离）</h3>
+<p><code>cc-switch</code> 随发行包全量内置于 <code>./runtime/cc-switch/</code>，开箱即在 <code>data/cc-switch/cc-switch.db</code> 初始化好标准 SQLite 档案库（预置 Anthropic、OpenAI、DeepSeek、GLM、MiniMax、Kimi、ModelScope 与自定义网关模板）。如果检测到用户机器已有 <code>~/.cc-switch/cc-switch.db</code>，支持一键导入或直接挂载共享。在此基础上，<strong>把「配置真相源」、「真实密钥保管」和「子进程瞬态生效」三者彻底解耦</strong>：</p>
+<pre><code>  data/cc-switch/cc-switch.db（或挂载宿主 ~/.cc-switch/cc-switch.db，单一配置真相源）
+         │
+         ├─ 1. 内置 runtime/cc-switch 统一维护供应商档案 &amp; 监听 mtime 自动热刷新（毫秒级、无锁）
+         │     （真实 API Key 仅驻留 Go 宿主内存与回环代理表，不落入瞬态沙箱明文配置）
+         │
+         └─ 2. 派发任务 task_8f2a 时，签发一次性令牌 runToken，投影到瞬态目录：
+               ├─ 若引擎为内置 claude-cli → 写 data/runs/task_8f2a/.claude-home/settings.json（指向本地回环代理 + peer-critic MCP）
+               │                            子进程注入 CLAUDE_CONFIG_DIR=.../.claude-home
+               └─ 若引擎为内置 codex-cli  → 写 data/runs/task_8f2a/.codex-home/{config.toml, auth.json}（指向本地回环代理）
+                                            子进程注入 CODEX_HOME=.../.codex-home
+</code></pre>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>投射文件与字段（默认回环零明文代理）</th>
+<th>官方登录态（OAuth）怎么兼容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>claude-cli</code> 走 API / 兼容网关（如 Anthropic、GLM、MiniMax、Kimi、中转）</td>
+<td>瞬态 <code>settings.json</code> 写入 <code>env.ANTHROPIC_BASE_URL=http://127.0.0.1:&lt;port&gt;/internal/llm-proxy/&lt;runToken&gt;</code>、<code>env.ANTHROPIC_AUTH_TOKEN=ephemeral_&lt;runToken&gt;</code>、<code>env.ANTHROPIC_MODEL</code>，以及步内 <code>peer-critic</code> MCP 端点</td>
+<td>若 Profile 类型是「官方 Claude 订阅登录」，瞬态目录只软链宿主 <code>~/.claude/.credentials.json</code>，不注入 <code>ANTHROPIC_AUTH_TOKEN</code>，保留纯正订阅态</td>
+</tr>
+<tr>
+<td><code>codex-cli</code> 走 OpenAI / 任意 OpenAI 兼容网关（如 GPT、DeepSeek、ModelScope）</td>
+<td>瞬态 <code>config.toml</code> 写入 <code>model_provider</code>、<code>model</code>、<code>base_url = "http://127.0.0.1:&lt;port&gt;/internal/llm-proxy/&lt;runToken&gt;/v1"</code>、<code>wire_api = "responses"</code> 或 <code>"chat"</code>；瞬态 <code>auth.json</code> 仅写一次性 <code>ephemeral_&lt;runToken&gt;</code></td>
+<td>若 Profile 类型是「ChatGPT 官方登录」（或 <code>cc-switch</code> 暂存的 <code>codex-login-stash.json</code>），直接把登录态凭据投射进瞬态 <code>auth.json</code></td>
+</tr>
+</tbody>
+</table></div>
+
+<ul>
+  <li><strong>零全局污染 + 零明文密钥泄露</strong>：任务跑完连同 <code>data/runs/&lt;taskId&gt;/</code> 一起销毁、回环令牌同步吊销，宿主机 <code>~/.claude/</code> 和 <code>~/.codex/</code> 纹丝不动，联网搜索遭遇网页注入也偷不走真实 API Key。</li>
+  <li><strong>全量内置，零降级包袱</strong>：因为 <code>runtime/cc-switch</code> 与两个 CLI 均随应用全量内置，不需要额外维护 JSON 降级替身，所有机器走同一套确定性 SQLite schema。</li>
+</ul>
+
+<h3 id="s-4-3">4.3 角色路由矩阵与对抗告警豁免机制</h3>
+<p>按业务职责切成 <strong>6 个角色槽位</strong>，每个槽位独立绑定「内置执行引擎 ＋ CC-Switch Profile」：</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>角色槽位</th>
+<th>默认内置引擎</th>
+<th>沙箱与联网策略</th>
+<th>典型绑定（CC-Switch Profile 举例）</th>
+<th>对抗 / 运行规则（已定）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>workflow_execute</code><br><span class="t-dim">工作流主执行 / 调研 / 求解 / 成文</span></td>
+<td><code>claude-cli</code><br><span class="t-dim">（可切 <code>codex-cli</code>）</span></td>
+<td><code>workspace-write</code><br>+ 允许联网检索</td>
+<td>Claude Sonnet 4.5 / Opus 4.6</td>
+<td>主输出产物的模型指纹记入版本元数据 <code>generator_model_id</code></td>
+</tr>
+<tr>
+<td><code>blind_review</code><br><span class="t-dim">模拟盲审 / 三视角盲审 / 自动审稿打分</span></td>
+<td><code>codex-cli</code><br><span class="t-dim">（可切 <code>claude-cli</code>）</span></td>
+<td><code>read-only</code><br>+ 允许联网查新</td>
+<td>GPT-5.2 / GLM-4.7 / DeepSeek-V3.2 / MiniMax</td>
+<td><strong>醒目告警 + 允许临时放行</strong>：与被审稿 <code>generator_model_id</code> 相同时弹琥珀色盲区告警；确认临时放行后在报告与审计表记 <code>same_model_waived</code></td>
+</tr>
+<tr>
+<td><code>revision</code><br><span class="t-dim">审稿后定向改稿 / 复查</span></td>
+<td>跟随 <code>workflow_execute</code></td>
+<td><code>workspace-write</code><br>+ 允许联网补证</td>
+<td>回到原执行者 Profile</td>
+<td>执行者按评审单改稿，下一轮重审仍交回 <code>blind_review</code> 槽位复核</td>
+</tr>
+<tr>
+<td><code>conversation</code><br><span class="t-dim">右侧 AI Copilot 对话与任务提案</span></td>
+<td><strong>默认 <code>claude-cli</code></strong><br><span class="t-dim">（可切 <code>codex-cli</code>）</span></td>
+<td><strong>默认 <code>read-only</code></strong><br>+ 允许联网检索</td>
+<td>高速响应 Profile（如 Sonnet / GPT / DeepSeek）</td>
+<td><strong>已定默认走 CLI 只读沙箱</strong>：自动跨全项目资料与稿件 <code>Read/Grep/Glob</code> 及联网检索，禁止直接改工作区文件</td>
+</tr>
+<tr>
+<td><code>selection_edit</code><br><span class="t-dim">局部选区润色 / 批量改写</span></td>
+<td><code>direct-http</code><br><span class="t-dim">（OAuth 时切 1-turn CLI）</span></td>
+<td><code>no-tools</code></td>
+<td>复用 <code>workflow_execute</code> 或轻量 Profile</td>
+<td>免去子进程冷启动，保持编辑器 1 秒级框选润色手感</td>
+</tr>
+<tr>
+<td><code>multimodal</code><br><span class="t-dim">图表视觉复查 / 异步生图</span></td>
+<td><code>direct-http</code></td>
+<td><code>no-tools</code></td>
+<td>支持视觉 / 生图的 Profile</td>
+<td>复用同一 <code>cc-switch</code> 档案库密钥，保留现有 <code>vision.go</code> 与 <code>image_generation.go</code></td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-4-4">4.4 内置 CC-Switch 与宿主机的双向同步</h3>
+<ul>
+  <li><strong>开箱独立可用</strong>：默认读写应用内建库 <code>data/cc-switch/cc-switch.db</code>，通过内置的 <code>runtime/cc-switch</code> 完成档案管理、连通性探测与凭据校验，用户电脑上没装任何外部工具也能完整使用。</li>
+  <li><strong>与宿主机 CC-Switch 双向互通</strong>：
+    <ul>
+      <li>若检测到宿主机存在 <code>~/.cc-switch/cc-switch.db</code>，控制台支持「一键导入宿主档案」或「切换为共享宿主数据库模式」（监听文件 mtime 自动热同步）；</li>
+      <li>提供「同步为终端全局默认」可选按钮——仅当用户主动点击时，调用内置 <code>runtime/cc-switch</code> 把指定 Profile 写回宿主全局 <code>~/.claude</code> / <code>~/.codex</code>。后台任务执行永远只走瞬态目录投影。</li>
+    </ul>
+  </li>
+</ul>
+
+<h3 id="s-4-5">4.5 复杂度分级升档（Beast Mode）与受控经验蒸馏</h3>
+<ul>
+  <li><strong>任务复杂度分级升档（借鉴 <code>AutoResearchClaw</code> Beast Mode）</strong>：
+    <ul>
+      <li>并非工作流里的每一步都需要烧最贵的旗舰推理模型。<code>executor_routing</code> 为 <code>workflow_execute</code> 提供可选的<strong>「重载攻坚副槽（<code>deep_execute</code>）」</strong>（例如主力槽绑 <code>Claude Sonnet 4.5</code> / <code>DeepSeek-V3.2</code>，重载槽绑 <code>Claude Opus 4.6</code> / <code>GPT-5.2 Pro</code> + <code>max_turns=20</code>）。</li>
+      <li>当步骤带有高复杂度标签（如数模核心建模求解、复杂网络动力学大规模蒙特卡洛仿真、理论定理证明），或主力槽在热修补第 1 次失败后仍卡在硬逻辑错误时，路由器自动无缝升档至 <code>deep_execute</code>（未单独配置重载槽时平滑复用主力槽）。</li>
+    </ul>
+  </li>
+  <li><strong>项目级故障记忆与人工把关的经验蒸馏（借鉴 <code>EvoScientist /autoskills</code> 与 <code>MetaClaw</code>）</strong>：
+    <ul>
+      <li>开源自我演化项目（如 <code>EvoScientist</code>）证明跨会话沉淀踩坑经验能显著减少重复犯错，但全自动无人审核地改写全局 <code>SKILL.md</code> 极易把单次幻觉固化成「记忆投毒」。</li>
+      <li>Provena 采用<strong>「项目内自动记账 + 全局人工晋升」</strong>双轨制：当某步经历「门禁/盲审拦截 → 修复成功」后，收割器自动向本项目 <code>workspace/research/lessons-learned.md</code> 追加一条结构化避坑记录（含触发条件、错误口径与修复方式，仅对本项目后续步骤生效）；工作台侧边栏提供「晋升为全局 Skill 规则」按钮，<strong>唯有研究者肉眼确认点击后</strong>才写入全局 <code>.agents/skills/</code>。</li>
+    </ul>
+  </li>
+</ul>
+
+<h2 id="s-5">5. 瞬态物化沙箱与产物收割</h2>
+
+<figure class="fig svg-spec" id="fig-flow">
+<div class="panel">
+<svg viewBox="0 0 960 364" role="img" aria-label="单步执行五阶段闭环流程图：路由解析、沙箱物化、CLI自治循环、确定性门禁（含未通过时--resume热修补回环）、原子收割落库">
+  <defs>
+    <marker id="f-ahc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-cyan"/></marker>
+    <marker id="f-aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-amber"/></marker>
+    <marker id="f-ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="m-green"/></marker>
+  </defs>
+
+  <text x="16" y="20" class="t-band">STEP EXECUTION PIPELINE · 单步「物化 → 自治（含步内异构咨询）→ 三库验真门禁 → 原子收割」</text>
+
+  <!-- Step 1 -->
+  <rect x="16" y="38" width="166" height="148" class="box" />
+  <text x="30" y="62" class="t-cyan">① 路由与难度定档</text>
+  <text x="30" y="84" class="t-dim">查角色槽与 Beast 档</text>
+  <text x="30" y="103" class="t-dim">签发回环一次性令牌</text>
+  <text x="30" y="122" class="t-dim">同模型盲审醒目告警</text>
+  <text x="30" y="140" class="t-xs">支持确认豁免并记审计</text>
+  <text x="30" y="166" class="t-xs">耗时 &lt; 5 ms</text>
+
+  <line x1="182" y1="112" x2="206" y2="112" class="ln-cyan" marker-end="url(#f-ahc)" />
+
+  <!-- Step 2 -->
+  <rect x="206" y="38" width="176" height="148" class="box" />
+  <text x="220" y="62" class="t-cyan">② 短路径沙箱物化</text>
+  <text x="220" y="84" class="t-dim">硬链 0444 materials/</text>
+  <text x="220" y="103" class="t-dim">单语 SKILL + 封印脚本</text>
+  <text x="220" y="122" class="t-dim">挂载全稿共享黑板</text>
+  <text x="220" y="141" class="t-dim">投影零明文回环配置</text>
+  <text x="220" y="166" class="t-xs">硬链接零拷贝 &lt; 80 ms</text>
+
+  <line x1="382" y1="112" x2="406" y2="112" class="ln-cyan" marker-end="url(#f-ahc)" />
+
+  <!-- Step 3 -->
+  <rect x="406" y="38" width="192" height="148" class="box accent" />
+  <text x="420" y="62" class="t-strong">③ 内置 CLI 自治循环</text>
+  <text x="420" y="84" class="t-dim">PaSa 两段深搜 + 读资料</text>
+  <text x="420" y="103" class="t-dim">跑 Python · 五步制图</text>
+  <text x="420" y="122" class="t-dim">步内 MCP 询异构审稿</text>
+  <text x="420" y="141" class="t-dim">自调封印脚本核验产物</text>
+  <text x="420" y="166" class="t-cyan">JSONL 实时推前端 SSE</text>
+
+  <line x1="598" y1="112" x2="622" y2="112" class="ln-cyan" marker-end="url(#f-ahc)" />
+
+  <!-- Step 4 -->
+  <rect x="622" y="38" width="162" height="148" class="box reflex" />
+  <text x="636" y="62" class="t-amber">④ 三库验真与门禁</text>
+  <text x="636" y="84" class="t-dim">三库 2/3 交叉验 DOI</text>
+  <text x="636" y="103" class="t-dim">摘要-主张相关性核对</text>
+  <text x="636" y="122" class="t-dim">全稿黑板符号/数值锁</text>
+  <text x="636" y="141" class="t-dim">宿主原版脚本防篡改复验</text>
+  <text x="636" y="166" class="t-amber">假文/错配必拦 · 真文入库</text>
+
+  <line x1="784" y1="112" x2="808" y2="112" class="ln-green" marker-end="url(#f-ahg)" />
+
+  <!-- Step 5 -->
+  <rect x="808" y="38" width="136" height="148" class="box ok" />
+  <text x="820" y="62" class="t-green">⑤ 原子收割</text>
+  <text x="820" y="84" class="t-dim">算 SHA-256 入库</text>
+  <text x="820" y="103" class="t-dim">同步全稿共享黑板</text>
+  <text x="820" y="122" class="t-dim">可选导出修订 .docx</text>
+  <text x="820" y="141" class="t-dim">SmartPause 评估推进</text>
+  <text x="820" y="166" class="t-xs">吊销回环令牌删沙箱</text>
+
+  <!-- Warm Self-Repair Feedback Loop -->
+  <path d="M 703 186 L 703 236 L 502 236 L 502 186" class="ln-amber dashed" marker-end="url(#f-aha)" />
+  <rect x="512" y="213" width="182" height="46" class="box reflex" />
+  <text x="603" y="232" text-anchor="middle" class="t-amber">门禁拦截 → 热修补 (≤2次)</text>
+  <text x="603" y="249" text-anchor="middle" class="t-xs">--resume &lt;sessionId&gt; 精准修补</text>
+
+  <!-- Adversarial Cross-Model Strip -->
+  <rect x="16" y="280" width="928" height="68" class="frame" />
+  <text x="32" y="302" class="t-strong">跨模型对抗 + FAROS 反馈编译闭环（多轮自动审稿 / 定向修订）：</text>
+  <text x="32" y="321" class="t-xs">Round N: [执行: Claude] 写稿 v1 ──▶ [盲审: Codex/GPT/GLM] 产出发现单 ──▶ [中层反馈编译器] 拆为强类型 RevisionTicket</text>
+  <text x="32" y="337" class="t-xs">         ──▶ [修订: Claude] 按工单改文字或真跑脚本补实验产出 v2（严禁改稿步口头编数据）──▶ 异构评审复核 finding_recheck</text>
+</svg>
+</div>
+<figcaption>v1.2 单步五阶段确定性流水线：第 ② 步注入全稿黑板与零明文回环代理；第 ③ 步支持步内通过内置 MCP 桥提前咨询异构审稿人；第 ④ 步由宿主原版脚本防篡改复核，并对联网新引文执行三库 2/3 命中 + 摘要主张对齐核查；审稿轮次之间通过 <code>FAROS</code> 式反馈编译器杜绝「为迎合审稿人口头编造实验数字」。</figcaption>
+</figure>
+
+<h3 id="s-5-1">5.1 沙箱目录布局</h3>
+<p>每次任务启动时，在无空格短路径 <code>&lt;data-dir&gt;/runs/&lt;taskId&gt;/</code> 下构建如下目录树：</p>
+<pre><code>data/runs/task_01j9x8.../
+├── .claude-home/                 # 仅 claude-cli 时生成（CLAUDE_CONFIG_DIR 指向这里）
+│   └── settings.json             # 指向本地回环凭据代理（零明文 API Key）+ 步内 peer-critic MCP 桥
+├── .codex-home/                  # 仅 codex-cli 时生成（CODEX_HOME 指向这里）
+│   ├── config.toml               # 指向本地回环凭据代理
+│   └── auth.json                 # 仅含单次短效 ephemeralRunToken（任务结束即吊销）
+└── work/                         # 子进程唯一的工作根目录（cmd.Dir）
+    ├── AGENTS.md                 # 精简常驻核心红线（严格 ≤ 4 KB，单语种，只读 0444）
+    ├── CLAUDE.md                 # 同内容的硬链接，兼容 Claude Code 默认加载习惯（只读 0444）
+    ├── .agents/skills/           # 只挂载本步匹配且同语种的 Skill（只读 0444，scripts/ 出沙箱重验 SHA-256）
+    ├── .claude/skills/           # 指向同一批 Skill，保证 claude 与 codex 都能原生发现
+    ├── .provena/
+    │   ├── STEP_CONTRACT.md          # 源自 internal/workbench/prompts/&lt;step&gt;.md 的阶段契约
+    │   ├── MANUSCRIPT_BLACKBOARD.json # 全稿共享一致性黑板：全局数学符号表、锁定术语表、核心实验真值快照
+    │   ├── REVISION_TICKETS.json     # 仅改稿步生成：由盲审报告编译出的强类型修订工单（行号 + 动作约束 + 验收规则）
+    │   ├── verified-sources.json     # 本轮冻结的已核验文献清单（引用键白名单 + DOI + 真实摘要节选）
+    │   └── evidence-metrics.json     # evidenceTaskIds 关联的实验配对指标与原始行号证据
+    ├── materials/                # 项目上传原件（CSV / 边表 / 代码包 / reference-style/ 标杆跟写论文），只读硬链 0444
+    ├── workspace/                # 项目文本工作区快照（含 claim-ledger.md、outline.md、lessons-learned.md）
+    └── out/                      # 唯一正式交付出口
+        ├── deliverable.md        # 本步主产物（或 review.json）
+        ├── blackboard-patch.json # 可选：本步新增定义的全局符号或术语提案，经门禁无冲突校验后合入全稿黑板
+        ├── discovered-citations.json # 可选：CLI 联网检索新发现的文献候选，供出沙箱三库 2/3 交叉验真入库
+        └── artifacts/            # 可选伴随产物（求解代码、统计 CSV、五步制图可编辑源码 .svg/.tex/.py 与渲染图）
+</code></pre>
+
+<h3 id="s-5-2">5.2 上层 Skill 与契约按需挂载</h3>
+<p>吸收 <code>Claude Scholar</code> 与 <code>WenyuChiou/academic-writing-skills</code> 的反上下文稀释经验：<strong>常驻 <code>AGENTS.md</code> 压在 4 KB 以内，且同一任务只挂载与项目语种一致的几个目标 Skill</strong>，由中层按「项目模板 ＋ 当前工作流步骤」确定性映射：</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>工作流 / 任务类型</th>
+<th>自动挂载的 <code>.agents/skills/</code></th>
+<th>同时注入的阶段契约、黑板与封印脚本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>topic</code> / <code>full_research</code>（选题与契约步）</td>
+<td><code>research-topic</code>、<code>working-backwards</code></td>
+<td><code>topic_*.md</code> + 预立项红队证伪契约（<code>red-team-premortem.md</code>）</td>
+</tr>
+<tr>
+<td><code>literature_review</code>（主题与综述成稿步）</td>
+<td><code>lit-synthesis</code>、<code>claim-ledger</code></td>
+<td><code>review_*.md</code> + <code>PaSa</code> 两段深搜检索纪律 + <code>verified-sources.json</code></td>
+</tr>
+<tr>
+<td><code>experiment</code> / <code>market_research</code></td>
+<td><code>experiment-design</code>、<code>claim-ledger</code></td>
+<td><code>experiment_*.md</code> / <code>market_research_*.md</code> + 负结果留痕模板</td>
+</tr>
+<tr>
+<td>含复杂网络模板或存在 <code>research/network-*.md</code> 的项目</td>
+<td>额外挂载 <code>complex-networks</code></td>
+<td>暴露封印版 <code>scripts/network_profile.py</code>，强制披露边表 SHA-256 与零模型 <span class="num">z-score</span></td>
+</tr>
+<tr>
+<td><code>paper</code> / <code>chinese_paper</code> / <code>humanities_paper</code> / <code>thesis</code> / <code>proposal</code> / <code>course_*</code></td>
+<td><code>academic-paper</code>（含反防御叙事与锁证去 AI）、<code>section-drafting</code>、<code>claim-ledger</code>、<code>manuscript-audit</code></td>
+<td>对应文体 <code>prompts/*.md</code> + <code>MANUSCRIPT_BLACKBOARD.json</code> + 封印版 <code>scripts/check_manuscript.py</code> + 可选 <code>materials/reference-style/</code></td>
+</tr>
+<tr>
+<td>科研插图 / 架构图 / 实验可视化步骤（或对话制图）</td>
+<td>新增 <code>publication-figure</code></td>
+<td><code>PaperBanana</code> 五步制图规范 + <code>direct-http</code> VLM 视觉审图回路，强制双存源码与渲染图</td>
+</tr>
+<tr>
+<td><code>math_modeling</code> / <code>big_data_contest</code> / <code>patent_*</code> / <code>software_*</code></td>
+<td><code>contest-and-ip</code>、<code>publication-figure</code>、<code>manuscript-audit</code></td>
+<td><code>math_modeling_*.md</code> / <code>patent_*.md</code> / <code>software_registration_*.md</code></td>
+</tr>
+<tr>
+<td><code>manuscript_review</code> / <code>automatic_review</code>（盲审与定向改稿）</td>
+<td><code>manuscript-audit</code>（改稿步加挂 <code>academic-paper</code>）</td>
+<td>盲审步注入四视角隔离前缀；改稿步注入 <code>REVISION_TICKETS.json</code> 与黑板符号锁</td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-5-3">5.3 两段深搜、三库 2/3 引文交叉验真与脱敏</h3>
+<ul>
+  <li><strong><code>PaSa</code> 式两阶段联网深搜 + <code>OpenDraft</code> 三库 2/3 交叉验真 + 摘要-主张对齐</strong>：
+    <ul>
+      <li><strong>沙箱内两段深搜（借鉴 <code>bytedance/pasa</code>）</strong>：<code>lit-synthesis</code> 与调研类步骤引导 CLI 先做广度扩展检索与引文顺藤摸瓜（Crawler），再精读候选摘要按研究契约相关性过滤（Selector），只把高相关文献写入 <code>out/discovered-citations.json</code>。</li>
+      <li><strong>出沙箱三库 2/3 法定人数验真（借鉴 <code>OpenDraft</code> 与 <code>AutoResearchClaw VerifiedRegistry</code>）</strong>：单一文献库偶有元数据延迟或同名碰撞。出沙箱进入第 ④ 步门禁时，<code>internal/literature</code> 并发查询 <strong>Crossref、OpenAlex、Semantic Scholar（含 arXiv 官方元数据）</strong> 三大权威源：正式出版文献须在<strong>至少 2 个数据源交叉命中</strong>且标题/首作者归一化相似度 <span class="num">≥ 0.85</span>（纯预印本须命中 arXiv 官方源 + OpenAlex/S2 之一并自动标注 <code>[Preprint]</code>），验真通过即自动入库分配正式引用键。</li>
+      <li><strong>摘要-主张语义防错配（借鉴 <code>PaperQA</code> 精确溯源）</strong>：门禁同时将拉取回来的真实文献摘要与正文中引用该文献的句子做轻量关键词/语义蕴含校验——若模型犯了「DOI 是真论文，但正文声称的结论该论文根本没做过」（<code>citation_claim_mismatch</code>），与假 DOI 一并拦截打回 <code>--resume</code> 热修补。</li>
+    </ul>
+  </li>
+  <li><strong>硬链接零拷贝 + 原件与脚本 <code>0444</code> 只读防篡改</strong>：项目已上传原件（赛题 PDF、网络边表、代码包、标杆跟写论文）硬链接至 <code>work/materials/</code> 并设 <code>0444</code>；挂载的校验脚本出沙箱后由宿主原版重跑并核对 <code>SHA-256</code>。</li>
+  <li><strong>CSV/TSV 个人敏感信息（PII）前置脱敏</strong>：物化结构化表格进 <code>work/materials/</code> 时，默认挂载经 <code>material_pii.go</code>（手机号/身份证/邮箱/银行卡）脱敏后的副本（项目设置显式勾选豁免时才挂原表），防止联网调用第三方网关时外泄受访者隐私。</li>
+</ul>
+
+<h3 id="s-5-4">5.4 确定性门禁与原子版本入库</h3>
+<p>门禁通过后，收割器（<code>Harvester</code>）在一个 SQLite 写事务里原子完成六件事：</p>
+<ol>
+  <li><strong>新发现文献转正入库</strong>：将第 ④ 步经三库 2/3 交叉验真与摘要对齐通过的新文献写入 <code>literature_citations</code>（连同真实摘要快照），使正文引用键与项目文献库 100% 闭环对齐。</li>
+  <li><strong>全稿一致性黑板合入</strong>：校验 <code>out/blackboard-patch.json</code> 与既有 <code>MANUSCRIPT_BLACKBOARD.json</code> 无符号重名或核心数值冲突后，更新项目全稿黑板快照。</li>
+  <li><strong>主产物落库（及可选 Word 修订留痕生成）</strong>：读取 <code>out/deliverable.md</code>，校验 UTF-8 与体积上限，写入 <code>data/objects/&lt;sha256&gt;</code> 并记录 <code>generator_model</code>；若为改稿步，可按需一键派生带 OOXML 修订痕迹（Track Changes）的对比 <code>.docx</code>。</li>
+  <li><strong>伴随计算与可编辑图表源码落库</strong>：若 <code>out/artifacts/</code> 下生成了求解代码（<code>.py</code>）、结果表（<code>.csv</code>）或五步制图产物（<code>.svg</code> / <code>.tex</code> / <code>.png</code>），成对登记可编辑源码与渲染图并绑进 SHA-256 证据链。</li>
+  <li><strong>更新主张账本与项目踩坑记忆</strong>：同步更新 <code>claim-ledger.md</code> 版本；若本步经历过门禁热修补或审稿工单关闭，自动向项目 <code>research/lessons-learned.md</code> 追加紧凑经验条目。</li>
+  <li><strong>写入执行审计回执（<code>executor_runs</code>）并吊销回环令牌</strong>：记录内置引擎版本、<code>cc-switch</code> Profile、实际模型 ID、难度档位、对抗状态（<code>heterogeneous_verified</code> 或 <code>same_model_waived</code>）、轮数、热修次数、验真新文献数、Token 与耗时，随即注销本次 <code>ephemeralRunToken</code>。</li>
+</ol>
+
+<h3 id="s-5-5">5.5 上层写作与制图 Skill 体系升级（反防御 · 锁证去 AI · 参考驱动制图）</h3>
+<p>在不改变上层「纯声明式 Markdown + 零依赖校验脚本」形态的前提下，把 GitHub 高星学术写作 Skill 生态中实战效果最显著的四套方法论收编进 <code>.agents/skills/</code>：</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>上层升级项</th>
+<th>吸收来源</th>
+<th>落入 Provena 的具体机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. 精简核心 + 单语种防稀释</strong></td>
+<td><code>Claude Scholar</code><br><code>academic-writing-skills</code></td>
+<td>常驻 <code>.agents/rules/AGENTS.md</code> 严格控制在 <span class="num">≤ 4 KB</span>（只保留证据红线、复杂网络硬约束与三道检查点）；<code>academic-paper</code> 等多语种参考模板按 <code>TaskSpec.Language</code> 单语种挂载，杜绝中英多套长规则同场竞争导致尾部约束失效</td>
+</tr>
+<tr>
+<td><strong>2. 反防御性学术叙事</strong></td>
+<td><code>anti-defensive-writing-Skill</code><br><code>Best-Paper-Writing-Skill</code></td>
+<td>将「论文是成果公报，不是委屈的工作日志」12 条铁律并入 <code>academic-paper</code> 与 <code>section-drafting</code>：① 首段直击问题紧迫性与我方最强突破，禁铺垫废话；② 每一组实验/消融在动笔前必须在提纲指派唯一论证职责；③ 讨论局限性时客观划定适用边界（Scope Boundary），严禁在结论段自我矮化或替审稿人写拒稿理由</td>
+</tr>
+<tr>
+<td><strong>3. 锁证据「去 AI 味」与标杆跟写</strong></td>
+<td><code>academic-humanizer</code><br><code>PaperSpine</code><br><code>Research-Paper-Writing-Skills</code></td>
+<td>在成文与精炼环节执行<strong>锁证声调校准</strong>：先冻结所有定量数值、公式符号、作者锁定术语与 <code>[@cite]</code> 引用键一字不许动；再剥离典型 AI 学术腔（空洞宏大开头、机械 <code>Moreover/Furthermore</code> 堆砌、强迫症三排比、无理论证明乱用 <code>prove</code> 虚高动词——按证据等级自动降格为 <code>demonstrate / show empirically / suggest</code>）。支持在 <code>materials/reference-style/</code> 放入 1–2 篇目标顶刊样文，校准段落长度分布与图表引用节奏</td>
+</tr>
+<tr>
+<td><strong>4. 五步参考驱动科研制图</strong></td>
+<td><code>PaperBanana</code> (7.7k★)<br><code>PaperVizAgent</code></td>
+<td>新增 <code>.agents/skills/publication-figure/SKILL.md</code>，规范科研架构图与统计插图的五步闭环：<code>① Retriever</code>（匹配学科构图范式）→ <code>② Planner</code>（压缩信息密度与视觉动线）→ <code>③ Stylist</code>（Okabe-Ito 色盲安全色板、衬线/无衬线字号对齐）→ <code>④ Visualizer</code>（生成 SVG / TikZ / Matplotlib 源码并渲染高清图）→ <code>⑤ VLM Critic</code>（调 <code>direct-http</code> 视觉旁路检查标签重叠、裁切与图注自洽，不达标自动重绘），产物强制「源码 + 渲染图」成对入库</td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-5-6">5.6 中层协同深化：全稿黑板、反馈编译（RevisionTicket）与分级 HITL</h3>
+<p>针对长论文分节撰写易前后打架、审稿改稿易把模型逼出虚假数据、以及全自动夜间跑与精细人机协同难以兼顾三大痛点，在中层 <code>internal/workbench</code> 引入四项轻量高收益机制：</p>
+<ol>
+  <li><strong>全稿共享一致性黑板（<code>MANUSCRIPT_BLACKBOARD.json</code>，借鉴 <code>google-research/paper-orchestra</code>）</strong>：
+    <ul>
+      <li>分节写作（<code>section-drafting</code>）最常见的硬伤是第 3 节定义图 $G=(V,E)$、第 4 节写成 $G=(\mathcal{N},\mathcal{L})$，或者摘要写的提升幅度与第 5 节主表小数位对不上。</li>
+      <li>中层为每个项目维护一份受版本管辖的 <code>MANUSCRIPT_BLACKBOARD.json</code>，包含三张确定性小表：<code>notation_table</code>（符号 → 物理含义与首次定义节）、<code>locked_terms</code>（中英标准译名/缩写锁）、<code>canonical_metrics</code>（关联自 <code>claim-ledger.md</code> 与实验产物的权威指标值）。每步进沙箱自动挂载，出沙箱由 <code>check_manuscript.py</code> 对照黑板扫一遍符号与关键数字一致性。</li>
+    </ul>
+  </li>
+  <li><strong>审稿反馈编译器（<code>RevisionTicket</code>，借鉴 <code>OpenNSWM-Lab/FAROS</code>）</strong>：
+    <ul>
+      <li>直接把审稿人「建议补充在更大规模图上的零模型对比实验」塞给改稿步 LLM，大模型极易在纯文本改稿里凭空编出一组看似合理的实验数字。</li>
+      <li>中层在「盲审完成 → 定向改稿」之间插入一道确定性反馈编译，将每条审稿意见分流为三类强类型工单（写入 <code>.provena/REVISION_TICKETS.json</code>）：
+        <ul>
+          <li><code>prose_only</code>：结构调整、公式推导展开、去 AI 味、补参考文献——允许直接改稿，<strong>门禁锁死实验主表数值禁止变动</strong>；</li>
+          <li><code>rerun_experiment</code>：需要补基线、补消融或重算统计检验——必须在读写沙箱里先跑真实 Python 脚本产出可复现日志/CSV 更新证据链，或自动挂起提示研究者补实验数据，<strong>严禁无脚本证据支撑直接写新实验数字</strong>；</li>
+          <li><code>update_contract_ledger</code>：实验证据撑不起原主张，需诚实收缩结论边界并同步回写 <code>claim-ledger.md</code> 与摘要。</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+  <li><strong>三级人机协同档位与 <code>SmartPause</code> 智能熔断（借鉴 <code>AutoResearchClaw v0.4</code>、<code>EvoScientist</code>、<code>PKU-DAIR/AutoSci</code>）</strong>：
+    <ul>
+      <li>保留 <code>AGENTS.md</code> 三道人类检查点作为默认黄金标准，同时允许研究者按场景在项目头切换三档协同模式：
+        <ul>
+          <li><strong><code>co-pilot</code>（默认推荐）</strong>：常规步骤自动连跑，遇到「问题品味、数据图表肉眼核查、核心叙事边界」三道硬检查点必停待拍板；</li>
+          <li><strong><code>gate-auto</code>（夜间/睡眠托管模式，致敬 <code>ARIS</code> &amp; <code>AutoResearchClaw</code>）</strong>：中间步骤自动过门禁推进，但内置 <strong><code>SmartPause</code> 四条件智能熔断</strong>——一旦出现 ① 单步门禁热修连续 2 次仍失败、② 核心主张在实验步跑出 <code>refuted</code> 负结果需人工拍板研究树转向分支（借鉴 <code>AutoSci</code> Research Tree）、③ 自动审稿总分连续 2 轮停滞或倒退、④ 触及单项目 Token 预算阈值，立即安全挂起并推送 Web Push 通知；</li>
+          <li><strong><code>step-by-step</code>（精雕模式）</strong>：每一步产出落库后均暂停供研究者审阅微调后再进下一步。</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+  <li><strong>原生 Word 修订留痕（Track Changes）对比导出（借鉴 <code>WenyuChiou/academic-writing-skills</code>）</strong>：
+    <ul>
+      <li>国内高校导师审改论文与国自然/社科本子大量依赖 Word「修订模式」。在现有 <code>internal/workbench/wordexport</code> 基础上，利用对象库天然保存的任意两版 Markdown 快照做段落/词级 diff，一键导出原生包含 OOXML <code>&lt;w:ins&gt;</code>（插入）、<code>&lt;w:del&gt;</code>（删除）及审稿工单批注气泡 <code>&lt;w:comment&gt;</code> 的 <code>.docx</code> 文件，无需在本机安装 Microsoft Word。</li>
+    </ul>
+  </li>
+</ol>
+
+<h2 id="s-6">6. 工作台界面：执行器与路由控制台</h2>
+
+<h3 id="s-6-1">6.1 改哪里、不改哪里</h3>
+<ul>
+  <li><strong>工作流面板、文本编辑器、审稿面板、资料库、市调面板</strong>：交互逻辑<strong>全部不动</strong>，只在任务执行状态栏多一个可展开的「实时执行轨迹（CLI Trace）」折叠抽屉。</li>
+  <li><strong>工作台系统 → 模型连接（<code>ModelConnection.tsx</code>）</strong>：从原来的「单表单填一个 BaseURL + APIKey」升级为<strong>「CC-Switch 档案池 ＋ 角色路由矩阵」</strong>双栏控制台。</li>
+</ul>
+
+<h3 id="s-6-2">6.2 面板结构与实时轨迹示意</h3>
+
+<figure class="fig wide" id="fig-page">
+<div class="panel mock">
+  <div class="mock-note">示意 · 工作台「模型连接与执行器路由」及任务实时轨迹 · 静态交互原型</div>
+
+  <div class="ov">
+    <div class="tile">
+      <div class="tile-head"><b>内置 claude-cli · 主执行与对话</b><span class="pill busy">运行中 · turn 4/12</span></div>
+      <div class="thumb">
+        <span class="hl">$ ./runtime/claude-cli -p --output-format stream-json</span>
+        <span>profile: cc-switch / anthropic-pro-relay</span>
+        <span class="am">▸ WebSearch + Bash: network_profile.py (0.8s)</span>
+      </div>
+      <div class="tile-vals"><span>内置 <b class="num">2.0.x (bundled)</b></span><span>默认角色 <b>执行 · 修订 · Copilot只读</b></span></div>
+    </div>
+
+    <div class="tile sel">
+      <div class="tile-head"><b>内置 codex-cli · 异构评审引擎</b><span class="pill ok">就绪 · 告警可豁免</span></div>
+      <div class="thumb">
+        <span class="hl">$ ./runtime/codex-cli exec --json --sandbox read-only</span>
+        <span>profile: cc-switch / openai-gpt5-gateway</span>
+        <span>policy: 同模型醒目告警（允许单卡临时放行）</span>
+      </div>
+      <div class="tile-vals"><span>内置 <b class="num">0.46.x (bundled)</b></span><span>默认角色 <b>三视角盲审 · 多轮打分</b></span></div>
+    </div>
+
+    <div class="tile new">
+      <div class="tile-head"><b>direct-http · 多模态旁路</b><span class="pill info">按需复用密钥</span></div>
+      <div class="thumb">
+        <span>vision: Pro/Qwen2.5-VL-72B</span>
+        <span>image_gen: gpt-image-1</span>
+        <span>selection_edit: 1-shot 极速通道</span>
+      </div>
+      <div class="tile-foot">直接读 cc-switch 档案凭据，无需维护第二套密钥</div>
+    </div>
+  </div>
+
+  <div class="dev">
+    <div class="dev-head">
+      <div><b class="dev-name">run_01j9x8k2 · 数学建模工作流 · 第 3 步「模型构建与求解验证」</b> <span class="t-dim">claude-cli · claude-sonnet-4-5</span></div>
+      <div class="dev-status">
+        <span class="pill ok">沙箱隔离正常</span>
+        <span class="t-dim">CC-Switch 已同步（6 个可用档案）</span>
+        <button type="button" class="stop">■ 终止进程树</button>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <section class="w">
+        <div class="w-tag">exec/stream · JSONL 归一化实时轨迹（零明文代理 + 步内异构咨询 + 三库验真）</div>
+        <div class="screen term">
+          <div><span class="c-ts">[11:04:02.1]</span> <span class="c-cy">init</span> bundled claude-cli · proxy=ephemeral_8f2a (0 raw keys) · blackboard loaded</div>
+          <div><span class="c-ts">[11:04:03.4]</span> <span class="c-cy">tool:WebSearch</span> PaSa crawl+select "higher-order Kuramoto null model 2024..2026" → 2 DOIs</div>
+          <div><span class="c-ts">[11:04:11.2]</span> <span class="c-cy">tool:Bash</span> python3 .agents/skills/complex-networks/scripts/network_profile.py → LCC=0.984, Q_z=18.7</div>
+          <div><span class="c-ts">[11:04:19.5]</span> <span class="c-cy">mcp:peer_critic</span> codex-cli(gpt-5.2) 步内核查同步阶参数边界 → 提示补充有限尺寸标度说明</div>
+          <div><span class="c-ts">[11:04:28.6]</span> <span class="c-cy">tool:Write</span> out/deliverable.md + out/discovered-citations.json + artifacts/fig2_phase.svg</div>
+          <div><span class="c-ts">[11:04:29.4]</span> <span class="c-am">gate:warn</span> 三库 2/3 验真通过 2 篇文献；全稿黑板检出第 96 行符号 N 与 V 混用 → --resume 热修 (1/2)</div>
+          <div><span class="c-ts">[11:04:33.0]</span> <span class="c-ok">gate:pass</span> 宿主原版脚本重验 0 错误，三库引文+黑板+图源码原子落库，回环令牌已吊销</div>
+        </div>
+      </section>
+
+      <section class="w">
+        <div class="w-tag">ccswitch/routing · 跨模型对抗路由拓扑</div>
+        <div class="screen">
+          <svg viewBox="0 0 320 198" role="img" aria-label="跨模型对抗路由示意：执行器走 Claude 档案，评审器强制走异构 GPT 或 GLM 档案">
+            <rect x="14" y="16" width="132" height="52" fill="#071112" stroke="#2ba6da" stroke-width="1.3"/>
+            <text x="24" y="36" fill="#2ba6da" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">EXECUTOR 槽位</text>
+            <text x="24" y="54" fill="#d3eef3" font-family="JetBrains Mono, monospace" font-size="10">claude-sonnet-4-5</text>
+
+            <rect x="174" y="16" width="132" height="52" fill="#071112" stroke="#fe9900" stroke-width="1.3"/>
+            <text x="184" y="36" fill="#fe9900" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">REVIEWER 槽位</text>
+            <text x="184" y="54" fill="#d3eef3" font-family="JetBrains Mono, monospace" font-size="10">gpt-5.2 / glm-4.7</text>
+
+            <line x1="146" y1="34" x2="174" y2="34" stroke="#2ba6da" stroke-width="1.4"/>
+            <line x1="174" y1="52" x2="146" y2="52" stroke="#fe9900" stroke-width="1.4" stroke-dasharray="3 2"/>
+
+            <rect x="14" y="88" width="292" height="44" fill="#071112" stroke="#1b3f45"/>
+            <text x="22" y="106" fill="#35c98b" font-family="JetBrains Mono, monospace" font-size="9.5">✓ 对抗校验通过：exec.model != review.model</text>
+            <text x="22" y="122" fill="#7ea3ab" font-family="JetBrains Mono, monospace" font-size="9">三视角：方法(GPT-5) · 文献(GLM) · 红队(DeepSeek)</text>
+
+            <rect x="14" y="146" width="292" height="38" fill="#071112" stroke="#11292d"/>
+            <text x="22" y="163" fill="#7ea3ab" font-family="JetBrains Mono, monospace" font-size="9">数据源：~/.cc-switch/cc-switch.db (实时热监听)</text>
+            <text x="22" y="177" fill="#4e7078" font-family="JetBrains Mono, monospace" font-size="8.5">瞬态隔离：runs/01j9x8/.claude-home (全局零污染)</text>
+          </svg>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid3">
+      <section class="w">
+        <div class="w-tag">budget · 自治轮数与 Token 水位</div>
+        <div class="kv"><span>turns 已用</span><b class="num">4 / 12 轮</b></div>
+        <div class="gauge"><div class="fill" style="width:33%"></div><i class="mark warn" style="left:75%"></i><i class="mark bad" style="left:92%"></i></div>
+        <div class="gauge-scale"><span>0</span><span class="t-amber">9 预警</span><span class="t-red">12 截断收割</span></div>
+        <div class="kv"><span>input / cached</span><b class="num">42.6k / 31.0k</b></div>
+        <div class="w-foot">命中 Prompt Cache 节省 72% 输入成本</div>
+      </section>
+
+      <section class="w">
+        <div class="w-tag">ccswitch · 当前激活档案映射</div>
+        <div class="kv"><span>workflow_execute</span><b class="enum">anthropic-relay</b></div>
+        <div class="kv"><span>blind_review</span><b class="enum">openai-official</b></div>
+        <div class="kv"><span>selection_edit</span><b class="enum">deepseek-fast</b></div>
+        <div class="w-foot">支持按单个项目覆盖全局默认角色绑定</div>
+      </section>
+
+      <section class="w">
+        <div class="w-tag">sandbox · 运行时与门禁策略</div>
+        <div class="kv"><span>内置 runtime/</span><b><i class="lamp on"></i>全量就绪</b></div>
+        <div class="kv"><span>CLI 联网 + DOI 验真</span><b><i class="lamp on"></i>已开启</b></div>
+        <div class="kv"><span>同模型盲审策略</span><b><i class="lamp warn"></i>告警可放行</b></div>
+        <div class="w-foot">Copilot 默认走 CLI 只读沙箱</div>
+      </section>
+    </div>
+
+    <div class="ctl">
+      <section class="w span2">
+        <div class="w-tag">role_binding · 快速切换「工作流主执行」绑定的 CC-Switch 档案</div>
+        <div class="chips-row" id="mock-profiles">
+          <button type="button" class="chip-btn active">claude-cli · anthropic-relay</button>
+          <button type="button" class="chip-btn">claude-cli · glm-4.7-coding</button>
+          <button type="button" class="chip-btn">claude-cli · minimax-m2</button>
+          <button type="button" class="chip-btn">codex-cli · gpt-5.2-codex</button>
+          <button type="button" class="chip-btn">codex-cli · deepseek-v3.2</button>
+        </div>
+        <div class="w-foot" id="mock-profile-out">当前生效：claude-cli → anthropic-relay（只影响新派发任务，不改宿主全局 ~/.claude）</div>
+      </section>
+
+      <section class="w">
+        <div class="w-tag">max_turns · 单步自治轮数上限</div>
+        <label class="sl" for="turn-limit"><span>主执行</span><input id="turn-limit" type="range" min="2" max="25" step="1" value="12" data-unit=" 轮"><b class="num">12 轮</b></label>
+        <label class="sl" for="rev-limit"><span>盲审</span><input id="rev-limit" type="range" min="1" max="12" step="1" value="6" data-unit=" 轮"><b class="num">6 轮</b></label>
+        <div class="w-foot">防死循环烧穿额度</div>
+      </section>
+
+      <section class="w">
+        <div class="w-tag">host_sync · 宿主机联动</div>
+        <button type="button" class="run">↻ 重新扫描 cc-switch.db</button>
+        <button type="button" class="chip-btn">写入终端全局默认…</button>
+        <div class="w-foot">后台执行永不自动改全局</div>
+      </section>
+    </div>
+  </div>
+</div>
+<figcaption>升级后的「模型连接与执行器路由」控制台及任务实时轨迹。上面三张卡片反映三个引擎的实时负载；左下把 CLI 的 JSONL 事件流翻译成人能一眼看懂的科研动作（读了哪张表、跑了哪个脚本、门禁有没有触发热修补）；右下直观展示执行者与评审者的异构对抗关系，以及一键绑定 <code>cc-switch</code> 里的各家档案。</figcaption>
+</figure>
+
+<h3 id="s-6-3">6.3 全量内置 runtime/ 目录与完整性自检</h3>
+<p>发行包采用与 <code>modex-mh-agent</code> 一致的<strong>全量内置运行时（Batteries-Included）</strong>打包结构，用户无需在机器上装 Node.js、<code>claude</code>、<code>codex</code> 或 <code>cc-switch</code>：</p>
+<pre><code>Provena/ (发行包根目录)
+├── research-agent(.exe)            # Go 主服务端单文件（-tags embedweb 内嵌前端）
+├── runtime/                        # 随发行包全量内置的可移植运行时
+│   ├── manifest.json               # 内置组件锁定版本号与 SHA-256 完整性清单
+│   ├── node/                       # 精简便携 Node.js LTS 运行时（供内置 claude-cli 使用）
+│   ├── claude-cli/                 # 内置 Claude Code CLI 完整包
+│   ├── codex-cli/                  # 内置对应平台/架构的 Codex CLI 原生二进制
+│   └── cc-switch/                  # 内置 CC-Switch CLI / 核心库与初始化 SQLite 模板
+└── data/
+    ├── cc-switch/cc-switch.db      # 内建供应商配置库（支持一键导入宿主 ~/.cc-switch/cc-switch.db）
+    ├── objects/                    # SHA-256 内容寻址对象库
+    └── runs/                       # 单任务瞬态沙箱与投影配置根
+</code></pre>
+<p>在 <code>internal/workbench/workspace_components.go</code>（工作台系统 → 组件检查）中新增内置运行时完整性自检：按 <code>runtime/manifest.json</code> 核验内置 <code>node</code>、<code>claude-cli</code>、<code>codex-cli</code>、<code>cc-switch</code> 的可执行状态、版本号与 SHA-256 校验和（源码开发态未打包 <code>runtime/</code> 时，自动平滑回退查找宿主机 <code>PATH</code> 以方便本地 <code>go run</code> 调试）。</p>
+
+<h2 id="s-7">7. 现有代码去留对照（之后剩什么）</h2>
+<p>重构遵循最小冲击原则：中层业务文件只换接口类型，不重写状态流转。</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>现有包 / 文件</th>
+<th>重构后归宿与改动方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.agents/rules/AGENTS.md</code><br><code>.agents/skills/*</code></td>
+<td><strong>100% 保留、升格为运行时一等公民并注入开源写作精华</strong>：<code>AGENTS.md</code> 精简至 <code>≤ 4 KB</code> 常驻；按单语种挂载 Skill；<code>academic-paper</code> 融入反防御叙事与锁证去 AI 规则；新增 <code>publication-figure</code> 五步制图 Skill；所有 <code>scripts/*.py</code> <code>0444</code> 封印挂载并在出沙箱后重验哈希</td>
+</tr>
+<tr>
+<td><code>internal/workbench/prompts/*.md</code></td>
+<td><strong>全部保留</strong>。职责收敛为沙箱内的 <code>.provena/STEP_CONTRACT.md</code>，并与 <code>MANUSCRIPT_BLACKBOARD.json</code>（全稿符号/术语/指标锁）协同工作</td>
+</tr>
+<tr>
+<td><code>internal/literature/*</code></td>
+<td><strong>由单源 Crossref 升级为三库 2/3 法定人数核验器</strong>：并发核查 Crossref + OpenAlex + Semantic Scholar（含 arXiv），支持标题/首作者相似度核验与摘要-主张防张冠李戴对齐校验</td>
+</tr>
+<tr>
+<td><code>internal/inference/vision.go</code><br><code>internal/inference/image_generation.go</code></td>
+<td><strong>保留并赋能五步科研制图</strong>：收编为 <code>internal/executor/directhttp</code> 多模态子模块，凭据从 <code>cc-switch</code> 读取，同时充当 <code>publication-figure</code> 的 <code>VLM Critic</code> 视觉审图后端</td>
+</tr>
+<tr>
+<td><code>internal/inference/discover.go</code></td>
+<td><strong>保留并迁入 <code>internal/ccswitch/probe.go</code></strong>。用户在工作台新增自定义中转站时，继续用它自动探测是否漏了 <code>/v1</code> 并拉模型列表</td>
+</tr>
+<tr>
+<td><code>internal/inference/client.go</code></td>
+<td><strong>降级为旁路与测试桩</strong>。主工作流与盲审全部切走；仅留给 <code>selection_edit</code> 单轮极速模式以及单测里的轻量 Mock Executor</td>
+</tr>
+<tr>
+<td><code>internal/workbench/subprocess_security.go</code><br><code>script_run_proc_unix.go</code> / <code>_windows.go</code></td>
+<td><strong>下沉复用到 <code>internal/executor/proc_*.go</code> 并加回环凭据代理</strong>：跨平台进程组 / Windows Job Object 树回收、Windows 无空格短路径解析，外加本地回环代理实现子进程零明文 API Key</td>
+</tr>
+<tr>
+<td><code>internal/workbench/model_config_runtime.go</code><br><code>model_connection.go</code></td>
+<td><strong>重构</strong>：去掉「单 <code>ConnectionFingerprint</code> 同源锁死」和手改 <code>run.sh</code> 环境变量的老路子，对接 <code>internal/ccswitch.Manager</code>，输出 6 角色路由矩阵（含可选 <code>deep_execute</code> 重载槽）与档案列表</td>
+</tr>
+<tr>
+<td><code>internal/workbench/tasks_run.go</code></td>
+<td><strong>轻改分发口并加 <code>SmartPause</code></strong>：<code>streamTaskMarkdown</code> 换成构造 <code>TaskSpec</code> 调 <code>runtime.Run</code>；出沙箱接宿主原版门禁与全稿黑板更新；支持 <code>co-pilot / gate-auto / step-by-step</code> 三级 HITL 熔断评估</td>
+</tr>
+<tr>
+<td><code>internal/workbench/workflow_*.go</code>（17 套流程）<br><code>paper_check.go</code> / <code>claim_ledger.go</code> / <code>review_sources.go</code></td>
+<td><strong>状态机与核验逻辑零删减</strong>。工作流步骤只需声明要挂的 Skill、输入快照和输出契约；<code>paper_check.go</code> 额外对照全稿黑板检查跨章节符号与核心数值漂移</td>
+</tr>
+<tr>
+<td><code>internal/workbench/turns_*.go</code>（右侧 Copilot 对话）</td>
+<td><strong>切至 CLI 只读沙箱（<code>RoleConversation</code> + <code>SandboxReadOnly</code>）</strong>。Copilot 默认具备跨项目 <code>Read/Grep/Glob</code> 与联网搜索能力，直接输出流式回答或结构化任务提案</td>
+</tr>
+<tr>
+<td><code>internal/workbench/manuscript_review_run.go</code><br><code>automatic_review_run.go</code></td>
+<td><strong>对抗软告警 + <code>FAROS</code> 反馈编译</strong>：同源盲审醒目告警并支持 <code>WaiveAdversarial=true</code> 留痕放行；盲审结果自动编译为强类型 <code>RevisionTicket</code>，防止改稿步口头编造实验数据；向执行引擎提供步内 <code>peer-critic</code> MCP 桥</td>
+</tr>
+<tr>
+<td><code>internal/workbench/wordexport/*</code></td>
+<td><strong>增量扩展修订留痕导出</strong>：基于对象库前后两版快照做 AST 差异比对，支持一键导出带原生 OOXML <code>&lt;w:ins&gt;/&lt;w:del&gt;</code> 修订模式与审稿工单批注的 <code>.docx</code></td>
+</tr>
+<tr>
+<td><code>web/src/ModelConnection.tsx</code><br><code>web/src/WorkflowPanel.tsx</code></td>
+<td><code>ModelConnection.tsx</code> 升级为「CC-Switch 档案池 + 角色路由表（含重载副槽）」；<code>WorkflowPanel.tsx</code> 增加三级 HITL 切换器、实时 CLI 轨迹抽屉与经验蒸馏人工晋升按钮</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="s-8">8. 实施顺序（评审通过后再动代码）</h2>
+<p><strong>先立契约和假 CLI 桩跑通全量现有单测，再接真 CLI、回环代理和 CC-Switch，随后补齐上中层开源增强机制，最后切前端面板。</strong> 切换期间通过环境变量开关保证随时可验证，每步独立可测、整洁提交。</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>步</th>
+<th>做什么</th>
+<th>验收标准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R0</td>
+<td>构建全量内置 <code>runtime/</code> 打包管线：编写跨平台封装脚本，拉取并固定便携 Node LTS、<code>claude-cli</code>、<code>codex-cli</code> 与 <code>cc-switch</code>，生成 <code>runtime/manifest.json</code>（版本与 SHA-256 清单）；实现 Bundled-First 二进制寻址器</td>
+<td>干净无 Node 环境下解压发行包，<code>/api/v1/executor/status</code> 检出内置 <code>claude</code>、<code>codex</code>、<code>cc-switch</code> 全部绿灯就绪</td>
+</tr>
+<tr>
+<td>E0</td>
+<td>跨平台进程树监管、短路径沙箱基座与<strong>本地回环凭据代理</strong>：建 <code>internal/executor</code>，下沉 Unix PGID / Windows Job Object 回收与 Windows 短路径解析；实现 <code>/internal/llm-proxy/&lt;runToken&gt;</code> 零明文密钥代理与 <code>MockAdapter</code></td>
+<td><code>go test ./internal/executor/...</code> 验证子进程环境变量与沙箱配置文件中 0 明文 API Key、任务结束令牌即刻失效、超时整树强杀无残留</td>
+</tr>
+<tr>
+<td>C1</td>
+<td><code>internal/ccswitch</code> 控制面：管理内建 <code>data/cc-switch/cc-switch.db</code> 并支持导入/共享宿主库；实现 <code>CLAUDE_CONFIG_DIR</code> 与 <code>CODEX_HOME</code> 回环令牌投影器；实现 6 角色路由表（含 <code>deep_execute</code> 重载副槽）与同模型盲审告警 + 临时放行审计</td>
+<td>并发 10 个不同 Profile 投影零串台、宿主 <code>~/.claude</code> 与 <code>~/.codex</code> 零变化；同模型自审返回告警码、豁免后记 <code>same_model_waived</code></td>
+</tr>
+<tr>
+<td>E1</td>
+<td>内置 <code>claude-cli</code> 适配器 + <strong>步内异构审稿 MCP 桥</strong>：实现 <code>stream-json</code> 归一化、只读/读写沙箱与 <code>WebSearch</code> 放行、<code>--resume</code> 门禁热修补，以及宿主 <code>/internal/mcp/peer-critic/&lt;runToken&gt;</code> 端点</td>
+<td>跑通内置 <code>claude-cli</code> 在长步中途调 <code>consult_peer_reviewer</code> 获取异构评审意见、以及门禁打回后 <code>--resume</code> 精准修好全链路</td>
+</tr>
+<tr>
+<td>E2</td>
+<td>内置 <code>codex-cli</code> 适配器与 <code>direct-http</code> 旁路：实现 <code>codex exec --json --sandbox --search -o</code> 与 <code>resume</code> 续接；把 <code>vision</code>（含五步制图 VLM 审图）/ <code>image_gen</code> / 1s 选区润色挂入 <code>direct-http</code> 并复用 <code>cc-switch</code> 凭据</td>
+<td>内置 <code>codex-cli</code> JSONL 回放与真机盲审/步内咨询全绿；五步制图 VLM 审图回路无需单独配第二套密钥即可跑通</td>
+</tr>
+<tr>
+<td>K1</td>
+<td>上层 Skill 体系博采升级：精简 <code>AGENTS.md ≤ 4 KB</code>，为 <code>academic-paper</code> / <code>section-drafting</code> 合入反防御叙事 12 准则与锁证去 AI / 标杆跟写规范；新增 <code>publication-figure</code> 五步制图 Skill；扩充 <code>check_manuscript.py</code> 支持全稿黑板符号校验</td>
+<td><code>check_manuscript.py</code> 能精准抓出跨节符号混用与虚高无证动词；中英项目分别单语种挂载无双语串扰</td>
+</tr>
+<tr>
+<td>S1</td>
+<td>三库 2/3 引文验真、封印脚本复验与收割器：升级 <code>internal/literature</code> 为 Crossref + OpenAlex + Semantic Scholar 三库 2/3 交叉核验 + 摘要-主张对齐；出沙箱用宿主原版脚本重验并核对沙箱脚本 <code>SHA-256</code>；原子更新黑板与 <code>lessons-learned.md</code></td>
+<td>真实 DOI（≥2 库命中）自动入库，伪造 DOI 或「真 DOI 错配假结论」均被门禁拦截触发 <code>--resume</code>；篡改沙箱内 <code>0444</code> 脚本被当场识破拦截</td>
+</tr>
+<tr>
+<td>W1</td>
+<td>中层深化接入：17 套工作流、Copilot 只读沙箱、<code>FAROS</code> 反馈编译器（<code>RevisionTicket</code>）、三级 HITL + <code>SmartPause</code> 熔断、以及 <code>wordexport</code> 原生 Word 修订留痕（Track Changes）导出全部接通</td>
+<td>现有 60+ 工作流回归测试 <strong>100% 绿灯</strong>；改稿步无脚本证据编造实验数字被门禁拦截；导出的 <code>.docx</code> 在 Word / WPS 中正常显示修订痕迹与批注</td>
+</tr>
+<tr>
+<td>U1</td>
+<td>前端工作台改造：升级 <code>ModelConnection.tsx</code>（档案池 + 角色路由 + 重载副槽 + 同源豁免弹窗）、三级 HITL 模式开关、实时 CLI 轨迹抽屉（含步内 MCP 审稿记录）与经验蒸馏人工晋升按钮</td>
+<td><code>tsc --noEmit</code> 与 <code>vite build</code> 零错误；浏览器实测切换 Profile、<code>SmartPause</code> 熔断挂起、修订 Word 导出与进程树秒级停止全部正常</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="s-9">9. 端到端运行例子</h2>
+
+<p><strong>例子 1：复杂网络论文步骤——CLI 自己在沙箱里算零模型指标并自检交卷</strong></p>
+<pre><code>工作流推进到「结果整理与论文撰写」，项目已有边表资料 karate_temporal.csv 与主张账本 research/claim-ledger.md
+→ 路由层：RoleWorkflowExecute → 命中 claude-cli + cc-switch 档案 "anthropic-sonnet-4-5"
+→ 物化沙箱 data/runs/task_91a/work/：
+    挂载 AGENTS.md + skills/{academic-paper, complex-networks, claim-ledger, manuscript-audit}
+    硬链接只读 materials/karate_temporal.csv (0444)，快照 workspace/research/claim-ledger.md
+    生成瞬态 .claude-home/settings.json（不碰宿主 ~/.claude）
+→ claude-cli 启动（max-turns 12）：
+    turn 1: Read AGENTS.md 与 complex-networks/SKILL.md，发现红线要求必须披露边表 SHA-256 与零模型 z-score
+    turn 2: Bash 跑 python3 .agents/skills/complex-networks/scripts/network_profile.py materials/karate_temporal.csv
+            拿到 N, E, LCC 占比与 Configuration Model 模块度 z-score，写入 workspace/research/network-dataset-card.md
+    turn 3: 结合 claim-ledger.md 撰写正文写入 out/deliverable.md
+    turn 4: Bash 自调 python3 .agents/skills/manuscript-audit/scripts/check_manuscript.py out/deliverable.md → 0 errors
+→ 后端门禁复核通过 → 原子写入 data/objects/SHA-256，更新稿件与数据集卡片版本，记录 generator_model="claude-sonnet-4-5"
+</code></pre>
+
+<p><strong>例子 2：一键三视角异构对抗盲审——三个并发子进程各自走不同供应商，互不串台</strong></p>
+<pre><code>研究者对刚写完的初稿 v3（generator_model="claude-sonnet-4-5"）点击「一键三视角盲审」
+→ 中层并发入队 3 个盲审任务：方法与统计、文献与贡献、红队证伪
+→ 路由层校验：三个盲审槽位分别绑在 codex-cli (gpt-5.2)、claude-cli (glm-4.7)、codex-cli (deepseek-v3.2)
+    全部 ≠ "claude-sonnet-4-5"，对抗校验通过！
+→ 三个瞬态目录同时生成：
+    runs/rev_1/.codex-home (GPT-5.2)  │  runs/rev_2/.claude-home (GLM-4.7)  │  runs/rev_3/.codex-home (DeepSeek)
+→ 三个 CLI 以 SandboxReadOnly 并发检视稿件与实验证据表，各自输出结构化评审报告，全程零配置覆盖冲突
+</code></pre>
+
+<p><strong>例子 3：<code>PaSa</code> 两段联网深搜 + 出沙箱 <code>OpenDraft</code> 三库 2/3 交叉验真与防错配热修补</strong></p>
+<pre><code>文献综述步开启联网检索，内置 claude-cli 按两段深搜（广搜引文链 → 精筛相关性）挑出 3 篇 2025–2026 论文写入 out/discovered-citations.json
+→ 出沙箱进入第 ④ 步门禁，后端并发调 Crossref + OpenAlex + Semantic Scholar 三库交叉验真：
+    第 1 篇：三库全命中，摘要与正文引用句一致 → 自动补录进本项目 literature_citations 表并放行
+    第 2 篇：Crossref 与 OpenAlex 双库命中（2/3 达标），摘要一致 → 自动补录并放行
+    第 3 篇：DOI 虽真实存在，但拉回的真实摘要研究的是「蛋白质折叠」，而正文第 63 行却引它佐证「多层网络渗流相变」（citation_claim_mismatch）→ 门禁精准拦截！
+→ 沙箱保留，Executor 自动发起第 1 次热修补：
+    ./runtime/claude-cli -p --resume ses_01j9... "第 63 行引用的 10.1038/xxx 真实摘要与『多层网络渗流相变』无关（张冠李戴）。
+    请重新检索匹配该主张的真实文献写入 discovered-citations.json，或删除该引文改标显式『待补』。"
+→ CLI 重新检索到匹配的 Physical Review E 真论文并用 Edit 修正第 63 行 → 二次三库 2/3 验真通过 → 3 篇真文献与综述稿原子落库
+</code></pre>
+
+<p><strong>例子 4：单模型环境临时豁免告警 vs 双模型异构自动审稿（含 <code>FAROS</code> 反馈编译）</strong></p>
+<pre><code>场景 A（单模型临时放行）：用户只填了一个 GLM-4.7 密钥，执行与盲审都指到 glm-4.7
+  → 点「开始审稿」时界面弹出琥珀色提示：「当前评审模型与成稿模型同源（glm-4.7），存在自我博弈盲区。建议在 CC-Switch 中配置异构评审模型，或确认本次临时放行。」
+  → 用户点「临时放行」 → 正常开跑，报告头部与 executor_runs 自动标记 adversarial_status="same_model_waived"
+
+场景 B（双模型对抗 + 反馈编译防编数据）：执行绑 claude-sonnet-4-5，评审绑 codex-cli (gpt-5.2)，目标 8.5 / 10：
+  → Round 1 评审：codex-cli (gpt-5.2) 只读审阅 v1 → 打 7.2 分，提出 F1（补度保持零模型对照）与 F2（引言去掉防御性铺垫）
+  → 中层反馈编译：F1 编译为 rerun_experiment 工单（强制要求新脚本计算产物），F2 编译为 prose_only 工单
+  → Round 1 修订：切回 claude-cli 读写沙箱 → 真实运行 network_profile.py 补出零模型 z-score 更新证据表，并按反防御准则重写引言保存为 v2
+  → Round 2 评审：切回 codex-cli 核验 finding_recheck 全绿 → 打 8.8 分 ≥ 8.5 → 达标收工，一键导出带修订痕迹的 v1→v2 对比 .docx
+</code></pre>
+
+<h2 id="s-10">10. 已锁定决策与默认参数清单</h2>
+
+<p><strong>已定（2026-12-09 评审全部锁定）</strong></p>
+<ol>
+  <li><strong>三层架构边界</strong>：上层沿用并激活 <code>.agents/rules/AGENTS.md</code> 与 <code>.agents/skills/*/SKILL.md</code>；中层保留 <code>internal/workbench</code> 17 套工作流状态机与版本对象库；底层重构为 <code>claude-cli</code> + <code>codex-cli</code> 双引擎执行器与 <code>cc-switch</code> 模型路由控制面。</li>
+  <li><strong>全量内置运行时（开箱即用）</strong>：<code>cc-switch</code>、<code>claude-cli</code>、<code>codex-cli</code>（含便携 Node 运行时）<strong>全部全量内置于发行包 <code>runtime/</code> 目录</strong>，内置默认 <code>data/cc-switch/cc-switch.db</code> 并支持与宿主 <code>~/.cc-switch/cc-switch.db</code> 导入/共享，彻底免除外部环境安装与 JSON 降级替身（§4.2、§6.3）。</li>
+  <li><strong>异构对抗审稿策略</strong>：采用<strong>「醒目告警但允许临时放行」</strong>——当评审角色与被审稿生成模型同源时，前端醒目提示同模型自审盲区风险，允许用户一键确认临时放行，并在评审报告与 <code>executor_runs</code> 审计表中如实记录 <code>same_model_waived</code>（§4.3）。</li>
+  <li><strong>开放 CLI 联网搜索 + 三库 2/3 引文验真闭环</strong>：<strong>允许 CLI 在沙箱内联网搜索</strong>最新文献、赛题背景与学术资料；出沙箱进入第 ④ 步门禁时，所有新发现引文自动经 Crossref + OpenAlex + Semantic Scholar <strong>三库 2/3 交叉验真与摘要-主张对齐核查</strong>后回填项目文献库，杜撰假引文或张冠李戴引文一律拦截并触发 <code>--resume</code> 热修补（§3.2、§5.3）。</li>
+  <li><strong>右侧 AI Copilot 默认通道</strong>：<strong>统一默认走 CLI 只读沙箱（<code>SandboxReadOnly</code>）</strong>，天然具备跨整个项目资料与稿件的 <code>Read/Grep/Glob</code> 检索和联网搜索能力，同时禁止直接改写正式工作区文件（§4.3）。</li>
+</ol>
+
+<p><strong>v1.2 配套工程默认参数（吸收开源最佳实践，界面可调）</strong></p>
+<ol>
+  <li><strong>零明文密钥回环代理 + 瞬态配置投影</strong>：子进程一律通过 <code>CLAUDE_CONFIG_DIR</code> 与 <code>CODEX_HOME</code> 投射瞬态目录，且只写入指向 <code>127.0.0.1:&lt;port&gt;/internal/llm-proxy/&lt;runToken&gt;</code> 的一次性令牌，防联网网页注入窃取真实 API Key，绝不改写宿主全局 <code>~/.claude</code> / <code>~/.codex</code>（§3.7、§4.2）。</li>
+  <li><strong>步内异构审稿 MCP 桥与封印自检脚本</strong>：默认向主执行沙箱注入内置 <code>/internal/mcp/peer-critic/&lt;runToken&gt;</code>（单步限咨询 2 次）；所有挂载的 <code>scripts/*.py</code> 设为 <code>0444</code> 并在出沙箱后由宿主原版脚本重跑复核（§3.7）。</li>
+  <li><strong>常驻核心体积上限与单语种挂载</strong>：<code>AGENTS.md</code> 严格保持 <span class="num">≤ 4 KB</span>；多语种规范按项目语种单份挂载；默认开启全稿一致性黑板 <code>MANUSCRIPT_BLACKBOARD.json</code> 与盲审 <code>RevisionTicket</code> 反馈编译（§5.5、§5.6）。</li>
+  <li><strong>三级 HITL 与 <code>SmartPause</code> 熔断</strong>：默认采用 <code>co-pilot</code> 模式（守住三道人类检查点）；切至 <code>gate-auto</code> 夜间托管模式时，遇连续 2 次热修失败、核心主张 <code>refuted</code>、审稿分连续 2 轮停滞或触及预算上限自动挂起通知（§5.6）。</li>
+  <li><strong>门禁热修上限、脱敏与看门狗</strong>：单步最多自动 <code>--resume</code> 热修 2 次（每次限 3 turns）；<code>materials/</code> 一律 <code>0444</code> 硬链接且 CSV/TSV 默认 PII 脱敏；默认主执行 12 轮（<code>deep_execute</code> 重载档 20 轮）、盲审 6 轮、Copilot 6 轮、静默 180 秒整树强杀（§3.4、§3.5、§4.5、§5.3）。</li>
+</ol>
+
+<h2 id="s-appA">附录 A：数据表与北向 API 变更一览</h2>
+
+<p><strong>SQLite 新增迁移（v73，向后兼容现有 v72 库）</strong></p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>表 / 字段</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>executor_routing</code></td>
+<td>持久化 6 个业务角色（<code>role</code>）及可选重载副槽（<code>deep_execute</code>）各自绑定的 <code>engine</code>（<code>claude-cli</code> / <code>codex-cli</code> / <code>direct-http</code>）、<code>ccswitch_profile_id</code>、<code>max_turns</code> 与对抗策略开关；支持全局默认与单项目（<code>project_id</code>）覆盖</td>
+</tr>
+<tr>
+<td><code>executor_runs</code></td>
+<td>每次 CLI / 旁路执行的不可变审计回执：<code>run_id</code>、<code>project_id</code>、<code>task_id</code>、<code>role</code>、<code>complexity_tier</code>、<code>engine</code>、<code>profile_id</code>、<code>resolved_model</code>、<code>adversarial_status</code>（<code>heterogeneous_verified</code> / <code>same_model_waived</code> / <code>n/a</code>）、<code>peer_mcp_calls</code>、<code>session_id</code>、<code>num_turns</code>、<code>repair_attempts</code>、<code>verified_new_dois</code>、<code>input_tokens</code>、<code>cached_tokens</code>、<code>output_tokens</code>、<code>duration_ms</code>、<code>gate_status</code></td>
+</tr>
+<tr>
+<td><code>workspace_files.generator_model</code></td>
+<td>可选列：记录生成该稿件版本的实际模型标识，供后续盲审与多轮审稿做跨模型异构校验</td>
+</tr>
+<tr>
+<td><code>projects.hitl_mode</code> &amp; <code>projects.blackboard_sha256</code></td>
+<td>记录项目当前人机协同档位（<code>co-pilot</code> / <code>gate-auto</code> / <code>step-by-step</code>）及全稿共享一致性黑板（<code>MANUSCRIPT_BLACKBOARD.json</code>）的最新对象哈希</td>
+</tr>
+<tr>
+<td><code>revision_tickets</code></td>
+<td>持久化由盲审报告编译生成的强类型修订工单：<code>ticket_id</code>、<code>review_run_id</code>、<code>category</code>（<code>prose_only</code> / <code>rerun_experiment</code> / <code>update_contract_ledger</code>）、<code>line_range</code>、<code>evidence_required</code>、<code>recheck_status</code></td>
+</tr>
+</tbody>
+</table></div>
+
+<p><strong>北向 HTTP / SSE 接口与内部回环端点</strong></p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>接口</th>
+<th>方法</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/api/v1/executor/status</code></td>
+<td><code>GET</code></td>
+<td>返回内置 <code>runtime/</code>（<code>node</code>、<code>claude-cli</code>、<code>codex-cli</code>、<code>cc-switch</code>）完整性与版本号、<code>cc-switch.db</code> 同步状态及当前角色生效路由表</td>
+</tr>
+<tr>
+<td><code>/api/v1/ccswitch/profiles</code></td>
+<td><code>GET</code> / <code>POST</code></td>
+<td>列出内建或挂载的 <code>cc-switch.db</code> 全部供应商档案；支持新增、一键导入宿主 <code>~/.cc-switch/cc-switch.db</code> 或触发连通性探测</td>
+</tr>
+<tr>
+<td><code>/api/v1/ccswitch/activate-host</code></td>
+<td><code>POST</code></td>
+<td>（仅用户手动点击时）调用 <code>cc-switch</code> 把指定档案同步为宿主机终端全局默认配置</td>
+</tr>
+<tr>
+<td><code>/api/v1/executor/routing</code></td>
+<td><code>PUT</code></td>
+<td>更新全局或指定项目的角色（含 <code>deep_execute</code> 重载副槽）→（Engine + Profile + MaxTurns）绑定关系，立即对新派发任务生效</td>
+</tr>
+<tr>
+<td><code>/api/v1/projects/{id}/tasks/{taskId}/trace</code></td>
+<td><code>GET</code>（SSE / JSON）</td>
+<td>实时订阅或回看某次任务的归一化 CLI 执行轨迹（<code>thinking</code>、<code>tool_call</code>、<code>peer_critic</code>、<code>gate_repair</code>）</td>
+</tr>
+<tr>
+<td><code>/api/v1/projects/{id}/export/docx-diff</code></td>
+<td><code>POST</code></td>
+<td>指定任意两个稿件版本（默认改稿前后两版）及关联审稿工单，导出原生带 OOXML 修订留痕（Track Changes）与批注的 <code>.docx</code></td>
+</tr>
+<tr>
+<td><code>/api/v1/projects/{id}/lessons/promote</code></td>
+<td><code>POST</code></td>
+<td>研究者人工审核确认后，将项目 <code>research/lessons-learned.md</code> 中选定的避坑经验正式晋升写入全局 <code>.agents/skills/</code></td>
+</tr>
+<tr>
+<td><code>/internal/llm-proxy/{runToken}/*</code><br><code>/internal/mcp/peer-critic/{runToken}</code></td>
+<td><code>POST</code>（仅 <code>127.0.0.1</code>）</td>
+<td>单任务短效内部回环接口：前者代填真实上游 API Key 实现子进程零明文密钥隔离；后者向执行沙箱提供步内异构审稿人咨询能力</td>
+</tr>
+<tr>
+<td><code>/api/v1/model-connection</code></td>
+<td><code>GET</code></td>
+<td>保留兼容摘要字段（让现有前端徽标和建项校验不崩），内部数据由 <code>executor/status</code> 派生</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="s-appB">附录 B：设计依据与竞品拆解</h2>
+
+<h3 id="s-B-1">B.1 Modex · MH Agent 架构借鉴</h3>
+<p>拆解 <code>N-allpass/modex-mh-agent</code>（及其方法论上游 <code>Auto-claude-code-research-in-sleep</code>）的四点关键工程取舍，并与 Provena 现有优势做取长补短：</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>设计点</th>
+<th>Modex · MH Agent 的做法</th>
+<th>Provena 重构后的吸收与超越</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>开箱分发体验</td>
+<td>Windows 安装包内封装 Python / Node / Git / TeX / Claude CLI 全套运行时</td>
+<td>同样采用<strong>全量内置 <code>runtime/</code></strong>，把便携 Node、<code>claude-cli</code>、<code>codex-cli</code> 和 <code>cc-switch</code> 一次封装到位，跨平台零环境配置</td>
+</tr>
+<tr>
+<td>底层执行器</td>
+<td>直接用 Claude Code CLI 当全能执行手，在单步里完成建模、写代码、求解、画图、成文</td>
+<td>引入<strong>内置双引擎（<code>claude-cli</code> + <code>codex-cli</code>）</strong>并开放联网检索，任一引擎都能当执行手、审稿人或只读 Copilot</td>
+</tr>
+<tr>
+<td>跨模型对抗审稿</td>
+<td>核心卖点「绝不用单模型自我博弈」：Claude 写作业，GPT / GLM / MiniMax / Kimi 审作业</td>
+<td>固化进 <code>RoleBlindReview</code> 路由校验（默认推荐异构对抗，同模型时醒目告警并支持单卡环境显式豁免留痕），结合<strong>一键三视角并发盲审</strong></td>
+</tr>
+<tr>
+<td>Skill 形态</td>
+<td>90+ 纯 Markdown <code>SKILL.md</code>，任何 LLM 直接读，自由串联进流水线</td>
+<td>完全兼容。Provena 现有的 10 套 <code>.agents/skills/</code> 不但有 Markdown 规范，还自带确定性 Python 检验脚本（<code>check_manuscript.py</code>、<code>network_profile.py</code>），CLI 可在沙箱内自调验证</td>
+</tr>
+<tr>
+<td>数据与证据确定性</td>
+<td>依赖工作目录文件与提醒人工复核</td>
+<td>保留 Provena 独有的<strong>硬护城河</strong>：内容寻址对象库（SHA-256）、Crossref 已核验引用键白名单、主张-证据账本（Claim Ledger）与出沙箱确定性门禁，从架构上拦住编造引用和改坏原件</td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-B-2">B.2 Provena 现有推理层痛点定位（main <code>fcc712e</code> 核查）</h3>
+<ul>
+  <li><code>internal/workbench/tasks_run.go:314</code>：<code>task.model.connection != model.ConnectionFingerprint()</code> 直接报错拒绝执行，导致评审模型和编辑模型只能选同一个 <code>BaseURL + APIKey</code> 下的不同模型名，无法跨官方订阅与第三方网关混搭。</li>
+  <li><code>internal/workbench/model_config_runtime.go:154</code>：在线改模型配置靠正则重写启动脚本 <code>run.sh</code> 的四个环境变量，只适合单服务商，扩展多角色多服务商时脚本维护脆弱。</li>
+  <li><code>internal/workbench/tasks_run.go:385</code>：<code>streamTaskText</code> 只有一次请求—响应循环，模型没有任何只读探查项目材料或运行校验脚本的通道。</li>
+  <li><code>internal/workbench/subprocess_security.go</code> 与 <code>script_run_proc_*.go</code>：其实已经写好了非常扎实的跨平台进程组 / Windows Job Object 回收和环境变量清洗逻辑，但目前只给手动触发的「受限本机 Python 脚本」用，抽出来给 CLI 执行器复用水到渠成。</li>
+</ul>
+
+<h3 id="s-B-3">B.3 Claude CLI 与 Codex CLI 非交互能力核对</h3>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>能力项</th>
+<th>Claude CLI（<code>claude</code>）</th>
+<th>Codex CLI（<code>codex</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>无头流式输出</td>
+<td><code>-p --output-format stream-json --verbose</code>（逐行 JSON 事件，含会话 ID、工具调用与最终 Token 账单）</td>
+<td><code>codex exec --json</code>（逐行 JSONL 事件：<code>thread.started</code>、<code>item.*</code>、<code>turn.completed</code>）</td>
+</tr>
+<tr>
+<td>独立配置目录</td>
+<td>支持环境变量 <code>CLAUDE_CONFIG_DIR</code> 指定独立配置根，或 <code>--settings &lt;file&gt;</code> 指定单次 JSON 配置</td>
+<td>支持环境变量 <code>CODEX_HOME</code> 指定独立配置根（读取该目录下的 <code>config.toml</code> 与 <code>auth.json</code>）</td>
+</tr>
+<tr>
+<td>工具与写入限制</td>
+<td><code>--allowedTools</code> / <code>--disallowedTools</code> 精确到工具名；<code>--max-turns</code> 硬限轮数</td>
+<td>原生 <code>--sandbox read-only | workspace-write</code> 内核级沙箱；<code>-o &lt;path&gt;</code> 干净提取最终主输出</td>
+</tr>
+<tr>
+<td>原地会话续接</td>
+<td><code>claude -p --resume &lt;session_id&gt;</code></td>
+<td><code>codex exec resume &lt;thread_id&gt; --json</code></td>
+</tr>
+</tbody>
+</table></div>
+
+<h3 id="s-B-4">B.4 CC-Switch 存储与配置接管机制</h3>
+<ul>
+  <li><code>cc-switch</code> 将各工具（Claude Code、Codex、Gemini CLI 等）的供应商配置统一持久化在本地 SQLite 数据库 <code>~/.cc-switch/cc-switch.db</code> 中，并在切换时映射生成 Claude 的 <code>settings.json</code> 与 Codex 的 <code>config.toml</code> / 登录暂存文件（如 <code>codex-login-stash.json</code>）。</li>
+  <li>Provena 采用「只读挂载 <code>cc-switch.db</code> + 按任务生成瞬态 <code>CLAUDE_CONFIG_DIR</code> / <code>CODEX_HOME</code> + 本地回环令牌代理」的桥接方式，既 100% 复用了用户在 <code>cc-switch</code> 里配好的所有中转站、官方登录态和模型映射，又彻底规避了改写全局配置文件的并发竞态与子进程明文密钥暴露风险。</li>
+</ul>
+
+<h3 id="s-B-5">B.5 15+ 开源科研写作 Agent 核心设计吸收矩阵</h3>
+<p>横向拆解 2025–2026 年主流开源论文写作与自主科研项目，按<strong>「取其精华入三层、去其糟粕避暗坑」</strong>原则汇总如下：</p>
+
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>开源项目</th>
+<th>归属层</th>
+<th>提取并合入 Provena v1.2 的核心架构点</th>
+<th>明确过滤 / 不照搬的部分（架构取舍）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SakanaAI/AI-Scientist-v3</code></td>
+<td>底层<br>Executor</td>
+<td>① <strong>回环凭据代理</strong>：子进程零明文 API Key，防联网搜索遭遇注入泄密；② <strong>封印评估器</strong>：校验脚本 <code>0444</code> 挂载 + 出沙箱由宿主原版脚本重跑复核防篡改（<a href="#s-3-7">§3.7</a>）</td>
+<td>不强绑重型 Docker 容器依赖，保持桌面发行包解压即用</td>
+</tr>
+<tr>
+<td><code>wanshuiyin/ARIS</code><br><span class="t-dim">(20.6k★)</span></td>
+<td>底层 + 中层</td>
+<td>① <strong>步内异构审稿 MCP 桥</strong>：针对新版 <code>codex-cli</code> 移除 <code>mcp-server</code> 的现状，由 Go 宿主包装 <code>codex exec</code> + <code>resume</code> 暴露 <code>consult_peer_reviewer</code>；② 夜间托管对抗循环（<a href="#s-3-7">§3.7</a>）</td>
+<td>不依赖纯 Prompt 自觉维护文献真实性，保留 Provena 出沙箱硬门禁</td>
+</tr>
+<tr>
+<td><code>aiming-lab/AutoResearchClaw</code><br><span class="t-dim">(15.1k★)</span></td>
+<td>中层 + 底层</td>
+<td>① <strong>三级 HITL + <code>SmartPause</code> 四条件熔断</strong>（兼顾日常协同与夜间托管）；② <strong>Beast Mode 复杂度分级升档</strong>（<code>deep_execute</code> 重载副槽）（<a href="#s-4-5">§4.5</a>、<a href="#s-5-6">§5.6</a>）</td>
+<td>不拆碎成僵化的 23 步单轨线性流水线，保留 Provena 17 套按学科定制的可跳步 DAG</td>
+</tr>
+<tr>
+<td><code>google-research/paper-orchestra</code><br><span class="t-dim">(7.5k★)</span></td>
+<td>中层<br>Workbench</td>
+<td><strong>全稿共享一致性黑板</strong>（<code>MANUSCRIPT_BLACKBOARD.json</code>）：跨分节写作统一锁定数学符号表、标准术语表与核心实验真值快照，出沙箱自动扫漂移（<a href="#s-5-6">§5.6</a>）</td>
+<td>不采用其纯 Google ADK Python 内存多 Agent 耦合，用版本化 JSON 黑板适配双 CLI</td>
+</tr>
+<tr>
+<td><code>OpenNSWM-Lab/FAROS</code><br><span class="t-dim">(3.1k★)</span></td>
+<td>中层<br>Workbench</td>
+<td><strong>审稿反馈编译器（<code>RevisionTicket</code>）</strong>：把盲审意见编译为 <code>prose_only</code> / <code>rerun_experiment</code> / <code>update_contract_ledger</code> 三类强类型工单，从机制上禁止改稿步口头编实验数据（<a href="#s-5-6">§5.6</a>）</td>
+<td>不另建独立科研合同 DSL，直接与 Provena 现有 <code>topic_contract.md</code> 和 <code>claim-ledger.md</code> 合一</td>
+</tr>
+<tr>
+<td><code>federicodeponte/opendraft</code><br><code>bytedance/pasa</code> · <code>paper-qa</code></td>
+<td>中层 + 上层</td>
+<td>① <code>PaSa</code> 两阶段深搜（Crawler 广搜引文链 → Selector 精筛相关性）；② <code>OpenDraft</code> <strong>Crossref + OpenAlex + Semantic Scholar 三库 2/3 交叉验真</strong>；③ <code>PaperQA</code> 真实摘要与正文主张防张冠李戴核对（<a href="#s-5-3">§5.3</a>）</td>
+<td>不强绑重型本地向量库，项目级百篇文献直接用 SQLite FTS + CLI <code>Grep/Read</code> 检索更准更快</td>
+</tr>
+<tr>
+<td><code>EvoScientist/EvoScientist</code><br><code>PKU-DAIR/AutoSci</code></td>
+<td>中层 + 控制面</td>
+<td>① 失败修复经验自动记入项目级 <code>research/lessons-learned.md</code>，<strong>经人类确认后</strong>一键晋升全局 Skill；② 实验证伪时 <code>SmartPause</code> 挂起支持研究分支转向（<a href="#s-4-5">§4.5</a>、<a href="#s-5-6">§5.6</a>）</td>
+<td>拒绝无人审核全自动改写全局 <code>SKILL.md</code>，彻底杜绝跨项目记忆投毒</td>
+</tr>
+<tr>
+<td><code>Galaxy-Dawn/claude-scholar</code><br><code>WenyuChiou/academic-writing-skills</code></td>
+<td>上层 + 中层 + 底层</td>
+<td>① 常驻 <code>AGENTS.md ≤ 4 KB</code> + <strong>单语种挂载</strong>防注意力稀释；② Windows 8.3 短路径防空格转义崩溃；③ <strong>原生 OOXML Word 修订留痕（Track Changes）对比导出</strong>（<a href="#s-3-2">§3.2</a>、<a href="#s-5-5">§5.5</a>、<a href="#s-5-6">§5.6</a>）</td>
+<td>不依赖本机安装 Word COM 组件，纯 Go 直接生成标准 OOXML <code>&lt;w:ins&gt;/&lt;w:del&gt;</code> 跨平台通用</td>
+</tr>
+<tr>
+<td><code>anti-defensive-writing-Skill</code><br><code>academic-humanizer</code> · <code>PaperSpine</code><br><code>Research-Paper-Writing-Skills</code></td>
+<td>上层<br>Skill</td>
+<td>① <strong>12 条反防御学术叙事准则</strong>（成果公报而非工作日志、每实验绑定唯一论证职责）；② <strong>锁证据去 AI 味</strong>（冻结数字/符号/引文，剥离套话与虚高动词 <code>prove</code>）；③ <code>reference-style/</code> 标杆论文跟写校准（<a href="#s-5-5">§5.5</a>）</td>
+<td>严禁无锁证据的自由改写润色，任何去 AI 味处理不得改动半个实验数字和引用键</td>
+</tr>
+<tr>
+<td><code>dwzhu-pku/PaperBanana</code><br><span class="t-dim">(7.8k★)</span> · <code>PaperDebugger</code></td>
+<td>上层 + 旁路</td>
+<td>新增 <code>publication-figure</code> 五步参考驱动制图闭环（<code>Retriever → Planner → Stylist → Visualizer → VLM Critic</code>），强制成对保存可编辑矢量源码（SVG/TikZ/Py）与高清渲染图（<a href="#s-3-6">§3.6</a>、<a href="#s-5-5">§5.5</a>）</td>
+<td>不拿纯扩散生图模型直接画带文字的科研定量统计图，坚持代码/矢量出图 + VLM 审图纠偏</td>
+</tr>
+</tbody>
+</table></div>
+
+    </main>
+  </div>
+</div>
+
+<script>
+(() => {
+  // Contents rail: mark the section being read and unfold its subsections.
+  const links = [...document.querySelectorAll('.toc a[data-id]')];
+  const byId = new Map(links.map((a) => [a.dataset.id, a]));
+  const heads = links.map((a) => document.getElementById(a.dataset.id)).filter(Boolean);
+  let current = null;
+  const mark = (id) => {
+    if (id === current) return;
+    current = id;
+    links.forEach((a) => a.classList.toggle('on', a.dataset.id === id));
+    document.querySelectorAll('.toc li.open').forEach((li) => li.classList.remove('open'));
+    const a = byId.get(id);
+    if (!a) return;
+    const top = a.closest('.toc > details > ol > li');
+    if (top) top.classList.add('open');
+  };
+  const onScroll = () => {
+    let id = heads[0]?.id;
+    for (const h of heads) {
+      if (h.getBoundingClientRect().top < 120) id = h.id;
+      else break;
+    }
+    if (id) mark(id);
+  };
+  addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  // On narrow screens the contents start folded; re-open automatically when widened.
+  const details = document.getElementById('toc-details');
+  const mq = matchMedia('(max-width: 1000px)');
+  if (details) {
+    const syncToc = (narrow) => { details.open = !narrow; };
+    syncToc(mq.matches);
+    mq.addEventListener('change', (e) => syncToc(e.matches));
+  }
+
+  // Theme toggle (dark console default <-> light blueprint).
+  const themeBtn = document.getElementById('theme-btn');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+    });
+  }
+
+  // Interactive mock controls: sliders echo value, profile chips echo active binding.
+  document.querySelectorAll('.sl input').forEach((input) => {
+    const out = input.parentElement.querySelector('b');
+    const unit = input.dataset.unit || '';
+    input.addEventListener('input', () => {
+      out.textContent = `${Number(input.value)}${unit}`;
+    });
+  });
+
+  const profileGroup = document.getElementById('mock-profiles');
+  const profileOut = document.getElementById('mock-profile-out');
+  if (profileGroup && profileOut) {
+    profileGroup.addEventListener('click', (e) => {
+      const btn = e.target.closest('.chip-btn');
+      if (!btn) return;
+      profileGroup.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      profileOut.textContent = `当前生效：${btn.textContent.replace(' · ', ' → ')}（只影响新派发任务，不改宿主全局 ~/.claude ~/.codex）`;
+    });
+  }
+})();
+</script>
+</body>
+</html>
