@@ -79,7 +79,26 @@ func reviewSourcesMarkdown(sources []reviewSource) string {
 	return out.String()
 }
 
-var reviewCitation = regexp.MustCompile(`\[@([^\]\s]+)\]`)
+var reviewCitation = regexp.MustCompile(`\[(@[^\]\r\n]+)\]`)
+
+func extractReviewCitationKeys(text string) (keys []string, invalid bool) {
+	for _, match := range reviewCitation.FindAllStringSubmatch(text, -1) {
+		for _, part := range strings.Split(match[1], ";") {
+			part = strings.TrimSpace(part)
+			if !strings.HasPrefix(part, "@") {
+				invalid = true
+				continue
+			}
+			key := strings.TrimPrefix(part, "@")
+			if key == "" || strings.ContainsAny(key, " \t\r\n") {
+				invalid = true
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys, invalid
+}
 
 // stripMarkdownCode removes fenced code blocks and inline code spans so that
 // formatting hints such as `[@ref-…]` in outlines do not trigger false positives,
@@ -190,12 +209,15 @@ func checkWorkflowCitations(markdown string, sources []reviewSource, requireCita
 		allowed[source.Key] = true
 	}
 	cleaned := stripMarkdownCode(markdown)
-	matches := reviewCitation.FindAllStringSubmatch(cleaned, -1)
-	if requireCitation && len(matches) == 0 {
+	keys, invalid := extractReviewCitationKeys(cleaned)
+	if invalid {
+		return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
+	}
+	if requireCitation && len(keys) == 0 {
 		return errors.New("综述结果缺少文献引用。")
 	}
-	for _, match := range matches {
-		if !allowed[match[1]] {
+	for _, key := range keys {
+		if !allowed[key] {
 			return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
 		}
 	}

@@ -148,6 +148,7 @@ func (s *Store) saveWordVariant(cacheKey string, rec wordVariantRecord, body []b
 	if err != nil {
 		return err
 	}
+	evictOldestManagedCacheGroups(dir, []string{".docx", ".json"}, cacheKey, int64(len(body)+len(metaRaw)), maxManagedCacheGroups, maxManagedCacheBytes, false)
 	writeFile := func(destination string, data []byte) error {
 		tmp, err := os.CreateTemp(dir, ".word-variant-*")
 		if err != nil {

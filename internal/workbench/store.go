@@ -85,8 +85,11 @@ type Store struct {
 	objectsDir       string
 	backupMu         sync.Mutex
 	softwarePDFCache softwarePDFCache
+	componentCheckMu sync.Mutex
 	wordVariantMu    sync.Mutex
+	wordVariantEpoch uint64
 	docxPagesMu      sync.Mutex
+	docxPagesEpoch   uint64
 	latexPDFMu       sync.Mutex
 	closeCtx         context.Context
 	closeCancel      context.CancelFunc
@@ -786,6 +789,13 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 		if err != nil {
 			return Project{}, nil, false, err
 		}
+		wantReview := defaultProjectReviewDefaults()
+		if input.ReviewOptions != nil {
+			wantReview = *input.ReviewOptions
+		}
+		if project.ReviewOptions != wantReview {
+			return Project{}, nil, false, errRequestConflict
+		}
 	}
 
 	var payloadJSON string
@@ -877,6 +887,12 @@ func (s *Store) listProjects(ctx context.Context, cursor projectCursor, limit in
 			return nil, err
 		}
 		projects[i].ModelRunsUsed = used
+		if projects[i].TemplateID == "automatic_review" {
+			projects[i].ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, s.db, projects[i].ProjectID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return projects, nil
 }

@@ -108,7 +108,7 @@ func (a *reliabilityAccumulator) add(record []string, weight uint64, wStatus wei
 }
 
 func (a *reliabilityAccumulator) finish() *Reliability {
-	if a.weightedEnabled && a.weightedIncluded >= 2 {
+	if a.weightedEnabled {
 		a.Weighted = a.finishWeighted()
 	}
 	if a.Included < 2 {

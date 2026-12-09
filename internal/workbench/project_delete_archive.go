@@ -15,6 +15,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"slices"
@@ -223,8 +224,14 @@ func (s *Store) projectDeletePreview(ctx context.Context, projectID string) (Pro
 			SELECT sha256, size FROM materials WHERE project_id = ?
 			UNION ALL
 			SELECT sha256, size FROM workspace_versions WHERE project_id = ?
+			UNION ALL
+			SELECT a.sha256, a.size FROM script_run_artifacts a
+				JOIN script_runs r ON r.run_id = a.run_id
+				WHERE r.project_id = ?
+			UNION ALL
+			SELECT pdf_sha256 AS sha256, pdf_size AS size FROM latex_pdf_artifacts WHERE project_id = ?
 		) GROUP BY sha256
-	)`, projectID, projectID).Scan(&preview.TotalBytes); err != nil {
+	)`, projectID, projectID, projectID, projectID).Scan(&preview.TotalBytes); err != nil {
 		return ProjectDeletePreview{}, err
 	}
 	return preview, nil
@@ -664,6 +671,70 @@ func validArchiveMaterialName(name string) bool {
 		utf8.RuneCountInString(name) <= 255 && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
+func sanitizeArchiveText(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == 0 || (unicode.IsControl(r) && r != '\n' && r != '\t') {
+			return -1
+		}
+		return r
+	}, s))
+	if maxRunes > 0 && utf8.RuneCountInString(s) > maxRunes {
+		runes := []rune(s)
+		s = strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	return s
+}
+
+func sanitizeArchiveHTTPSURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 || strings.ContainsFunc(raw, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
+func sanitizeArchivedCitation(rawDOI string, rawMeta json.RawMessage) (string, json.RawMessage, error) {
+	canonicalDOI, err := literature.NormalizeDOI(rawDOI)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid citation doi: %w", err)
+	}
+	var work literature.Work
+	if err := json.Unmarshal(rawMeta, &work); err != nil {
+		return "", nil, fmt.Errorf("invalid citation metadata: %w", err)
+	}
+	work.DOI = canonicalDOI
+	work.URL = "https://doi.org/" + canonicalDOI
+	work.OpenAccessURL = sanitizeArchiveHTTPSURL(work.OpenAccessURL)
+	work.Title = sanitizeArchiveText(work.Title, 500)
+	work.Journal = sanitizeArchiveText(work.Journal, 500)
+	work.Language = sanitizeArchiveText(work.Language, 35)
+	work.Abstract = sanitizeArchiveText(work.Abstract, 4000)
+	if work.Year < 0 || work.Year > 9999 {
+		work.Year = 0
+	}
+	if len(work.Authors) > 0 {
+		limit := min(len(work.Authors), 30)
+		cleanAuthors := make([]string, 0, limit)
+		for _, author := range work.Authors[:limit] {
+			if cleaned := sanitizeArchiveText(author, 160); cleaned != "" {
+				cleanAuthors = append(cleanAuthors, cleaned)
+			}
+		}
+		work.Authors = cleanAuthors
+	}
+	encoded, err := json.Marshal(work)
+	if err != nil {
+		return "", nil, err
+	}
+	return canonicalDOI, json.RawMessage(encoded), nil
+}
+
 func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArchive, error) {
 	reader, err := zip.NewReader(file, size)
 	if err != nil {
@@ -755,8 +826,9 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 		return nil
 	}
 
+	artifactDigests := make(map[string]bool)
 	for _, m := range manifest.Materials {
-		if !validArchiveMaterialName(m.Name) || (m.Kind != "text" && m.Kind != "file") {
+		if !validArchiveMaterialName(m.Name) || (m.Kind != "text" && m.Kind != "file") || m.Size < 0 || m.Size > maxUploadBytes {
 			return nil, fmt.Errorf("%w: invalid material entry", errInvalidProjectArchive)
 		}
 		if err := registerExpected(m.SHA256, m.Size); err != nil {
@@ -772,21 +844,21 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 		}
 	}
 	for _, a := range manifest.Artifacts {
-		if strings.TrimSpace(a.Name) == "" || strings.ContainsAny(a.Name, "/\\") {
+		if strings.TrimSpace(a.Name) == "" || strings.ContainsAny(a.Name, "/\\") || a.Size < 0 || a.Size > maxWorkspaceText {
 			return nil, fmt.Errorf("%w: invalid artifact entry", errInvalidProjectArchive)
 		}
 		if err := registerExpected(a.SHA256, a.Size); err != nil {
 			return nil, err
 		}
+		artifactDigests[a.SHA256] = true
 	}
-	for _, c := range manifest.Citations {
-		if _, err := literature.NormalizeDOI(c.DOI); err != nil {
-			return nil, fmt.Errorf("%w: invalid citation doi", errInvalidProjectArchive)
+	for i := range manifest.Citations {
+		cleanDOI, cleanMeta, err := sanitizeArchivedCitation(manifest.Citations[i].DOI, manifest.Citations[i].Metadata)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errInvalidProjectArchive, err)
 		}
-		var work literature.Work
-		if err := json.Unmarshal(c.Metadata, &work); err != nil {
-			return nil, fmt.Errorf("%w: invalid citation metadata", errInvalidProjectArchive)
-		}
+		manifest.Citations[i].DOI = cleanDOI
+		manifest.Citations[i].Metadata = cleanMeta
 	}
 
 	// Verify every expected object exists in ZIP and matches its declared SHA-256 and size.
@@ -805,8 +877,24 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 		if limit < 0 {
 			limit = 0
 		}
-		n, copyErr := io.Copy(hash, io.LimitReader(orc, limit+1))
-		_ = orc.Close()
+		var n int64
+		var copyErr error
+		if artifactDigests[digest] {
+			capLimit := min(limit, int64(maxWorkspaceText))
+			raw, err := io.ReadAll(io.LimitReader(orc, capLimit+1))
+			_ = orc.Close()
+			copyErr = err
+			n = int64(len(raw))
+			if copyErr == nil {
+				_, _ = hash.Write(raw)
+				if n > int64(maxWorkspaceText) || !utf8.Valid(raw) || bytes.Contains(raw, []byte{0}) {
+					return nil, fmt.Errorf("%w: invalid artifact text object %s", errInvalidProjectArchive, digest)
+				}
+			}
+		} else {
+			n, copyErr = io.Copy(hash, io.LimitReader(orc, limit+1))
+			_ = orc.Close()
+		}
 		if copyErr != nil {
 			return nil, fmt.Errorf("%w: read object %s", errInvalidProjectArchive, digest)
 		}
@@ -937,20 +1025,25 @@ func (s *Store) replayedArchiveImport(ctx context.Context, db workspaceQuery, ex
 		existing.ProjectID, projectEventArchiveImported).Scan(&payloadJSON)
 	if err == nil {
 		var receipt archiveImportReceipt
-		if json.Unmarshal([]byte(payloadJSON), &receipt) == nil {
-			if receipt.ArchiveSHA256 != "" && archiveSHA256 != "" && receipt.ArchiveSHA256 != archiveSHA256 {
-				return ProjectArchiveImportResult{}, errArchiveImportConflict
-			}
-			return ProjectArchiveImportResult{
-				Project:           existing,
-				ImportedMaterials: receipt.ImportedMaterials,
-				ImportedFiles:     receipt.ImportedFiles,
-				ImportedCitations: receipt.ImportedCitations,
-				ArtifactCount:     receipt.ArtifactCount,
-				Replayed:          true,
-			}, nil
+		if json.Unmarshal([]byte(payloadJSON), &receipt) != nil {
+			return ProjectArchiveImportResult{}, errArchiveImportConflict
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+		if receipt.ArchiveSHA256 != "" && archiveSHA256 != "" && receipt.ArchiveSHA256 != archiveSHA256 {
+			return ProjectArchiveImportResult{}, errArchiveImportConflict
+		}
+		return ProjectArchiveImportResult{
+			Project:           existing,
+			ImportedMaterials: receipt.ImportedMaterials,
+			ImportedFiles:     receipt.ImportedFiles,
+			ImportedCitations: receipt.ImportedCitations,
+			ArtifactCount:     receipt.ArtifactCount,
+			Replayed:          true,
+		}, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProjectArchiveImportResult{}, errArchiveImportConflict
+	}
+	if !strings.Contains(err.Error(), "no such table: project_events") {
 		return ProjectArchiveImportResult{}, err
 	}
 
@@ -979,6 +1072,19 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	}
 
 	// Publish all verified objects to content-addressed storage before DB transaction.
+	// Track newly created objects so they can be removed if import fails before commit.
+	var publishedNew []string
+	committed := false
+	defer func() {
+		if committed || len(publishedNew) == 0 {
+			return
+		}
+		cleanupCtx, stop := context.WithTimeout(context.Background(), taskDBLimit)
+		defer stop()
+		for _, digest := range publishedNew {
+			s.removeUnreferencedObject(cleanupCtx, digest)
+		}
+	}()
 	for digest := range parsed.objectSizes {
 		if _, err := os.Stat(s.materialObject(digest)); err == nil {
 			continue
@@ -1007,6 +1113,7 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 			_ = os.Remove(staged.Name())
 			return ProjectArchiveImportResult{}, err
 		}
+		publishedNew = append(publishedNew, digest)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1181,10 +1288,13 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 				if err != nil {
 					return ProjectArchiveImportResult{}, err
 				}
-				raw, readErr := io.ReadAll(rc)
+				raw, readErr := io.ReadAll(io.LimitReader(rc, int64(maxWorkspaceText)+1))
 				_ = rc.Close()
 				if readErr != nil {
 					return ProjectArchiveImportResult{}, readErr
+				}
+				if len(raw) > maxWorkspaceText || !utf8.Valid(raw) || bytes.Contains(raw, []byte{0}) {
+					return ProjectArchiveImportResult{}, errInvalidProjectArchive
 				}
 				createdAt := a.CreatedAt
 				if _, err := time.Parse(createdAtLayout, createdAt); err != nil {
@@ -1231,6 +1341,7 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	if err := tx.Commit(); err != nil {
 		return ProjectArchiveImportResult{}, err
 	}
+	committed = true
 	return ProjectArchiveImportResult{
 		Project:           project,
 		ImportedMaterials: importedMaterials,
@@ -1239,6 +1350,21 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		ArtifactCount:     importedArtifacts,
 		Replayed:          false,
 	}, nil
+}
+
+func (s *Store) removeUnreferencedObject(ctx context.Context, digest string) {
+	if !validObjectDigest(digest) {
+		return
+	}
+	var refs int
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM materials WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM workspace_versions WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM script_run_artifacts WHERE sha256 = ?) +
+		(SELECT COUNT(*) FROM latex_pdf_artifacts WHERE pdf_sha256 = ?)`,
+		digest, digest, digest, digest).Scan(&refs); err == nil && refs == 0 {
+		_ = os.Remove(s.materialObject(digest))
+	}
 }
 
 func (s *Store) handleProjectArchiveImport(w http.ResponseWriter, r *http.Request) {

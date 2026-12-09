@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -49,10 +51,21 @@ func (c conversation) startReply(ctx context.Context, projectID string, input se
 	go func() {
 		defer workers.wg.Done()
 		defer cancel()
+		defer func() {
+			workers.mu.Lock()
+			delete(workers.active, turn.TurnID)
+			workers.mu.Unlock()
+		}()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("conversation reply worker panicked", "project_id", projectID, "turn_id", turn.TurnID, "panic", r, "stack", string(debug.Stack()))
+				saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
+				event := TurnEvent{Kind: "done", Status: "FAILED", Message: "回复生成遇到意外异常，请重新发送。"}
+				_ = c.store.appendTurnEvent(saveCtx, turn.TurnID, &event)
+				stopSave()
+			}
+		}()
 		c.reply(replyCtx, model, project, turn)
-		workers.mu.Lock()
-		delete(workers.active, turn.TurnID)
-		workers.mu.Unlock()
 	}()
 	return turn, true, nil
 }

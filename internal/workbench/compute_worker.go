@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -305,6 +306,18 @@ func (worker *ComputeWorker) submit(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			defer worker.release()
 			defer clearActive()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("background compute job panicked", "job_id", job.JobID, "panic", rec, "stack", string(debug.Stack()))
+					failed := job
+					failed.Status = taskFailed
+					failed.FinishedAt = time.Now().UTC().Format(createdAtLayout)
+					failed.Message = "后台计算作业遇到意外异常，请重新提交。"
+					saveCtx, stop := context.WithTimeout(context.Background(), taskDBLimit)
+					_, _ = worker.finishJob(saveCtx, failed, "", "")
+					stop()
+				}
+			}()
 			if _, err := worker.executeJob(runCtx, job, string(source)); err != nil {
 				slog.Error("save background compute job", "job_id", job.JobID, "error", err)
 			}
@@ -324,11 +337,14 @@ func (worker *ComputeWorker) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func readComputeSource(w http.ResponseWriter, r *http.Request, digest string) ([]byte, bool) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 	source, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWorkspaceText))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "INPUT_TOO_LARGE", "CSV 超过 5 MiB。")
+		} else if errors.Is(err, os.ErrDeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "读取 CSV 输入超时，请检查网络连接后重试。")
 		} else {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "无法读取 CSV 输入。")
 		}

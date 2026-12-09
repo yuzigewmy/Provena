@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -151,6 +152,13 @@ func (s *Store) executeScriptRun(cancelCtx context.Context, worker *scriptWorker
 		worker.cancel()
 		s.scripts.wg.Done()
 	}()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("script run worker panicked", "project_id", run.ProjectID, "run_id", run.RunID, "panic", r, "stack", string(debug.Stack()))
+			s.finalizeScriptRunTerminal(run.RunID, scriptStatusFailed, scriptPhaseFailed, nil,
+				"", "", false, false, nil, "受限脚本后台执行遇到意外异常，请重试。")
+		}
+	}()
 
 	isUserCancelled := func() bool {
 		s.scripts.mu.Lock()
@@ -182,7 +190,7 @@ func (s *Store) executeScriptRun(cancelCtx context.Context, worker *scriptWorker
 			"", "", false, false, nil, "无法创建临时沙箱目录。")
 		return
 	}
-	defer os.RemoveAll(sandboxDir)
+	defer removeAllWithRetry(sandboxDir)
 
 	scriptPath, inputFilePath, outputDir, tmpDir, err := s.prepareScriptSandbox(sandboxDir, run)
 	if err != nil {
@@ -207,7 +215,6 @@ func (s *Store) executeScriptRun(cancelCtx context.Context, worker *scriptWorker
 	defer stopTimeout()
 
 	cmd := exec.CommandContext(runCtx, pythonExecutable, "-I", "-B", "-X", "utf8", "-c", restrictedScriptBootstrap, scriptPath)
-	configureScriptProcess(cmd)
 	cmd.Dir = sandboxDir
 	cmd.Env = restrictedScriptEnv(os.Environ(), tmpDir, outputDir, inputFilePath)
 	cmd.WaitDelay = 2 * time.Second
@@ -216,7 +223,7 @@ func (s *Store) executeScriptRun(cancelCtx context.Context, worker *scriptWorker
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	runErr := cmd.Run()
+	runErr := runScriptCommand(cmd)
 	stdoutText, stdoutTrunc := stdoutBuf.text()
 	stderrText, stderrTrunc := stderrBuf.text()
 
@@ -322,13 +329,43 @@ func (s *Store) prepareScriptSandbox(sandboxDir string, run ScriptRun) (scriptPa
 	return scriptPath, inputPath, outputDir, tmpDir, nil
 }
 
+func isWindowsReservedFilename(name string) bool {
+	stem := name
+	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+		stem = stem[:dot]
+	}
+	stem = strings.ToUpper(strings.TrimRight(stem, " "))
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
 func safeSandboxFilename(base string) string {
+	if strings.HasSuffix(base, ".") || strings.HasSuffix(base, " ") {
+		return "input.dat"
+	}
 	base = strings.TrimSpace(base)
 	if base == "" || base == "." || base == ".." || len(base) > 128 || !utf8.ValidString(base) ||
-		strings.ContainsAny(base, `/\:*?"<>|`) || strings.ContainsFunc(base, unicode.IsControl) {
+		strings.ContainsAny(base, `/\:*?"<>|`) || strings.ContainsFunc(base, unicode.IsControl) ||
+		strings.HasSuffix(base, ".") || isWindowsReservedFilename(base) {
 		return "input.dat"
 	}
 	return base
+}
+
+func removeAllWithRetry(dir string) {
+	for i := range 5 {
+		if err := os.RemoveAll(dir); err == nil || os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(time.Duration(i+1) * 40 * time.Millisecond)
+	}
+	_ = os.RemoveAll(dir)
 }
 
 func restrictedScriptEnv(parent []string, tmpDir, outputDir, inputPath string) []string {

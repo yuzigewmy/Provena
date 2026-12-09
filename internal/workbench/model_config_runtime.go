@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"research-agent/internal/inference"
+	"research-agent/internal/literature"
 )
 
 type ModelConfigInput struct {
@@ -54,6 +58,9 @@ type ModelDiscoverResult struct {
 // RESEARCH_MODEL_* environment variables, persist them to runScriptPath (e.g. ./dist/run.sh),
 // discover and probe available models, and hot-swap the active HTTP handler without restarting.
 func NewDynamicHandler(store *Store, webFS fs.FS, initialConfig HandlerConfig, initialAPIKey, runScriptPath string) http.Handler {
+	if initialConfig.literature == nil {
+		initialConfig.literature = literature.New()
+	}
 	d := &dynamicHandler{
 		store:         store,
 		webFS:         webFS,
@@ -64,24 +71,24 @@ func NewDynamicHandler(store *Store, webFS fs.FS, initialConfig HandlerConfig, i
 	d.config.OnModelConfigUpdate = d.updateModelConfig
 	d.config.OnModelDiscover = d.discoverModels
 	store.setRuntimeModel(initialConfig.Model)
-	d.current = NewHandler(store, webFS, d.config)
+	h := NewHandler(store, webFS, d.config)
+	d.current.Store(&h)
 	return d
 }
 
 type dynamicHandler struct {
+	updateMu      sync.Mutex
 	mu            sync.RWMutex
 	store         *Store
 	webFS         fs.FS
 	config        HandlerConfig
 	apiKey        string
 	runScriptPath string
-	current       http.Handler
+	current       atomic.Pointer[http.Handler]
 }
 
 func (d *dynamicHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	d.mu.RLock()
-	h := d.current
-	d.mu.RUnlock()
+	h := *d.current.Load()
 	h.ServeHTTP(w, r)
 }
 
@@ -107,16 +114,21 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 		return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", "配置项不能包含换行符或空字符。"
 	}
 
-	d.mu.Lock()
+	d.updateMu.Lock()
+	defer d.updateMu.Unlock()
+
+	d.mu.RLock()
+	currentConfig := d.config
+	currentAPIKey := d.apiKey
+	d.mu.RUnlock()
 
 	clearing := baseURL == "" && modelName == "" && rawKey == "" && !input.KeepAPIKey
 	apiKey := rawKey
 	if !clearing && input.KeepAPIKey && apiKey == "" {
-		if d.apiKey != "" && !sameModelOrigin(baseURL, d.config.ModelBaseURL) {
-			d.mu.Unlock()
+		if currentAPIKey != "" && !sameModelOrigin(baseURL, currentConfig.ModelBaseURL) {
 			return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", "接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。"
 		}
-		apiKey = d.apiKey
+		apiKey = currentAPIKey
 	}
 
 	var nextModel *inference.Client
@@ -129,7 +141,6 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 			ReasoningEffort: effort,
 		})
 		if err != nil {
-			d.mu.Unlock()
 			return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", err.Error()
 		}
 	} else {
@@ -142,9 +153,9 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 		var err error
 		persisted, err = updateRunScriptModelEnv(d.runScriptPath, baseURL, apiKey, modelName, effort)
 		if err != nil {
-			d.mu.Unlock()
+			slog.Warn("update run script model env failed", "error", err)
 			return modelConnectionInfo{}, http.StatusInternalServerError, "RUN_SCRIPT_UPDATE_FAILED",
-				fmt.Sprintf("更新启动脚本失败：%v", err)
+				"更新启动脚本失败，请检查服务端运行目录权限后重试。"
 		}
 	}
 
@@ -153,18 +164,20 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	setOrUnsetEnv("RESEARCH_MODEL_NAME", modelName)
 	setOrUnsetEnv("RESEARCH_MODEL_REASONING_EFFORT", effort)
 
-	nextConfig := d.config
+	nextConfig := currentConfig
 	nextConfig.Model = nextModel
 	nextConfig.ModelBaseURL = baseURL
 	nextConfig.ModelHasAPIKey = apiKey != ""
 	nextConfig.OnModelConfigUpdate = d.updateModelConfig
 	nextConfig.OnModelDiscover = d.discoverModels
 
+	nextHandler := NewHandler(d.store, d.webFS, nextConfig)
+	d.mu.Lock()
 	d.config = nextConfig
 	d.apiKey = apiKey
-	d.current = NewHandler(d.store, d.webFS, nextConfig)
-	d.store.setRuntimeModel(nextModel)
 	d.mu.Unlock()
+	d.current.Store(&nextHandler)
+	d.store.setRuntimeModel(nextModel)
 
 	if nextModel != nil {
 		_ = d.store.ResumeQueuedTasks(context.Background(), nextModel)
@@ -283,6 +296,16 @@ func (d *dynamicHandler) discoverModels(ctx context.Context, input ModelDiscover
 		wg.Add(1)
 		go func(idx int, modelID string) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("discover model probe panicked", "model_id", modelID, "panic", r, "stack", string(debug.Stack()))
+					results[idx] = DiscoveredModel{
+						ID:      modelID,
+						Status:  "unavailable",
+						Message: "模型探测发生异常",
+					}
+				}
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
