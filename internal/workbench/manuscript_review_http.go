@@ -113,6 +113,11 @@ func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 	// Locked decision #4: Prominent amber warning + allow explicit waiver (same_model_waived).
 	if api.bridge != nil {
 		genModel := api.store.getWorkspaceGeneratorModel(r.Context(), file.VersionID)
+		if genModel == "" {
+			if _, _, execModel, execOK := api.bridge.ResolveRoleModel(r.Context(), projectID, executor.RoleWorkflowExecute); execOK {
+				genModel = execModel
+			}
+		}
 		_, _, revModel, ok := api.bridge.ResolveRoleModel(r.Context(), projectID, executor.RoleBlindReview)
 		if ok && genModel != "" {
 			verdict := ccswitch.CheckAdversarial(genModel, revModel, input.WaiveAdversarial)

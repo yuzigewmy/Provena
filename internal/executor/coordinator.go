@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ type DispatchConfig struct {
 	AuthMode          string // "api_key" | "oauth"
 	BaseURL           string
 	APIKey            string
+	ExtraHeaders      map[string]string
 	ReasoningEffort   string
 	WireAPI           string
 	MaxTurns          int
@@ -128,6 +130,7 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 			ProviderKind:    providerKind,
 			UpstreamBaseURL: cfg.BaseURL,
 			APIKey:          cfg.APIKey,
+			ExtraHeaders:    cfg.ExtraHeaders,
 			MaxRequests:     cfg.MaxProxyRequests,
 			OnDispatch:      cfg.OnDispatch,
 		})
@@ -175,11 +178,11 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 	var finalRes ExecResult
 	for attempt := 0; attempt <= maxRepairs; attempt++ {
 		res, runErr := c.invokeCLI(ctx, cfg.Engine, currentSpec, staged.WorkDir, projEnv, onEvent)
-		if runErr != nil {
-			return res, runErr
-		}
 		res.RunDir = staged.RunDir
 		res.ProfileID = cfg.ProfileID
+		if res.Engine == "" {
+			res.Engine = cfg.Engine
+		}
 		if res.ResolvedModel == "" {
 			res.ResolvedModel = cfg.Model
 		}
@@ -191,6 +194,9 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 		res.RepairAttempts = attempt
 		if peerLease.Calls != nil {
 			res.PeerMCPCalls = peerLease.Calls()
+		}
+		if runErr != nil {
+			return res, runErr
 		}
 
 		// Harvest outputs and verify 0444 sealed script hashes.
@@ -251,9 +257,11 @@ func (c *Coordinator) invokeCLI(ctx context.Context, engine EngineKind, spec Tas
 		}
 		cmd, prefix, ready := c.CodexBinary()
 		if !ready {
-			return ExecResult{}, errors.New("codex-cli 运行时未就绪，请检查 runtime/codex-cli 或环境变量")
+			return ExecResult{}, errors.New("codex-cli 运行时未就绪，请检查 .provena/runtime/codex-cli 或重新运行 scripts/bundle-runtime.sh")
 		}
-		prepends := append([]string{PrependDirOf(cmd)}, c.RuntimePaths...)
+		codexDir := PrependDirOf(cmd)
+		codexPathDir := filepath.Join(filepath.Dir(codexDir), "codex-path")
+		prepends := append([]string{codexDir, codexPathDir}, c.RuntimePaths...)
 		env := SanitizedEnv(osEnviron(), projEnv, prepends...)
 		adapter := &CodexAdapter{Command: cmd, ArgsPrefix: prefix}
 		return adapter.Run(ctx, spec, workDir, env, onEvent)

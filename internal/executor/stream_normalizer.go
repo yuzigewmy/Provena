@@ -164,8 +164,12 @@ func NormalizeCodexLine(line []byte) (events []ExecEvent, threadID string, usage
 	var env struct {
 		Type     string          `json:"type"`
 		ThreadID string          `json:"thread_id"`
-		Item     json.RawMessage `json:"item"`
-		Usage    *struct {
+		Message  string          `json:"message"`
+		Error    *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Item  json.RawMessage `json:"item"`
+		Usage *struct {
 			InputTokens       int64 `json:"input_tokens"`
 			CachedInputTokens int64 `json:"cached_input_tokens"`
 			OutputTokens      int64 `json:"output_tokens"`
@@ -279,6 +283,35 @@ func NormalizeCodexLine(line []byte) (events []ExecEvent, threadID string, usage
 				})
 			}
 		}
+
+	case "error":
+		msg := strings.TrimSpace(env.Message)
+		if msg == "" && env.Error != nil {
+			msg = strings.TrimSpace(env.Error.Message)
+		}
+		if msg != "" {
+			events = append(events, ExecEvent{
+				Kind:    EventError,
+				Engine:  EngineCodexCLI,
+				Summary: truncateTelemetry(msg, 320),
+				Text:    truncateTelemetry(msg, 600),
+			})
+		}
+
+	case "turn.failed":
+		msg := strings.TrimSpace(env.Message)
+		if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
+			msg = strings.TrimSpace(env.Error.Message)
+		}
+		if msg == "" {
+			msg = "codex-cli turn failed"
+		}
+		events = append(events, ExecEvent{
+			Kind:    EventError,
+			Engine:  EngineCodexCLI,
+			Summary: truncateTelemetry(msg, 320),
+			Text:    truncateTelemetry(msg, 600),
+		})
 
 	case "turn.completed":
 		turnCompleted = true

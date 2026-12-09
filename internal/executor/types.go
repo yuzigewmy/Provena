@@ -87,6 +87,7 @@ const (
 	EventPeerCritic  EventKind = "peer_critic"
 	EventGateRepair  EventKind = "gate_repair"
 	EventUsageDone   EventKind = "usage_done"
+	EventError       EventKind = "error"
 )
 
 const (

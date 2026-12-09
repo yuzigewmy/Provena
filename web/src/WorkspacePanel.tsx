@@ -795,8 +795,12 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
             ))}
           </div>
         </div>
-        <textarea className="workspace-text workspace-editor-textarea" data-font-size={editorFontSize} id={`${id}-text`} ref={editor} rows={14} dir="auto" spellCheck={false}
-          value={draft} readOnly={locked} onSelect={(event) => selectText(event.currentTarget)} onChange={(event) => {
+        <textarea className="workspace-text workspace-editor-textarea" data-font-size={editorFontSize} id={`${id}-text`} ref={editor} rows={12} dir="auto" spellCheck={false}
+          value={draft} readOnly={locked}
+          onSelect={(event) => selectText(event.currentTarget)}
+          onKeyUp={(event) => selectText(event.currentTarget)}
+          onMouseUp={(event) => selectText(event.currentTarget)}
+          onChange={(event) => {
             setDraft(event.currentTarget.value)
             setSelection(undefined)
           }} />

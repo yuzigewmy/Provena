@@ -102,7 +102,7 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	registerComputeNode(mux, config.ComputeNode)
 	registerRemoteComparison(mux, store, config.ComputeNode)
 	conversation{store: store, model: config.Model, editModel: editModel, workflowModels: flowModels, modelOptions: conversationOptions, bridge: config.ExecutorBridge}.register(mux)
-	projectDrafts{store: store, model: config.Model}.register(mux)
+	projectDrafts{store: store, model: config.Model, bridge: config.ExecutorBridge}.register(mux)
 	researchTasks{store: store, model: config.Model, editModel: editModel, bridge: config.ExecutorBridge}.register(mux)
 	store.registerTaskQueue(mux)
 	store.registerNotifications(mux)
@@ -150,9 +150,9 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	store.registerQuestionnaires(mux)
 	store.registerEngineeringPreview(mux)
 	manuscriptReviews{store: store, model: config.Model, editModel: editModel, reviewModel: reviewModel, bridge: config.ExecutorBridge}.register(mux)
-	selectionEdits{store: store, model: config.Model, editModel: editModel}.register(mux)
+	selectionEdits{store: store, model: config.Model, editModel: editModel, bridge: config.ExecutorBridge}.register(mux)
 	store.registerEditHistory(mux)
-	findingRechecks{store: store, model: config.Model}.register(mux)
+	findingRechecks{store: store, model: config.Model, bridge: config.ExecutorBridge}.register(mux)
 	source := config.literature
 	if source == nil {
 		source = literature.New()

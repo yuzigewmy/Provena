@@ -123,7 +123,7 @@ func encodeBatchSelectionSuggestions(output string, ranges []batchSelectionRange
 			Reason      string  `json:"reason"`
 		} `json:"edits"`
 	}
-	if err := json.Unmarshal([]byte(output), &result); err != nil || len(result.Edits) != len(ranges) {
+	if err := json.Unmarshal([]byte(extractJSONBlock(output)), &result); err != nil || len(result.Edits) != len(ranges) {
 		return "", errSelectionOutput
 	}
 	scopes := make(map[string]batchSelectionRange, len(ranges))

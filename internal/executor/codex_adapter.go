@@ -72,7 +72,11 @@ func (a *CodexAdapter) Run(ctx context.Context, spec TaskSpec, workDir string, e
 
 	prompt := spec.UserPrompt
 	if spec.ResumeSessionID == "" && strings.TrimSpace(spec.SystemContract) != "" {
-		prompt = "请先严格遵循沙箱根目录下 AGENTS.md 与 .provena/STEP_CONTRACT.md 中的阶段契约。\n\n" + prompt
+		// Embed the stage contract directly in the prompt so codex-cli does not burn an
+		// extra turn & 60k tokens just to read .provena/STEP_CONTRACT.md, while still
+		// keeping workspace/ and materials/ available via sandbox tools.
+		prompt = "【阶段系统契约（请严格遵守输出格式与红线）】\n" + strings.TrimSpace(spec.SystemContract) +
+			"\n\n（注：完整项目文件在沙箱 workspace/ 与 materials/ 目录，最终长文交付也可写入 out/deliverable.md 或直接作为最终答复输出。）\n\n【本轮任务输入】\n" + prompt
 	}
 	cmd.Stdin = bytes.NewReader([]byte(prompt))
 
@@ -106,6 +110,7 @@ func (a *CodexAdapter) Run(ctx context.Context, spec TaskSpec, workDir string, e
 	var (
 		res           ExecResult
 		lastAgentText string
+		lastErrMsg    string
 		turnsUsed     int
 		hitTurnCap    bool
 		seq           int64
@@ -139,6 +144,9 @@ func (a *CodexAdapter) Run(ctx context.Context, spec TaskSpec, workDir string, e
 			ev.Seq = seq
 			ev.Turn = turnsUsed
 			ev.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+			if ev.Kind == EventError && strings.TrimSpace(ev.Text) != "" {
+				lastErrMsg = strings.TrimSpace(ev.Text)
+			}
 			res.Events = append(res.Events, ev)
 			if onEvent != nil {
 				onEvent(ev)
@@ -169,9 +177,33 @@ func (a *CodexAdapter) Run(ctx context.Context, spec TaskSpec, workDir string, e
 		return res, fmt.Errorf("read codex-cli stream: %w", scanErr)
 	}
 	if waitErr != nil && !hitTurnCap {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if len(msg) > 400 {
-			msg = msg[:400]
+		msg := strings.TrimSpace(lastErrMsg)
+		if stderrTxt := strings.TrimSpace(stderrBuf.String()); stderrTxt != "" {
+			if msg != "" {
+				msg += " | " + stderrTxt
+			} else {
+				msg = stderrTxt
+			}
+		}
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		seq++
+		errEv := ExecEvent{
+			Seq:       seq,
+			Turn:      turnsUsed,
+			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+			Kind:      EventError,
+			Engine:    EngineCodexCLI,
+			Summary:   truncateTelemetry(msg, 240),
+			Text:      msg,
+		}
+		res.Events = append(res.Events, errEv)
+		if onEvent != nil {
+			onEvent(errEv)
 		}
 		return res, fmt.Errorf("codex-cli failed: %w (%s)", waitErr, msg)
 	}

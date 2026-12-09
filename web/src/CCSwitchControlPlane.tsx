@@ -28,7 +28,6 @@ import './executor-ui.css'
 const ENGINE_OPTIONS: ReadonlyArray<{ value: EngineKind; label: string }> = [
   { value: 'claude-cli', label: 'Claude CLI' },
   { value: 'codex-cli', label: 'Codex CLI' },
-  { value: 'direct-http', label: 'Direct HTTP' },
 ]
 
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
@@ -233,14 +232,18 @@ export function CCSwitchControlPlane() {
     setRoutes((cur) => cur.map((r) => (r.role === role ? { ...r, ...patch } : r)))
   }
 
-  async function handleSaveRoutes() {
+  async function handleSaveRoutes(override?: RoleRoute[], customMsg?: string) {
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const res = await saveExecutorRouting('global', routes)
+      const payload = (override ?? routes).map((r) => ({
+        ...r,
+        engine: (r.engine === 'claude-cli' || r.engine === 'codex-cli' ? r.engine : 'codex-cli') as EngineKind,
+      }))
+      const res = await saveExecutorRouting('global', payload)
       setRoutes(res.routes)
-      setNotice('已保存全局 6+1 角色执行器路由矩阵，并立即生效（并发任务按瞬态目录隔离投影，零明文落盘）。')
+      setNotice(customMsg ?? '已保存全局角色执行器路由并立即生效（并发任务按瞬态目录隔离投影，零明文落盘）。')
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -248,24 +251,95 @@ export function CCSwitchControlPlane() {
     }
   }
 
+  async function handleApplyAllRoles(p: CCSwitchProfile) {
+    const engine: EngineKind = p.appType === 'codex' ? 'codex-cli' : 'claude-cli'
+    const nextRoutes = routes.map((r) => ({
+      ...r,
+      engine,
+      profileId: p.id,
+    }))
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await saveExecutorRouting('global', nextRoutes)
+      setRoutes(res.routes)
+      try {
+        await activateIsolatedCCSwitchDefault(p.appType, p.id)
+      } catch {
+        // Non-fatal: per-task isolated projection already uses the saved route.
+      }
+      setNotice(`已一键将「${p.name}」（${engine} / ${p.model || '默认'}）设为全部 7 个角色主力模型并立即生效。`)
+      await refreshAll()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function encodeProfileChoice(engine: EngineKind, profileId: string) {
+    if (!profileId) return ''
+    return `${engine}::${profileId}`
+  }
+
+  function decodeProfileChoice(val: string): { engine: EngineKind; profileId: string } | null {
+    const idx = val.indexOf('::')
+    if (idx <= 0) return null
+    const eng = val.slice(0, idx)
+    const pid = val.slice(idx + 2)
+    if ((eng === 'claude-cli' || eng === 'codex-cli') && pid) {
+      return { engine: eng, profileId: pid }
+    }
+    return null
+  }
+
+  function handleQuickPrimaryChange(val: string) {
+    const picked = decodeProfileChoice(val)
+    if (!picked) return
+    const prevPrimary = routes.find((r) => r.role === 'workflow_execute')?.profileId
+    setRoutes((cur) => cur.map((r) => {
+      if (r.role === 'blind_review' && r.profileId && r.profileId !== prevPrimary) {
+        return r
+      }
+      return { ...r, engine: picked.engine, profileId: picked.profileId }
+    }))
+  }
+
+  function handleQuickReviewChange(val: string) {
+    if (!val) {
+      const primary = routes.find((r) => r.role === 'workflow_execute')
+      if (!primary) return
+      updateRoute('blind_review', { engine: primary.engine, profileId: primary.profileId })
+      return
+    }
+    const picked = decodeProfileChoice(val)
+    if (picked) {
+      updateRoute('blind_review', { engine: picked.engine, profileId: picked.profileId })
+    }
+  }
+
   // Live heterogeneous blind-review cross-check in the routing matrix
+  const configuredProfiles = profiles.filter((p) => p.configured)
   const execRoute = routes.find((r) => r.role === 'workflow_execute')
   const reviewRoute = routes.find((r) => r.role === 'blind_review')
-  const execModel = profiles.find((p) => p.id === execRoute?.profileId)?.model?.trim().toLowerCase()
-  const reviewModel = profiles.find((p) => p.id === reviewRoute?.profileId)?.model?.trim().toLowerCase()
+  const execProfile = profiles.find((p) => p.id === execRoute?.profileId)
+  const reviewProfile = profiles.find((p) => p.id === reviewRoute?.profileId)
+  const execModel = execProfile?.model?.trim().toLowerCase()
+  const reviewModel = reviewProfile?.model?.trim().toLowerCase()
   const sameModelRisk = Boolean(execModel && reviewModel && execModel === reviewModel)
 
   if (loading) {
-    return <section className="ccswitch-plane"><p className="model-connection-note" role="status">正在加载 CLI 执行器与 CC-Switch 控制面…</p></section>
+    return <section className="ccswitch-plane"><p className="model-connection-note" role="status">正在加载内置双 CLI 执行器与 CC-Switch 控制面…</p></section>
   }
 
   return (
-    <section className="ccswitch-plane" aria-label="CLI 执行器与 CC-Switch 模型控制面">
+    <section className="ccswitch-plane" aria-label="内置双 CLI 执行器与 CC-Switch 控制面">
       <div className="ccswitch-header">
         <div>
-          <h3>CLI 执行器与 CC-Switch 模型控制面（v1.2 · .provena 全隔离）</h3>
+          <h3>内置双 CLI 执行器与 CC-Switch 控制面（Claude CLI / Codex CLI · .provena 全隔离）</h3>
           <p className="model-connection-note">
-            所有内置 Node / Claude CLI / Codex CLI / CC-Switch 二进制、数据库、独立 HOME 与瞬态任务沙箱均严格存放于 <code>.provena/</code> 内，搭配本地零明文回环代理（<code>/internal/llm-proxy</code>），绝不读取或影响本机 <code>~/.claude</code>、<code>~/.codex</code>、<code>~/.cc-switch</code>。
+            全部模块统一运行在内置 <code>.provena/runtime/</code> 双 CLI 上（无旧版直连 HTTP 执行器），经本地零明文回环代理（<code>/internal/llm-proxy</code>）注入凭据；支持只读导入或只读共享本机 <code>~/.cc-switch</code> 档案，绝不写入或影响本机 CLI 配置。
           </p>
         </div>
         <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => void refreshAll()}>
@@ -419,12 +493,24 @@ export function CCSwitchControlPlane() {
                     <div className="trace-badges">
                       <strong>{p.name}</strong>
                       <span className="trace-pill accent">{p.appType}</span>
+                      {execRoute?.profileId === p.id && <span className="trace-pill ok">当前主力</span>}
                       {p.source === 'host-shared-ro' && <span className="trace-pill">本机只读共享</span>}
                       <span className={`trace-pill ${p.configured ? 'ok' : ''}`}>
                         {p.configured ? '已配置' : '待填密钥'}
                       </span>
                     </div>
                     <div className="ccswitch-actions">
+                      {p.configured && (
+                        <button
+                          type="button"
+                          className="button primary ccswitch-mini-btn"
+                          disabled={busy}
+                          onClick={() => void handleApplyAllRoles(p)}
+                          title="一键将全部 7 个执行角色切换到此档案并立即生效"
+                        >
+                          一键设为全部角色主力
+                        </button>
+                      )}
                       <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => startEditProfile(p)}>
                         {p.source === 'host-shared-ro' ? '另存到 .provena' : '编辑'}
                       </button>
@@ -456,96 +542,137 @@ export function CCSwitchControlPlane() {
           </ul>
         </div>
 
-        {/* Right Column: 6+1 Role Routing Matrix */}
+        {/* Right Column: Quick 2-Step Allocation + Collapsible 6+1 Advanced Matrix */}
         <div className="ccswitch-column">
           <div className="ccswitch-header">
-            <h4>6+1 角色路由矩阵（含 Beast Mode 重载槽）</h4>
+            <h4>模型路由分配（快速配置）</h4>
             <button type="button" className="button primary ccswitch-mini-btn" disabled={busy} onClick={() => void handleSaveRoutes()}>
               保存路由
             </button>
+          </div>
+
+          <div className="ccswitch-quick-box">
+            <div className="field">
+              <label htmlFor="quick-primary-profile">主力执行模型（写作 / 工作流 / 副驾驶 / 选区改稿 / 审修）</label>
+              <select
+                id="quick-primary-profile"
+                value={execRoute ? encodeProfileChoice(execRoute.engine === 'claude-cli' ? 'claude-cli' : 'codex-cli', execRoute.profileId) : ''}
+                onChange={(e) => handleQuickPrimaryChange(e.currentTarget.value)}
+              >
+                <option value="">（自动选择已配置档案）</option>
+                {configuredProfiles.map((p) => {
+                  const eng: EngineKind = p.appType === 'codex' ? 'codex-cli' : 'claude-cli'
+                  return (
+                    <option key={`primary:${p.appType}:${p.id}`} value={encodeProfileChoice(eng, p.id)}>
+                      [{p.appType === 'codex' ? 'Codex CLI' : 'Claude CLI'}] {p.name}{p.model ? ` (${p.model})` : ''}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="quick-review-profile">独立异构盲审模型（可选，推荐与主力不同家族）</label>
+              <select
+                id="quick-review-profile"
+                value={reviewRoute ? encodeProfileChoice(reviewRoute.engine === 'claude-cli' ? 'claude-cli' : 'codex-cli', reviewRoute.profileId) : ''}
+                onChange={(e) => handleQuickReviewChange(e.currentTarget.value)}
+              >
+                <option value="">（沿用主力模型 · 盲审时确认临时放行）</option>
+                {configuredProfiles.map((p) => {
+                  const eng: EngineKind = p.appType === 'codex' ? 'codex-cli' : 'claude-cli'
+                  return (
+                    <option key={`review:${p.appType}:${p.id}`} value={encodeProfileChoice(eng, p.id)}>
+                      [{p.appType === 'codex' ? 'Codex CLI' : 'Claude CLI'}] {p.name}{p.model ? ` (${p.model})` : ''}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
           </div>
 
           {sameModelRisk && (
             <div className="same-model-warning-box" role="alert">
               <div className="same-model-warning-header">⚠ 异构盲审提醒：生成模型与盲审模型相同</div>
               <p style={{ margin: 0, fontSize: '0.78rem' }}>
-                当前主体撰写与独立盲审均指向 <code>{reviewModel}</code>。发起盲审时系统将弹出醒目告警并要求显式确认临时放行，建议为 <code>blind_review</code> 绑定不同家族的模型档案。
+                当前主体撰写与独立盲审均指向 <code>{reviewModel}</code>。发起盲审时系统将弹出醒目告警并允许显式确认临时放行，建议为盲审绑定另一家族模型。
               </p>
             </div>
           )}
 
-          <div className="ccswitch-route-list">
-            {routes.map((route) => {
-              const meta = ROLE_META[route.role] ?? { label: route.role, desc: '' }
-              const matchingProfiles = profiles.filter((p) => {
-                if (route.engine === 'claude-cli') return p.appType === 'claude'
-                if (route.engine === 'codex-cli') return p.appType === 'codex'
-                return true
-              })
-              return (
-                <div key={route.role} className="ccswitch-route-row" data-role={route.role}>
-                  <div className="ccswitch-route-title">
-                    <div className="trace-badges">
-                      <strong>{meta.label}</strong>
-                      <code>{route.role}</code>
-                      {meta.badge && <span className="trace-pill accent">{meta.badge}</span>}
+          <details className="executor-subdetails">
+            <summary>高级：自定义全部 7 个角色路由（含 Beast Mode、联网搜索与 Peer-MCP）</summary>
+            <div className="ccswitch-route-list" style={{ marginBlockStart: '0.6rem' }}>
+              {routes.map((route) => {
+                const meta = ROLE_META[route.role] ?? { label: route.role, desc: '' }
+                const effectiveEngine: EngineKind = route.engine === 'claude-cli' ? 'claude-cli' : 'codex-cli'
+                const matchingProfiles = profiles.filter((p) => (
+                  effectiveEngine === 'claude-cli' ? p.appType === 'claude' : p.appType === 'codex'
+                ))
+                return (
+                  <div key={route.role} className="ccswitch-route-row" data-role={route.role}>
+                    <div className="ccswitch-route-title">
+                      <div className="trace-badges">
+                        <strong>{meta.label}</strong>
+                        <code>{route.role}</code>
+                        {meta.badge && <span className="trace-pill accent">{meta.badge}</span>}
+                      </div>
+                    </div>
+                    <p className="model-connection-note" style={{ margin: 0, fontSize: '0.73rem' }}>{meta.desc}</p>
+                    <div className="ccswitch-route-controls">
+                      <select
+                        aria-label={`${meta.label} 执行器引擎`}
+                        value={effectiveEngine}
+                        onChange={(e) => updateRoute(route.role, { engine: e.currentTarget.value as EngineKind })}
+                      >
+                        {ENGINE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={`${meta.label} 供应商档案`}
+                        value={route.profileId}
+                        onChange={(e) => updateRoute(route.role, { profileId: e.currentTarget.value })}
+                      >
+                        <option value="">{route.role === 'deep_execute' ? '（未单独配置 · 自动沿用主体撰写）' : '（自动匹配已配置档案）'}</option>
+                        {matchingProfiles.map((p) => (
+                          <option key={`${p.appType}:${p.id}`} value={p.id}>
+                            {p.name}{p.model ? ` (${p.model})` : ''}{p.configured ? '' : ' [待填密钥]'}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        max={60}
+                        aria-label={`${meta.label} 最大轮数`}
+                        value={route.maxTurns}
+                        onChange={(e) => updateRoute(route.role, { maxTurns: Math.max(1, Number(e.currentTarget.value) || 1) })}
+                        title="CLI 最大代理步数 maxTurns"
+                      />
+                    </div>
+                    <div className="ccswitch-route-flags">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={route.allowWebSearch}
+                          onChange={(e) => updateRoute(route.role, { allowWebSearch: e.currentTarget.checked })}
+                        />
+                        允许 CLI 联网搜索（出沙箱 3 源 2/3 验真）
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={route.enablePeerMcp}
+                          onChange={(e) => updateRoute(route.role, { enablePeerMcp: e.currentTarget.checked })}
+                        />
+                        步内异构审稿 MCP 桥（≤2 次/步）
+                      </label>
                     </div>
                   </div>
-                  <p className="model-connection-note" style={{ margin: 0, fontSize: '0.73rem' }}>{meta.desc}</p>
-                  <div className="ccswitch-route-controls">
-                    <select
-                      aria-label={`${meta.label} 执行器引擎`}
-                      value={route.engine}
-                      onChange={(e) => updateRoute(route.role, { engine: e.currentTarget.value as EngineKind })}
-                    >
-                      {ENGINE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label={`${meta.label} 供应商档案`}
-                      value={route.profileId}
-                      onChange={(e) => updateRoute(route.role, { profileId: e.currentTarget.value })}
-                    >
-                      <option value="">{route.role === 'deep_execute' ? '（未单独配置 · 自动沿用主体撰写）' : '（自动匹配已配置档案）'}</option>
-                      {matchingProfiles.map((p) => (
-                        <option key={`${p.appType}:${p.id}`} value={p.id}>
-                          {p.name}{p.model ? ` (${p.model})` : ''}{p.configured ? '' : ' [待填密钥]'}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      max={60}
-                      aria-label={`${meta.label} 最大轮数`}
-                      value={route.maxTurns}
-                      onChange={(e) => updateRoute(route.role, { maxTurns: Math.max(1, Number(e.currentTarget.value) || 1) })}
-                      title="CLI 最大代理步数 maxTurns"
-                    />
-                  </div>
-                  <div className="ccswitch-route-flags">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={route.allowWebSearch}
-                        onChange={(e) => updateRoute(route.role, { allowWebSearch: e.currentTarget.checked })}
-                      />
-                      允许 CLI 联网搜索（出沙箱 3 源 2/3 验真）
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={route.enablePeerMcp}
-                        onChange={(e) => updateRoute(route.role, { enablePeerMcp: e.currentTarget.checked })}
-                      />
-                      步内异构审稿 MCP 桥（≤2 次/步）
-                    </label>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+                )
+              })}
+            </div>
+          </details>
         </div>
       </div>
     </section>

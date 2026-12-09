@@ -447,3 +447,74 @@
   gap: 0.5rem;
   margin-block-end: 0.5rem;
 }
+
+.ccswitch-quick-box {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+}
+
+.ccswitch-quick-box select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  padding: 0.38rem 0.5rem;
+  font-size: 0.8rem;
+}
+
+.executor-compact-panel {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-end: 0.75rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.executor-compact-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.executor-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.executor-chip {
+  padding: 0.28rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.executor-chip:hover {
+  color: var(--ink);
+  border-color: var(--control-line, var(--line));
+}
+
+.executor-chip.active {
+  background: var(--primary-soft, var(--accent-soft));
+  border-color: var(--primary-border, var(--line));
+  color: var(--primary-text, var(--ink));
+  font-weight: 640;
+}
+
+.executor-drawer-body {
+  display: grid;
+  gap: 0.625rem;
+  padding-block-start: 0.6rem;
+  border-top: 1px solid var(--line);
+}

@@ -1,6 +1,6 @@
 import { ProjectApiError } from './projects'
 
-export type EngineKind = 'claude-cli' | 'codex-cli' | 'direct-http'
+export type EngineKind = 'claude-cli' | 'codex-cli'
 
 export type ExecutorRole =
   | 'workflow_execute'
@@ -450,6 +450,6 @@ export const ROLE_META: Readonly<Record<ExecutorRole, { label: string; desc: str
   blind_review: { label: '独立异构盲审', desc: '隔离无记忆盲审与步内 peer-critic 顾问（强烈建议与生成模型异构）', badge: '异构对抗' },
   revision: { label: '靶向审修回写', desc: '按 FAROS 工单靶向修订稿件，prose_only 禁止捏造数据' },
   conversation: { label: '右侧副驾驶（只读）', desc: '默认只读沙箱 + 联网搜索，自由检索全项目而不改正式文件', badge: '只读沙箱' },
-  selection_edit: { label: '选区局部快改', desc: '1 秒直连局部段落润色与精准替换，跳过 CLI 进程冷启动', badge: '1s 直连' },
-  multimodal: { label: '多模态视觉与生图', desc: 'PaperBanana 图表 VLM Critic 视觉审稿与异步学术配图生成', badge: 'VLM / 生图' },
+  selection_edit: { label: '选区局部精修', desc: '针对稿件选中段落的精准改写与润色（由内置双 CLI 执行）', badge: '局部精修' },
+  multimodal: { label: '多模态视觉与评审', desc: 'PaperBanana 图表 VLM Critic 视觉审稿与多模态分析（由内置 CLI 执行）', badge: 'VLM 评审' },
 }

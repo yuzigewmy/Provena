@@ -106,9 +106,10 @@ type Profile struct {
 // ResolvedProfile is the internal credential-bearing profile kept strictly inside Go host memory.
 type ResolvedProfile struct {
 	Profile
-	APIKey    string
-	ExtraEnv  map[string]string
-	RawConfig string // Original TOML config string for codex profiles
+	APIKey       string
+	ExtraEnv     map[string]string
+	ExtraHeaders map[string]string
+	RawConfig    string // Original TOML config string for codex profiles
 }
 
 // UpsertProfileInput creates or updates a CC-Switch provider profile.
@@ -715,10 +716,12 @@ func readProfilesFromDB(ctx context.Context, db *sql.DB, source string) ([]Resol
 }
 
 var (
-	tomlModelRe    = regexp.MustCompile(`(?m)^\s*model\s*=\s*"([^"]+)"`)
-	tomlBaseURLRe  = regexp.MustCompile(`(?m)^\s*base_url\s*=\s*"([^"]+)"`)
-	tomlWireAPIRe  = regexp.MustCompile(`(?m)^\s*wire_api\s*=\s*"([^"]+)"`)
-	slugCleanRe    = regexp.MustCompile(`[^a-z0-9_-]+`)
+	tomlModelRe       = regexp.MustCompile(`(?m)^\s*model\s*=\s*"([^"]+)"`)
+	tomlBaseURLRe     = regexp.MustCompile(`(?m)^\s*base_url\s*=\s*"([^"]+)"`)
+	tomlWireAPIRe     = regexp.MustCompile(`(?m)^\s*wire_api\s*=\s*"([^"]+)"`)
+	tomlHTTPHeadersRe = regexp.MustCompile(`(?m)^\s*http_headers\s*=\s*\{([^}]*)\}`)
+	tomlKVRe          = regexp.MustCompile(`"([^"]+)"\s*=\s*"([^"]*)"`)
+	slugCleanRe       = regexp.MustCompile(`[^a-z0-9_-]+`)
 )
 
 func parseProviderRow(id, appType, name, settingsCfg, websiteURL, category string, sortIndex int, notes, meta string, isCurrent bool, providerType, source string) ResolvedProfile {
@@ -736,7 +739,8 @@ func parseProviderRow(id, appType, name, settingsCfg, websiteURL, category strin
 			IsCurrent:    isCurrent,
 			Source:       source,
 		},
-		ExtraEnv: map[string]string{},
+		ExtraEnv:     map[string]string{},
+		ExtraHeaders: map[string]string{},
 	}
 
 	var metaObj map[string]any
@@ -793,6 +797,13 @@ func parseProviderRow(id, appType, name, settingsCfg, websiteURL, category strin
 				}
 				if m := tomlWireAPIRe.FindStringSubmatch(rawTOML); len(m) > 1 {
 					res.WireAPI = strings.TrimSpace(m[1])
+				}
+				if hm := tomlHTTPHeadersRe.FindStringSubmatch(rawTOML); len(hm) > 1 {
+					for _, kv := range tomlKVRe.FindAllStringSubmatch(hm[1], -1) {
+						if len(kv) == 3 && strings.TrimSpace(kv[1]) != "" {
+							res.ExtraHeaders[strings.TrimSpace(kv[1])] = kv[2]
+						}
+					}
 				}
 			}
 		}

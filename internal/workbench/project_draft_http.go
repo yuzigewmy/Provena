@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -21,8 +22,9 @@ var projectDraftPrompt string
 const projectDraftsPath = "/api/v1/project-drafts"
 
 type projectDrafts struct {
-	store *Store
-	model *inference.Client
+	store  *Store
+	model  *inference.Client
+	bridge *ExecutorBridge
 }
 
 func (api projectDrafts) register(mux *http.ServeMux) {
@@ -57,11 +59,12 @@ func (api projectDrafts) list(w http.ResponseWriter, r *http.Request) {
 		last := items[limit-1]
 		next = base64.RawURLEncoding.EncodeToString([]byte(last.UpdatedAt + "/" + last.DraftID))
 	}
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), "", executor.RoleWorkflowExecute))
 	writeJSON(w, http.StatusOK, struct {
 		Items           []projectDraft `json:"items"`
 		ModelConfigured bool           `json:"modelConfigured"`
 		NextCursor      string         `json:"nextCursor,omitempty"`
-	}{items, api.model != nil, next})
+	}{items, modelReady, next})
 }
 
 func (api projectDrafts) create(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +126,8 @@ func (api projectDrafts) change(action string) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请提供有效的请求编号和草稿修订。")
 			return
 		}
-		draft, applied, err := api.store.changeProjectDraft(r.Context(), r.PathValue("draftId"), action, input, fields, api.model != nil)
+		modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), "", executor.RoleWorkflowExecute))
+		draft, applied, err := api.store.changeProjectDraft(r.Context(), r.PathValue("draftId"), action, input, fields, modelReady)
 		if err != nil {
 			writeDraftError(w, err)
 			return
@@ -188,6 +192,9 @@ func (api projectDrafts) generatePlan(ctx context.Context, draft projectDraft) (
 
 func (api projectDrafts) plan(ctx context.Context, draft projectDraft) (projectDraft, error) {
 	modelCtx, stop := context.WithTimeout(ctx, 90*time.Second)
+	if api.bridge != nil {
+		modelCtx = withExecutorContext(modelCtx, api.bridge, "", "draft_"+draft.DraftID, executor.RoleWorkflowExecute, executor.SandboxReadOnly)
+	}
 	output, err := api.generatePlan(modelCtx, draft)
 	stop()
 	var suggestion struct {
@@ -196,7 +203,7 @@ func (api projectDrafts) plan(ctx context.Context, draft projectDraft) (projectD
 	}
 	message := ""
 	if err == nil {
-		err = json.Unmarshal([]byte(output), &suggestion)
+		err = json.Unmarshal([]byte(extractJSONBlock(output)), &suggestion)
 	}
 	suggestion.Clarification = draft.Clarification
 	suggestion.Question = strings.TrimSpace(suggestion.Question)

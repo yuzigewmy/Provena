@@ -127,7 +127,7 @@ func (b *ExecutorBridge) SetLoopbackOrigin(origin string) {
 }
 
 // HasConfiguredRoute reports whether a given role has an active configured CC-Switch profile
-// and ready engine (or MockRuntime in tests).
+// and ready built-in CLI engine (or MockRuntime in tests).
 func (b *ExecutorBridge) HasConfiguredRoute(ctx context.Context, projectID string, role executor.Role) bool {
 	if b == nil {
 		return false
@@ -139,9 +139,6 @@ func (b *ExecutorBridge) HasConfiguredRoute(ctx context.Context, projectID strin
 	if err != nil {
 		return false
 	}
-	if cfg.Engine == executor.EngineDirectHTTP {
-		return cfg.BaseURL != "" && cfg.Model != ""
-	}
 	if cfg.Engine == executor.EngineClaudeCLI {
 		return b.Locator.ResolveClaudeCLI().Ready
 	}
@@ -151,41 +148,26 @@ func (b *ExecutorBridge) HasConfiguredRoute(ctx context.Context, projectID strin
 	return false
 }
 
+func (b *ExecutorBridge) cliReadyForApp(appType string) (executor.EngineKind, bool) {
+	if appType == ccswitch.AppCodex {
+		return executor.EngineCodexCLI, b.MockRuntime != nil || b.Locator.ResolveCodexCLI().Ready
+	}
+	return executor.EngineClaudeCLI, b.MockRuntime != nil || b.Locator.ResolveClaudeCLI().Ready
+}
+
 // ResolveRoleModel returns the effective model identifier bound to role for a project.
 func (b *ExecutorBridge) ResolveRoleModel(ctx context.Context, projectID string, role executor.Role) (engine executor.EngineKind, profileID string, model string, ok bool) {
 	if b == nil {
 		return "", "", "", false
 	}
-	routes, err := b.Store.listEffectiveRoutes(ctx, projectID)
-	if err != nil {
-		return "", "", "", false
+	cfg, err := b.ResolveDispatch(ctx, executor.TaskSpec{ProjectID: projectID, Role: role})
+	if err == nil && cfg.Model != "" {
+		return cfg.Engine, cfg.ProfileID, cfg.Model, true
 	}
-	var target ccswitch.RoleRoute
-	for _, r := range routes {
-		if r.Role == role {
-			target = r
-			break
-		}
+	if b.MockRuntime != nil {
+		return executor.EngineCodexCLI, "mock", "mock-cli", true
 	}
-	if target.Role == "" {
-		return "", "", "", false
-	}
-	if target.ProfileID == "" && role == executor.RoleDeepExecute {
-		for _, r := range routes {
-			if r.Role == executor.RoleWorkflowExecute {
-				target = r
-				break
-			}
-		}
-	}
-	preferApp := ccswitch.AppClaude
-	if target.Engine == executor.EngineCodexCLI {
-		preferApp = ccswitch.AppCodex
-	}
-	if p, err := b.CCSwitch.ResolveProfile(ctx, target.ProfileID, preferApp); err == nil && p.Configured {
-		return target.Engine, p.ID, p.Model, true
-	}
-	return target.Engine, target.ProfileID, "", false
+	return "", "", "", false
 }
 
 // ResolveDispatch resolves role routing (including Beast Mode deep_execute escalation),
@@ -231,25 +213,56 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 	}
 
 	resolved, err := b.CCSwitch.ResolveProfile(ctx, profileID, preferApp)
-	if err != nil {
-		// Fall back to first configured matching profile if the default slot profile isn't configured yet.
+	if err != nil || !resolved.Configured {
+		// Fall back first to a configured profile matching preferApp (with ready CLI),
+		// then to any configured profile whose built-in CLI is ready so a single configured
+		// Claude or Codex profile smoothly powers all roles without silent 503s.
 		if all, listErr := b.CCSwitch.ListProfiles(ctx); listErr == nil {
+			var crossFallback *ccswitch.ResolvedProfile
+			foundSame := false
 			for _, p := range all {
-				if p.Configured && (preferApp == "" || p.AppType == preferApp) {
-					if r, rErr := b.CCSwitch.ResolveProfile(ctx, p.ID, p.AppType); rErr == nil {
-						resolved = r
-						err = nil
-						break
-					}
+				if !p.Configured || p.AuthMode == ccswitch.AuthModeOAuth && !b.hasIsolatedOAuthCred(p.AppType) {
+					continue
 				}
+				_, cliOK := b.cliReadyForApp(p.AppType)
+				if !cliOK {
+					continue
+				}
+				r, rErr := b.CCSwitch.ResolveProfile(ctx, p.ID, p.AppType)
+				if rErr != nil {
+					continue
+				}
+				if preferApp == "" || p.AppType == preferApp {
+					resolved = r
+					err = nil
+					foundSame = true
+					break
+				}
+				if crossFallback == nil {
+					copyR := r
+					crossFallback = &copyR
+				}
+			}
+			if !foundSame && crossFallback != nil {
+				resolved = *crossFallback
+				err = nil
 			}
 		}
 	}
 	if err != nil {
-		return executor.DispatchConfig{}, fmt.Errorf("未找到可用的 CC-Switch 供应商档案（角色 %s，档案 %q），请先在模型连接控制台中配置密钥或导入宿主机档案", effectiveRole, profileID)
+		return executor.DispatchConfig{}, fmt.Errorf("未找到可用的 CC-Switch 供应商档案（角色 %s，档案 %q），请先在模型连接控制台中配置密钥或一键导入本机档案", effectiveRole, profileID)
 	}
 	if !resolved.Configured {
 		return executor.DispatchConfig{}, fmt.Errorf("CC-Switch 档案「%s」尚未填写 API Key 或配置登录态", resolved.Name)
+	}
+
+	// Enforce built-in dual CLI execution (never fall back to legacy direct-http):
+	// align engine with the resolved profile's CLI type (claude-cli vs codex-cli).
+	effectiveEngine := route.Engine
+	if resolved.AppType == ccswitch.AppCodex {
+		effectiveEngine = executor.EngineCodexCLI
+	} else {
+		effectiveEngine = executor.EngineClaudeCLI
 	}
 
 	// Adversarial check for blind_review (§4.3).
@@ -263,13 +276,14 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 	}
 
 	return executor.DispatchConfig{
-		Engine:            route.Engine,
+		Engine:            effectiveEngine,
 		ProfileID:         resolved.ID,
 		Model:             resolved.Model,
 		AppType:           resolved.AppType,
 		AuthMode:          resolved.AuthMode,
 		BaseURL:           resolved.BaseURL,
 		APIKey:            resolved.APIKey,
+		ExtraHeaders:      resolved.ExtraHeaders,
 		WireAPI:           resolved.WireAPI,
 		MaxTurns:          route.MaxTurns,
 		AllowWebSearch:    route.AllowWebSearch,
@@ -280,7 +294,14 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 			if spec.ProjectID == "" {
 				return nil
 			}
-			return b.Store.recordModelDispatch(dCtx, spec.ProjectID, spec.RunID, "")
+			if spec.Role == executor.RoleConversation {
+				return b.Store.recordModelDispatch(dCtx, spec.ProjectID, "", spec.RunID)
+			}
+			taskID := spec.RunID
+			if idx := strings.Index(taskID, "_r"); idx > 0 {
+				taskID = taskID[:idx]
+			}
+			return b.Store.recordModelDispatch(dCtx, spec.ProjectID, taskID, "")
 		},
 		ProjectHome: func(runDir, proxyBaseURL, proxySecret, peerMCPURL string, allowWebSearch bool) (map[string]string, func() error, error) {
 			proj, pErr := ccswitch.ProjectTransientHome(ccswitch.ProjectionOptions{
@@ -500,6 +521,9 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 
 	res, err := b.Coordinator.RunWithGate(ctx, spec, onEvent, combinedGate)
 
+	saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
+	defer stopSave()
+
 	gateStatus := "passed"
 	if err != nil {
 		gateStatus = "failed"
@@ -507,7 +531,7 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		gateStatus = "repaired_pass"
 		// Record solved repair into project-scoped lessons-learned.md (§4.5).
 		if spec.ProjectID != "" && len(repairReasons) > 0 {
-			_ = b.Store.recordProjectLesson(ctx, spec.ProjectID, LessonEntry{
+			_ = b.Store.recordProjectLesson(saveCtx, spec.ProjectID, LessonEntry{
 				Step:    string(spec.Role),
 				Trigger: repairReasons[0],
 				Fix:     fmt.Sprintf("经 %d 次 --resume 热修补通过确定性门禁", res.RepairAttempts),
@@ -515,8 +539,8 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		}
 	}
 
-	// Persist immutable audit receipt in executor_runs.
-	_ = b.Store.saveExecutorRun(ctx, ExecutorRunRecord{
+	// Persist immutable audit receipt in executor_runs (using detached saveCtx so timeouts still leave a trace).
+	_ = b.Store.saveExecutorRun(saveCtx, ExecutorRunRecord{
 		RunID:             spec.RunID,
 		ProjectID:         spec.ProjectID,
 		TaskID:            spec.RunID,
@@ -610,4 +634,50 @@ func (h *taskTraceHub) Subscribe(projectID, taskID string) (backlog []executor.E
 		h.mu.Unlock()
 	}
 	return backlog, ch, unsub
+}
+
+func (b *ExecutorBridge) hasIsolatedOAuthCred(appType string) bool {
+	if b == nil || b.CCSwitch == nil {
+		return false
+	}
+	homes := b.CCSwitch.HomesDir()
+	if homes == "" {
+		return false
+	}
+	var credPath string
+	if appType == ccswitch.AppCodex {
+		credPath = filepath.Join(homes, "codex", "auth.json")
+	} else {
+		credPath = filepath.Join(homes, "claude", ".credentials.json")
+	}
+	info, err := os.Stat(credPath)
+	return err == nil && !info.IsDir() && info.Size() > 2
+}
+
+type executorCtxKey struct{}
+
+type executorCallContext struct {
+	bridge    *ExecutorBridge
+	projectID string
+	runID     string
+	role      executor.Role
+	sandbox   executor.SandboxPolicy
+}
+
+func withExecutorContext(ctx context.Context, bridge *ExecutorBridge, projectID, runID string, role executor.Role, sandbox executor.SandboxPolicy) context.Context {
+	if bridge == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, executorCtxKey{}, executorCallContext{
+		bridge:    bridge,
+		projectID: projectID,
+		runID:     runID,
+		role:      role,
+		sandbox:   sandbox,
+	})
+}
+
+func executorContextFrom(ctx context.Context) (executorCallContext, bool) {
+	v, ok := ctx.Value(executorCtxKey{}).(executorCallContext)
+	return v, ok && v.bridge != nil
 }

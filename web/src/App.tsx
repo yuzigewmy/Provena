@@ -498,7 +498,9 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
           </main>
         </div>
 
-        <WorkbenchAssistant projectId={selectedId} language={locale} onQuickNavigate={handleQuickNavigate} />
+        {selectedId === null && (
+          <WorkbenchAssistant projectId={null} language={locale} onQuickNavigate={handleQuickNavigate} />
+        )}
       </div>
   )
 }

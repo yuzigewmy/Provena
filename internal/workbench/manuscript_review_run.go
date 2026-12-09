@@ -102,6 +102,11 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 	if bridge := s.ExecutorBridge(); bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleBlindReview) {
 		waived := strings.Contains(task.Instruction, "[same_model_waived]")
 		genModel := s.getWorkspaceGeneratorModel(ctx, file.VersionID)
+		if genModel == "" {
+			if _, _, execModel, execOK := bridge.ResolveRoleModel(ctx, projectID, executor.RoleWorkflowExecute); execOK {
+				genModel = execModel
+			}
+		}
 		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
 			RunID:            task.TaskID,
 			ProjectID:        projectID,

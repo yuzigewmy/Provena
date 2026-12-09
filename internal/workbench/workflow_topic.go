@@ -144,7 +144,7 @@ func topicIdeasResult(output string) (taskResult, error) {
 	var batch struct {
 		Ideas []topicIdea `json:"ideas"`
 	}
-	if err := json.Unmarshal([]byte(output), &batch); err != nil || len(batch.Ideas) < 8 || len(batch.Ideas) > 12 {
+	if err := json.Unmarshal([]byte(extractJSONBlock(output)), &batch); err != nil || len(batch.Ideas) < 8 || len(batch.Ideas) > 12 {
 		return taskResult{}, workflowOutputError{errTopicIdeas}
 	}
 	var report strings.Builder
@@ -168,7 +168,7 @@ func topicIdeasResult(output string) (taskResult, error) {
 
 func topicShortlistResult(output string, ideas []topicIdea, sources []reviewSource) (taskResult, error) {
 	var choice topicChoice
-	if err := json.Unmarshal([]byte(output), &choice); err != nil || len(choice.Candidates) < 3 || len(choice.Candidates) > 5 {
+	if err := json.Unmarshal([]byte(extractJSONBlock(output)), &choice); err != nil || len(choice.Candidates) < 3 || len(choice.Candidates) > 5 {
 		return taskResult{}, workflowOutputError{errTopicShortlist}
 	}
 	choice.SelectedNumber = 0

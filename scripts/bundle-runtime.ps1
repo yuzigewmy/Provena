@@ -87,9 +87,18 @@ try {
     & npm --prefix $CodexStage install --no-audit --no-fund --ignore-scripts "@openai/codex@$CodexVerReq"
     $NativeCodex = Get-ChildItem -Path (Join-Path $CodexStage "node_modules\@openai") -Recurse -Filter "codex.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($NativeCodex) {
-      Copy-Item -Force -LiteralPath $NativeCodex.FullName -Destination (Join-Path $RuntimeDir "codex-cli\codex.exe")
-      $CodexVer = (& (Join-Path $RuntimeDir "codex-cli\codex.exe") --version 2>$null | Select-Object -First 1)
-      Add-ManifestEntry $Components "codex-cli" "codex-cli/codex.exe" ($CodexVer -as [string])
+      $VendorDir = Split-Path -Parent (Split-Path -Parent $NativeCodex.FullName)
+      $CodexBinDir = Join-Path $RuntimeDir "codex-cli\bin"
+      New-Item -ItemType Directory -Force -Path $CodexBinDir | Out-Null
+      Copy-Item -Force -LiteralPath $NativeCodex.FullName -Destination (Join-Path $CodexBinDir "codex.exe")
+      $ModeHost = Join-Path $VendorDir "bin\codex-code-mode-host.exe"
+      if (Test-Path -LiteralPath $ModeHost) { Copy-Item -Force -LiteralPath $ModeHost -Destination (Join-Path $CodexBinDir "codex-code-mode-host.exe") }
+      $CodexPathDir = Join-Path $VendorDir "codex-path"
+      if (Test-Path -LiteralPath $CodexPathDir) { Copy-Item -Recurse -Force -LiteralPath $CodexPathDir -Destination (Join-Path $RuntimeDir "codex-cli\codex-path") }
+      $CodexPkg = Join-Path $VendorDir "codex-package.json"
+      if (Test-Path -LiteralPath $CodexPkg) { Copy-Item -Force -LiteralPath $CodexPkg -Destination (Join-Path $RuntimeDir "codex-cli\codex-package.json") }
+      $CodexVer = (& (Join-Path $CodexBinDir "codex.exe") --version 2>$null | Select-Object -First 1)
+      Add-ManifestEntry $Components "codex-cli" "codex-cli/bin/codex.exe" ($CodexVer -as [string])
     } else {
       Copy-Item -Recurse -Force -Path (Join-Path $CodexStage "*") -Destination (Join-Path $RuntimeDir "codex-cli")
       $CodexJs = Join-Path $RuntimeDir "codex-cli\node_modules\@openai\codex\bin\codex.js"

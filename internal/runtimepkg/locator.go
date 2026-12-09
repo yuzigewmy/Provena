@@ -238,8 +238,8 @@ func (l *Locator) ResolveCodexCLI() ComponentStatus {
 	}
 	m, _ := l.loadManifestSafe()
 	if path, entry, ok := l.bundledPath(m, ComponentCodexCLI,
-		filepath.Join("codex-cli", "codex"+exeSuffix()),
 		filepath.Join("codex-cli", "bin", "codex"+exeSuffix()),
+		filepath.Join("codex-cli", "codex"+exeSuffix()),
 		filepath.Join("codex-cli", "node_modules", "@openai", "codex", "bin", "codex.js"),
 	); ok {
 		if strings.HasSuffix(strings.ToLower(path), ".js") {

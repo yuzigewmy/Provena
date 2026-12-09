@@ -72,7 +72,7 @@ func (s *Store) generateSelectionEdit(ctx context.Context, model *inference.Clie
 		Replacement *string `json:"replacement"`
 		Reason      string  `json:"reason"`
 	}
-	if err := json.Unmarshal([]byte(output), &result); err != nil || result.Replacement == nil {
+	if err := json.Unmarshal([]byte(extractJSONBlock(output)), &result); err != nil || result.Replacement == nil {
 		return "", errSelectionOutput
 	}
 	suggestion := EditSuggestion{Replacement: *result.Replacement, Reason: strings.TrimSpace(result.Reason)}

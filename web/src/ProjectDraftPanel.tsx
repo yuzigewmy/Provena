@@ -39,8 +39,8 @@ function mergeDrafts(current: ProjectDraft[], incoming: ProjectDraft[]) {
 }
 
 export function ProjectDraftPanel(props: Props) {
-  const [opened, setOpened] = useState(false)
-  return <details className="workspace-panel" onToggle={(event) => {
+  const [opened, setOpened] = useState(true)
+  return <details className="workspace-panel" open onToggle={(event) => {
     if (event.currentTarget.open) setOpened(true)
   }}>
     <summary className="turn-role">用自然语言建项</summary>

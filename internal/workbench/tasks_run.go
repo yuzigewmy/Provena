@@ -129,6 +129,9 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			return
 		}
 		deadline := planTimeout
+		if s.ExecutorBridge() != nil && deadline < 5*time.Minute {
+			deadline = 5 * time.Minute
+		}
 		if task.workflowRunID != "" || task.reviewVersionID != "" || task.selectionEdit || task.findingRecheck {
 			deadline = workflowTaskTimeout
 			if s.ExecutorBridge() != nil && !task.selectionEdit {
@@ -150,6 +153,14 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			deadline = imageGenerationTimeout
 		}
 		ctx, stop := context.WithTimeout(context.Background(), deadline)
+		if bridge := s.ExecutorBridge(); bridge != nil {
+			sb := executor.SandboxWorkspaceWrite
+			role := roleForTask(task)
+			if role == executor.RoleBlindReview || role == executor.RoleSelectionEdit {
+				sb = executor.SandboxReadOnly
+			}
+			ctx = withExecutorContext(ctx, bridge, projectID, task.TaskID, role, sb)
+		}
 		worker.taskID, worker.stop = task.TaskID, stop
 		currentTask, currentStop, hasCurrentTask = task, stop, true
 		workers.mu.Unlock()
@@ -225,6 +236,14 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			message = "复查未完成，可按已保存的应用版本重试。"
 			if errors.Is(err, errFindingRecheckOutput) {
 				message = "模型未返回有效的复查结论，可重试。"
+			}
+		}
+		if status == taskFailed && err != nil && s.ExecutorBridge() != nil && !errors.Is(ctx.Err(), context.Canceled) {
+			if detail := strings.TrimSpace(err.Error()); detail != "" && !strings.Contains(message, detail) {
+				if len(detail) > 180 {
+					detail = detail[:180] + "…"
+				}
+				message = message + "（原因：" + detail + "）"
 			}
 		}
 		if errors.Is(err, errReviewModelConnection) || errors.Is(err, errEditModelConnection) {
@@ -437,6 +456,43 @@ func streamTaskMarkdownWithBudget(ctx context.Context, model *inference.Client, 
 }
 
 func streamTaskText(ctx context.Context, model *inference.Client, prompt, input string, tokens, outputLimit int) (string, error) {
+	if ec, ok := executorContextFrom(ctx); ok && ec.bridge.HasConfiguredRoute(ctx, ec.projectID, ec.role) {
+		sb := ec.sandbox
+		if sb == "" {
+			sb = executor.SandboxWorkspaceWrite
+		}
+		allowSearch := ec.role != executor.RoleSelectionEdit && ec.role != executor.RoleMultimodal
+		maxTurns := 8
+		if ec.role == executor.RoleSelectionEdit {
+			maxTurns = 2
+		}
+		res, execErr := ec.bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+			RunID:          ec.runID,
+			ProjectID:      ec.projectID,
+			Role:           ec.role,
+			AllowWebSearch: allowSearch,
+			EnablePeerMCP:  ec.role == executor.RoleWorkflowExecute,
+			SystemContract: strings.TrimSpace(prompt),
+			UserPrompt:     input,
+			Sandbox:        sb,
+			MaxTurns:       maxTurns,
+			MaxOutputBytes: outputLimit,
+		}, nil)
+		if execErr != nil {
+			return "", execErr
+		}
+		text := strings.TrimSpace(res.Deliverable)
+		if text == "" {
+			return "", errors.New("CLI 执行器未返回有效内容")
+		}
+		if outputLimit > 0 && len(text) > outputLimit {
+			return "", errors.New("task exceeds output limit")
+		}
+		return text, nil
+	}
+	if model == nil {
+		return "", errModelUnavailable
+	}
 	messages := []inference.Message{
 		{Role: "system", Content: strings.TrimSpace(prompt)},
 		{Role: "user", Content: input},

@@ -197,6 +197,7 @@ func buildCodexFiles(p ResolvedProfile, proxyBaseURL, proxySecret string) (tomlB
 	}
 
 	var tomlBuf strings.Builder
+	tomlBuf.WriteString("approval_policy = \"never\"\n")
 	fmt.Fprintf(&tomlBuf, "model_provider = %q\n", providerKey)
 	if p.Model != "" {
 		fmt.Fprintf(&tomlBuf, "model = %q\n", p.Model)

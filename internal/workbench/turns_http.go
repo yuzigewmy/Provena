@@ -119,7 +119,15 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 		case errors.Is(generateErr, errInvalidTaskProposal):
 			event.Message = "任务建议的说明、范围或稿件版本无效。请核对后重新发送。"
 		default:
-			event.Message = "回复未完成。请检查模型连接，或重新发送。"
+			if c.bridge != nil && generateErr != nil {
+				detail := strings.TrimSpace(generateErr.Error())
+				if len(detail) > 220 {
+					detail = detail[:220] + "…"
+				}
+				event.Message = "回复未完成：" + detail
+			} else {
+				event.Message = "回复未完成。请检查模型连接，或重新发送。"
+			}
 		}
 	}
 	// A stopped turn already has a terminal event. The conditional write also
@@ -141,9 +149,9 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 }
 
 func (c conversation) generate(ctx context.Context, model *inference.Client, project Project, turn Turn) (turnProposal, error) {
-	// Locked decision #3: Right-hand AI Copilot defaults to CLI read-only sandbox (SandboxReadOnly)
-	// with full project Read/Grep/Glob and WebSearch when CC-Switch conversation route is configured.
-	if c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, project.ProjectID, executor.RoleConversation) && turn.Mode == turnModeChat {
+	// Locked decision #3: Right-hand AI Copilot defaults to built-in CLI read-only sandbox (SandboxReadOnly)
+	// with full project Read/Grep/Glob and WebSearch across ALL turn modes when CC-Switch is configured.
+	if c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, project.ProjectID, executor.RoleConversation) {
 		return c.generateWithCLIReadOnly(ctx, project, turn)
 	}
 	if model == nil {

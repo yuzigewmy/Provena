@@ -4,6 +4,7 @@ import {
   getProjectBlackboard,
   getProjectHITLMode,
   getProjectLessons,
+  listExecutorRuns,
   listProjectRevisionTickets,
   promoteProjectLesson,
   saveProjectBlackboard,
@@ -19,21 +20,23 @@ import { ExecutorTraceDrawer } from './ExecutorTraceDrawer'
 import { errorMessage } from './projects'
 import './executor-ui.css'
 
+type DrawerTab = 'trace' | 'blackboard' | 'tickets' | 'lessons' | null
+
 const HITL_OPTIONS: ReadonlyArray<{ mode: HITLMode; label: string; desc: string }> = [
   {
     mode: 'co-pilot',
-    label: 'Co-Pilot（默认）',
-    desc: '在三道不可外包人类检查点（选题品味 / 数据图表核查 / 核心贡献边界）暂停确认，其余常规步骤自动推进。',
+    label: 'Co-Pilot',
+    desc: '默认模式：在三道不可外包人类检查点（选题品味 / 数据图表核查 / 核心贡献边界）暂停确认，其余常规步骤自动推进。',
   },
   {
     mode: 'gate-auto',
-    label: 'Gate-Auto（过夜自动）',
-    desc: '自动串联写作与多轮审修；触发 4 类 SmartPause 熔断（连修≥2次失败 / 核心主张证伪 / 审稿停滞≥2轮 / 预算触顶）自动挂起唤醒研究者。',
+    label: 'Gate-Auto',
+    desc: '过夜自动：自动串联写作与多轮审修；触发 4 类 SmartPause 熔断（连修≥2次失败 / 核心主张证伪 / 审稿停滞≥2轮 / 预算触顶）自动挂起唤醒。',
   },
   {
     mode: 'step-by-step',
-    label: 'Step-by-Step（逐段精雕）',
-    desc: '每完成任意单个工作流步骤即暂停，等待研究者人工审阅与批注后再推进下一步。',
+    label: 'Step-by-Step',
+    desc: '逐段精雕：每完成任意单个工作流步骤即暂停，等待人工审阅与批注后再推进下一步。',
   },
 ]
 
@@ -48,9 +51,10 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
   const [hitlBusy, setHitlBusy] = useState(false)
   const [hitlNotice, setHitlNotice] = useState('')
   const [hitlError, setHitlError] = useState('')
+  const [activeTab, setActiveTab] = useState<DrawerTab>(null)
+  const [runCount, setRunCount] = useState(0)
 
   // Blackboard state
-  const [bbOpen, setBbOpen] = useState(false)
   const [bb, setBb] = useState<ManuscriptBlackboard>({ notation_table: [], locked_terms: [], canonical_metrics: [] })
   const [bbSha, setBbSha] = useState('')
   const [bbBusy, setBbBusy] = useState(false)
@@ -63,25 +67,57 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
   const [newMetricVal, setNewMetricVal] = useState('')
 
   // Revision tickets & Lessons state
-  const [ticketsOpen, setTicketsOpen] = useState(false)
   const [tickets, setTickets] = useState<RevisionTicket[]>([])
-  const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessons, setLessons] = useState<LessonEntry[]>([])
   const [allowedSkills, setAllowedSkills] = useState<string[]>([])
   const [promoteSkill, setPromoteSkill] = useState('section-drafting')
   const [promoteBusy, setPromoteBusy] = useState(false)
   const [promoteMsg, setPromoteMsg] = useState('')
 
+  // Load lightweight summary counts + HITL mode on mount and refresh periodically while visible
   useEffect(() => {
     const controller = new AbortController()
-    void getProjectHITLMode(projectId, controller.signal)
+    const sig = controller.signal
+    const refreshSummary = () => {
+      if (sig.aborted || document.hidden) return
+      void listExecutorRuns(projectId, 20, sig)
+        .then((res) => { if (!sig.aborted) setRunCount(res.items?.length ?? 0) })
+        .catch(() => {})
+      void listProjectRevisionTickets(projectId, undefined, sig)
+        .then((res) => { if (!sig.aborted) setTickets(res.items ?? []) })
+        .catch(() => {})
+      void getProjectLessons(projectId, sig)
+        .then((res) => {
+          if (!sig.aborted) {
+            setLessons(res.entries ?? [])
+            setAllowedSkills(res.allowedSkills ?? [])
+            if (res.allowedSkills?.length && !res.allowedSkills.includes(promoteSkill)) {
+              setPromoteSkill(res.allowedSkills[0])
+            }
+          }
+        })
+        .catch(() => {})
+    }
+    void getProjectHITLMode(projectId, sig)
+      .then((res) => { if (!sig.aborted) setHitlMode(res.hitlMode) })
+      .catch(() => {})
+    void getProjectBlackboard(projectId, sig)
       .then((res) => {
-        if (!controller.signal.aborted) setHitlMode(res.hitlMode)
+        if (!sig.aborted) {
+          setBb(res.blackboard)
+          setBbSha(res.sha256)
+        }
       })
-      .catch(() => {
-        // Legacy server without v1.2 executor bridge: keep default gracefully.
-      })
-    return () => controller.abort()
+      .catch(() => {})
+    refreshSummary()
+    const timer = window.setInterval(refreshSummary, 8_000)
+    const onFocus = () => refreshSummary()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+      controller.abort()
+    }
   }, [projectId])
 
   const loadBlackboard = useCallback(async (signal?: AbortSignal) => {
@@ -91,45 +127,38 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
         setBb(res.blackboard)
         setBbSha(res.sha256)
       }
-    } catch {
-      // Ignore if unavailable.
-    }
+    } catch { /* ignore */ }
   }, [projectId])
 
   useEffect(() => {
-    if (!bbOpen) return
-    const controller = new AbortController()
-    void loadBlackboard(controller.signal)
-    return () => controller.abort()
-  }, [bbOpen, loadBlackboard])
-
-  useEffect(() => {
-    if (!ticketsOpen) return
-    const controller = new AbortController()
-    void listProjectRevisionTickets(projectId, undefined, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setTickets(res.items ?? [])
-      })
-      .catch(() => {})
-    return () => controller.abort()
-  }, [ticketsOpen, projectId])
-
-  useEffect(() => {
-    if (!lessonsOpen) return
-    const controller = new AbortController()
-    void getProjectLessons(projectId, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          setLessons(res.entries ?? [])
-          setAllowedSkills(res.allowedSkills ?? [])
-          if (res.allowedSkills?.length && !res.allowedSkills.includes(promoteSkill)) {
-            setPromoteSkill(res.allowedSkills[0])
+    if (activeTab === 'blackboard') {
+      const controller = new AbortController()
+      void loadBlackboard(controller.signal)
+      return () => controller.abort()
+    }
+    if (activeTab === 'tickets') {
+      const controller = new AbortController()
+      void listProjectRevisionTickets(projectId, undefined, controller.signal)
+        .then((res) => { if (!controller.signal.aborted) setTickets(res.items ?? []) })
+        .catch(() => {})
+      return () => controller.abort()
+    }
+    if (activeTab === 'lessons') {
+      const controller = new AbortController()
+      void getProjectLessons(projectId, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setLessons(res.entries ?? [])
+            setAllowedSkills(res.allowedSkills ?? [])
+            if (res.allowedSkills?.length && !res.allowedSkills.includes(promoteSkill)) {
+              setPromoteSkill(res.allowedSkills[0])
+            }
           }
-        }
-      })
-      .catch(() => {})
-    return () => controller.abort()
-  }, [lessonsOpen, projectId, promoteSkill])
+        })
+        .catch(() => {})
+      return () => controller.abort()
+    }
+  }, [activeTab, projectId, loadBlackboard, promoteSkill])
 
   async function handleSelectHITL(mode: HITLMode) {
     if (mode === hitlMode || hitlBusy) return
@@ -139,7 +168,8 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
     try {
       const res = await setProjectHITLMode(projectId, mode)
       setHitlMode(res.hitlMode)
-      setHitlNotice(`已切换人机协同档位为「${HITL_OPTIONS.find((o) => o.mode === res.hitlMode)?.label ?? res.hitlMode}」。`)
+      const matched = HITL_OPTIONS.find((o) => o.mode === res.hitlMode)
+      setHitlNotice(`已切换协同档位：${matched?.label ?? res.hitlMode}（${matched?.desc ?? ''}）`)
     } catch (cause) {
       setHitlError(errorMessage(cause))
     } finally {
@@ -218,16 +248,12 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
     }
   }
 
-  const activeHITL = HITL_OPTIONS.find((o) => o.mode === hitlMode) ?? HITL_OPTIONS[0]
+  const bbCount = bb.notation_table.length + bb.locked_terms.length + bb.canonical_metrics.length
+  const toggleTab = (tab: Exclude<DrawerTab, null>) => setActiveTab((cur) => (cur === tab ? null : tab))
 
   return (
-    <section className="executor-project-panel" aria-label="项目执行控制与质量门禁">
-      {/* 1. Three-tier HITL Autonomy Switcher (§5.6) */}
-      <div className="executor-project-top">
-        <div>
-          <strong style={{ fontSize: '0.88rem' }}>人机协同自治档位（HITL & SmartPause）</strong>
-          <p className="model-connection-note" style={{ margin: '0.15rem 0 0' }}>{activeHITL.desc}</p>
-        </div>
+    <section className="executor-compact-panel" aria-label="项目执行控制与质量门禁">
+      <div className="executor-compact-bar">
         <div className="hitl-mode-switcher" role="group" aria-label="选择人机协同模式">
           {HITL_OPTIONS.map((opt) => (
             <button
@@ -236,25 +262,61 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
               className={`hitl-mode-btn${hitlMode === opt.mode ? ' active' : ''}`}
               aria-pressed={hitlMode === opt.mode}
               disabled={hitlBusy}
+              title={opt.desc}
               onClick={() => void handleSelectHITL(opt.mode)}
             >
               {opt.label}
             </button>
           ))}
         </div>
+
+        <div className="executor-chip-group" role="group" aria-label="按需展开审计与约束面板">
+          <button
+            type="button"
+            className={`executor-chip${activeTab === 'trace' ? ' active' : ''}`}
+            aria-expanded={activeTab === 'trace'}
+            onClick={() => toggleTab('trace')}
+          >
+            执行轨迹 ({runCount})
+          </button>
+          <button
+            type="button"
+            className={`executor-chip${activeTab === 'blackboard' ? ' active' : ''}`}
+            aria-expanded={activeTab === 'blackboard'}
+            onClick={() => toggleTab('blackboard')}
+          >
+            全稿黑板 ({bbCount})
+          </button>
+          <button
+            type="button"
+            className={`executor-chip${activeTab === 'tickets' ? ' active' : ''}`}
+            aria-expanded={activeTab === 'tickets'}
+            onClick={() => toggleTab('tickets')}
+          >
+            审稿工单 ({tickets.length})
+          </button>
+          <button
+            type="button"
+            className={`executor-chip${activeTab === 'lessons' ? ' active' : ''}`}
+            aria-expanded={activeTab === 'lessons'}
+            onClick={() => toggleTab('lessons')}
+          >
+            避坑经验 ({lessons.length})
+          </button>
+        </div>
       </div>
-      {hitlNotice && <p className="model-config-saved" role="status">{hitlNotice}</p>}
-      {hitlError && <p className="form-error" role="alert">{hitlError}</p>}
 
-      {/* 2. Collapsible Live CLI Execution Trace Drawer */}
-      <ExecutorTraceDrawer projectId={projectId} />
+      {hitlNotice && <p className="model-config-saved" role="status" style={{ margin: 0, fontSize: '0.78rem' }}>{hitlNotice}</p>}
+      {hitlError && <p className="form-error" role="alert" style={{ margin: 0, fontSize: '0.78rem' }}>{hitlError}</p>}
 
-      {/* 3. Shared Manuscript Blackboard (.provena/MANUSCRIPT_BLACKBOARD.json) */}
-      <details className="executor-subdetails" open={bbOpen} onToggle={(e) => setBbOpen(e.currentTarget.open)}>
-        <summary>
-          全稿一致性黑板（符号表 {bb.notation_table.length} · 锁定术语 {bb.locked_terms.length} · 核心真值 {bb.canonical_metrics.length}）
-        </summary>
-        <div className="executor-subdetails-body">
+      {activeTab === 'trace' && (
+        <div className="executor-drawer-body">
+          <ExecutorTraceDrawer projectId={projectId} embedded onCountChange={setRunCount} />
+        </div>
+      )}
+
+      {activeTab === 'blackboard' && (
+        <div className="executor-drawer-body">
           <p className="model-connection-note" style={{ margin: 0 }}>
             每次分节写作与审修前自动投射到沙箱 <code>.provena/MANUSCRIPT_BLACKBOARD.json</code>，出沙箱后由 <code>check_manuscript.py --blackboard</code> 强制核对跨节漂移。
             {bbSha && <> 当前摘要：<code>{bbSha.slice(0, 12)}</code></>}
@@ -337,12 +399,10 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
             </div>
           </div>
         </div>
-      </details>
+      )}
 
-      {/* 4. FAROS Revision Tickets */}
-      <details className="executor-subdetails" open={ticketsOpen} onToggle={(e) => setTicketsOpen(e.currentTarget.open)}>
-        <summary>FAROS 审稿编译工单（{tickets.length} 条）</summary>
-        <div className="executor-subdetails-body">
+      {activeTab === 'tickets' && (
+        <div className="executor-drawer-body">
           {tickets.length === 0 ? (
             <p className="model-connection-note" style={{ margin: 0 }}>
               暂无编译工单。完成一次盲审或多轮审稿后，系统会自动将原始审稿意见归类为 <code>prose_only</code> / <code>rerun_experiment</code> / <code>update_contract_ledger</code>，防行文改稿捏造实验数据。
@@ -368,12 +428,10 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
             </ul>
           )}
         </div>
-      </details>
+      )}
 
-      {/* 5. Lessons-Learned Human Promotion (§4.5 anti-poisoning) */}
-      <details className="executor-subdetails" open={lessonsOpen} onToggle={(e) => setLessonsOpen(e.currentTarget.open)}>
-        <summary>项目避坑经验与人工晋升（{lessons.length} 条 · 防全局规则投毒）</summary>
-        <div className="executor-subdetails-body">
+      {activeTab === 'lessons' && (
+        <div className="executor-drawer-body">
           <div className="ccswitch-actions" style={{ alignItems: 'center' }}>
             <span className="model-connection-note">晋升目标 Skill：</span>
             <select value={promoteSkill} onChange={(e) => setPromoteSkill(e.target.value)} style={{ fontSize: '0.78rem', padding: '0.25rem 0.45rem' }}>
@@ -410,7 +468,7 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
             ))
           )}
         </div>
-      </details>
+      )}
     </section>
   )
 }

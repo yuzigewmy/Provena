@@ -88,10 +88,25 @@ else
   npm --prefix "$STAGE_TMP/codex" install --no-audit --no-fund --ignore-scripts "@openai/codex@${CODEX_CLI_VERSION:-latest}"
   NATIVE_CODEX="$(find "$STAGE_TMP/codex/node_modules/@openai" -type f -name 'codex' 2>/dev/null | head -n1 || true)"
   if [[ -n "$NATIVE_CODEX" && -f "$NATIVE_CODEX" ]]; then
-    rm -rf "$RUNTIME_DIR/codex-cli/node_modules" "$RUNTIME_DIR/codex-cli/package.json" "$RUNTIME_DIR/codex-cli/package-lock.json"
-    cp -f "$NATIVE_CODEX" "$RUNTIME_DIR/codex-cli/codex"
-    chmod +x "$RUNTIME_DIR/codex-cli/codex"
-    CODEX_REL="codex-cli/codex"
+    # Preserve the full vendor triple layout (bin/codex, bin/codex-code-mode-host, codex-path/rg, codex-package.json)
+    # so codex-cli's built-in file/shell tool host starts cleanly without any external dependencies.
+    VENDOR_TRIPLE_DIR="$(cd "$(dirname "$NATIVE_CODEX")/.." && pwd)"
+    rm -rf "$RUNTIME_DIR/codex-cli"
+    mkdir -p "$RUNTIME_DIR/codex-cli/bin"
+    cp -f "$NATIVE_CODEX" "$RUNTIME_DIR/codex-cli/bin/codex"
+    chmod +x "$RUNTIME_DIR/codex-cli/bin/codex"
+    if [[ -f "$VENDOR_TRIPLE_DIR/bin/codex-code-mode-host" ]]; then
+      cp -f "$VENDOR_TRIPLE_DIR/bin/codex-code-mode-host" "$RUNTIME_DIR/codex-cli/bin/codex-code-mode-host"
+      chmod +x "$RUNTIME_DIR/codex-cli/bin/codex-code-mode-host"
+    fi
+    if [[ -d "$VENDOR_TRIPLE_DIR/codex-path" ]]; then
+      cp -Rf "$VENDOR_TRIPLE_DIR/codex-path" "$RUNTIME_DIR/codex-cli/codex-path"
+      chmod +x "$RUNTIME_DIR/codex-cli/codex-path/"* 2>/dev/null || true
+    fi
+    if [[ -f "$VENDOR_TRIPLE_DIR/codex-package.json" ]]; then
+      cp -f "$VENDOR_TRIPLE_DIR/codex-package.json" "$RUNTIME_DIR/codex-cli/codex-package.json"
+    fi
+    CODEX_REL="codex-cli/bin/codex"
   elif [[ -f "$STAGE_TMP/codex/node_modules/@openai/codex/bin/codex.js" ]]; then
     rm -rf "$RUNTIME_DIR/codex-cli/node_modules"
     cp -Rf "$STAGE_TMP/codex/." "$RUNTIME_DIR/codex-cli/"

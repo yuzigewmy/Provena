@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -14,6 +15,7 @@ type selectionEdits struct {
 	store     *Store
 	model     *inference.Client
 	editModel modelSnapshot
+	bridge    *ExecutorBridge
 }
 
 func (api selectionEdits) register(mux *http.ServeMux) {
@@ -50,12 +52,21 @@ func (api selectionEdits) create(w http.ResponseWriter, r *http.Request) {
 		writeSelectionEditError(w, err)
 		return
 	}
-	edit, created, err := api.store.queueSelectionEdit(ctx, projectID, doc, input, api.editModel)
+	effEditModel := api.editModel
+	bridgeReady := api.bridge != nil && api.bridge.HasConfiguredRoute(ctx, projectID, executor.RoleSelectionEdit)
+	if effEditModel.Model == "" && bridgeReady {
+		if _, _, m, ok := api.bridge.ResolveRoleModel(ctx, projectID, executor.RoleSelectionEdit); ok && m != "" {
+			effEditModel = modelSnapshot{Model: m}
+		} else {
+			effEditModel = modelSnapshot{Model: "cli-selection-edit"}
+		}
+	}
+	edit, created, err := api.store.queueSelectionEdit(ctx, projectID, doc, input, effEditModel)
 	if err != nil {
 		writeSelectionEditError(w, err)
 		return
 	}
-	if edit.Status == taskQueued && api.model != nil {
+	if edit.Status == taskQueued && (api.model != nil || bridgeReady) {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK
@@ -81,7 +92,8 @@ func (api selectionEdits) apply(w http.ResponseWriter, r *http.Request) {
 		writeSelectionEditError(w, err)
 		return
 	}
-	if api.model != nil {
+	bridgeReady := api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), projectID, executor.RoleSelectionEdit)
+	if api.model != nil || bridgeReady {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	writeJSON(w, http.StatusOK, doc)
