@@ -26,16 +26,31 @@ const (
 )
 
 type taskWorkers struct {
-	mu      sync.Mutex
-	active  map[string]*taskWorker
-	closing bool
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	active       map[string]*taskWorker
+	managed      bool
+	currentModel *inference.Client
+	closing      bool
+	wg           sync.WaitGroup
 }
 
 type taskWorker struct {
 	taskID string
 	stop   context.CancelFunc
 	model  *inference.Client
+}
+
+// setRuntimeModel updates the authoritative runtime model managed by NewDynamicHandler
+// and propagates it to all active per-project task workers.
+func (s *Store) setRuntimeModel(model *inference.Client) {
+	workers := &s.tasks
+	workers.mu.Lock()
+	workers.managed = true
+	workers.currentModel = model
+	for _, worker := range workers.active {
+		worker.model = model
+	}
+	workers.mu.Unlock()
 }
 
 func (s *Store) kickTaskQueue(projectID string, model *inference.Client) {
@@ -45,14 +60,20 @@ func (s *Store) kickTaskQueue(projectID string, model *inference.Client) {
 	if workers.closing {
 		return
 	}
+	effectiveModel := model
+	if workers.managed {
+		effectiveModel = workers.currentModel
+	}
 	if existing := workers.active[projectID]; existing != nil {
-		existing.model = model
+		if !workers.managed && existing.model == nil {
+			existing.model = effectiveModel
+		}
 		return
 	}
 	if workers.active == nil {
 		workers.active = make(map[string]*taskWorker)
 	}
-	worker := &taskWorker{model: model}
+	worker := &taskWorker{model: effectiveModel}
 	workers.active[projectID] = worker
 	workers.wg.Add(1)
 	go s.drainTaskQueue(projectID, worker)
@@ -69,6 +90,9 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			return
 		}
 		model := worker.model
+		if workers.managed {
+			model = workers.currentModel
+		}
 		// Hold the lock through the claim so cancellation can always find
 		// the new context and a concurrent confirmation cannot lose its wakeup.
 		claimCtx, stopClaim := context.WithTimeout(context.Background(), taskDBLimit)

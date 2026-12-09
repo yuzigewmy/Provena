@@ -281,6 +281,10 @@ func (api researchTasks) artifact(w http.ResponseWriter, r *http.Request) {
 			writeImageGenerationError(w, err)
 			return
 		}
+		if generation.Material == nil {
+			writeError(w, http.StatusNotFound, "MATERIAL_DELETED", "该生图任务关联的图片已从资料库删除。")
+			return
+		}
 		w.Header().Set("X-Source-SHA256", generation.Material.SHA256)
 		api.store.serveMaterial(w, r, *generation.Material)
 		return

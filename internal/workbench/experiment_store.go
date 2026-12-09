@@ -439,7 +439,15 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 		if current.RunID != "" && current.Status != workflowDone && current.Status != taskCancelled && current.Status != workflowImported {
 			return WorkflowRun{}, false, errWorkflowState
 		}
-		current = WorkflowRun{RunID: rand.Text(), WorkflowKey: key, rangeEnd: end}
+		startCfg := parseWorkflowRunConfig(runOptions)
+		startStep := 0
+		for startStep < len(stages) && slices.Contains(startCfg.SkippedSteps, stages[startStep].key) {
+			startStep++
+		}
+		if startStep >= len(stages) || (end != workflowThroughLast && startStep > end) {
+			return WorkflowRun{}, false, errWorkflowRange
+		}
+		current = WorkflowRun{RunID: rand.Text(), WorkflowKey: key, step: startStep, rangeStart: startStep, rangeEnd: end}
 	case workflowPause:
 		if current.Status != taskQueued && current.Status != taskRunning {
 			return WorkflowRun{}, false, errWorkflowState
@@ -551,10 +559,10 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 			evidence = string(snapshot)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workflow_runs
-			(run_id, project_id, status, checkpoints, created_at, workflow_key, evidence_json, target_paper_count, options_json,
-			 range_end, range_source_turn_id, model_id, model_name, reasoning_effort, model_connection, step_models_json, project_title)
-			VALUES (?, ?, 'QUEUED', ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`, current.RunID, projectID, checkpoints,
-			time.Now().UTC().Format(createdAtLayout), key, evidence, target, options, current.rangeEnd, req.sourceTurnID,
+			(run_id, project_id, status, step_no, checkpoints, created_at, workflow_key, evidence_json, target_paper_count, options_json,
+			 range_start, range_end, range_source_turn_id, model_id, model_name, reasoning_effort, model_connection, step_models_json, project_title)
+			VALUES (?, ?, 'QUEUED', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`, current.RunID, projectID, current.step, checkpoints,
+			time.Now().UTC().Format(createdAtLayout), key, evidence, target, options, current.rangeStart, current.rangeEnd, req.sourceTurnID,
 			modelID, model.Model, model.ReasoningEffort, model.connection, string(stepModelsJSON), title); err != nil {
 			return WorkflowRun{}, false, err
 		}

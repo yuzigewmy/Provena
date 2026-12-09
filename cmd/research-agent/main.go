@@ -120,14 +120,15 @@ func run(address, dataDir, webDir string) error {
 	if err := store.ResumeQueuedTasks(context.Background(), model); err != nil {
 		return err
 	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	server := &http.Server{
 		Handler:           handler,
+		BaseContext:       func(net.Listener) context.Context { return sigCtx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	serveDone := make(chan struct{})
 	shutdownDone := make(chan struct{})
 	go func() {

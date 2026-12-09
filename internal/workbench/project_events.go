@@ -93,10 +93,17 @@ func appendProjectEvent(ctx context.Context, txOrDB projectEventExec, projectID,
 }
 
 func (s *Store) readProjectEventsSnapshot(ctx context.Context, projectID string, after int64, limit int) (ProjectEventsSnapshot, error) {
-	if _, err := s.getProject(ctx, projectID); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return ProjectEventsSnapshot{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, kind, entity_id, summary, payload_json, created_at
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM projects WHERE project_id = ?`, projectID).Scan(&exists); err != nil {
+		return ProjectEventsSnapshot{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT seq, kind, entity_id, summary, payload_json, created_at
 		FROM project_events
 		WHERE project_id = ? AND seq > ?
 		ORDER BY seq ASC
@@ -127,7 +134,7 @@ func (s *Store) readProjectEventsSnapshot(ctx context.Context, projectID string,
 	if len(items) > 0 {
 		latestSeq = items[len(items)-1].Seq
 	} else {
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM project_events WHERE project_id = ?`, projectID).Scan(&latestSeq); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM project_events WHERE project_id = ?`, projectID).Scan(&latestSeq); err != nil {
 			return ProjectEventsSnapshot{}, err
 		}
 	}

@@ -18,7 +18,8 @@ func workflowStepDeps(workflowKey string) map[string][]string {
 		}
 	case experimentWorkflow:
 		return map[string][]string{
-			"plan": {"scope"},
+			"plan":      {"scope"},
+			"checklist": {"scope"},
 		}
 	case reviewWorkflow:
 		return map[string][]string{
@@ -41,13 +42,13 @@ func workflowStepDeps(workflowKey string) map[string][]string {
 			"outline":    {"sources"},
 			"manuscript": {"outline"},
 			"defense":    {"outline"},
-			"check":      {"manuscript"},
+			"check":      {"manuscript", "defense"},
 		}
 	case proposalWorkflow:
 		deps := map[string][]string{
 			"outline": {"sources"},
 			"defense": {"outline"},
-			"check":   {"manuscript"},
+			"check":   {"manuscript", "defense"},
 		}
 		sectionKeys := make([]string, 0, len(proposalSections))
 		for _, sec := range proposalSections {

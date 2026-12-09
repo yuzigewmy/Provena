@@ -255,8 +255,16 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 				WHERE fr.project_id = t.project_id AND fr.task_id = t.task_id
 				  AND fr.applied_version_id IN (`+verSubquery+`)
 			)
+			OR (
+				json_valid(t.inputs_json)
+				AND EXISTS (
+					SELECT 1 FROM json_each(t.inputs_json) AS inp
+					WHERE json_extract(inp.value, '$.versionId') IN (`+verSubquery+`)
+				)
+			)
 		  )`,
 		projectID,
+		projectID, filePath,
 		projectID, filePath,
 		projectID, filePath,
 		projectID, filePath,
@@ -270,6 +278,37 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 		return err
 	}
 	if activeCount > 0 {
+		return errWorkspaceFileBusy
+	}
+
+	var activeScripts int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM script_runs
+		WHERE project_id = ? AND status IN ('QUEUED', 'RUNNING', 'CANCELLING')
+		  AND (script_version_id IN (`+verSubquery+`) OR input_version_id IN (`+verSubquery+`))`,
+		projectID, projectID, filePath, projectID, filePath,
+	).Scan(&activeScripts); err != nil {
+		return err
+	}
+	if activeScripts > 0 {
+		return errWorkspaceFileBusy
+	}
+
+	var activeRemote int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM remote_comparisons rc
+		JOIN tasks t ON t.project_id = rc.project_id AND t.task_id = rc.task_id
+		WHERE rc.project_id = ? AND rc.status IN ('PENDING', 'RUNNING', 'CANCELLING')
+		  AND json_valid(t.inputs_json)
+		  AND EXISTS (
+			SELECT 1 FROM json_each(t.inputs_json) AS inp
+			WHERE json_extract(inp.value, '$.versionId') IN (`+verSubquery+`)
+		  )`,
+		projectID, projectID, filePath,
+	).Scan(&activeRemote); err != nil {
+		return err
+	}
+	if activeRemote > 0 {
 		return errWorkspaceFileBusy
 	}
 

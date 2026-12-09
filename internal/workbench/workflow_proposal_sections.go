@@ -97,8 +97,61 @@ func checkedWorkflowSection(markdown, title string, sources []reviewSource) (tas
 	return taskResult{markdown: "## " + title + "\n\n" + body + "\n"}, nil
 }
 
+func isProposalSectionKey(key string) bool {
+	for _, sec := range proposalSections {
+		if sec.key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) currentProposalSections(ctx context.Context, projectID, runID string, before int) ([]string, error) {
-	return s.workflowSectionBodies(ctx, projectID, runID, firstProposalSection, min(before, firstProposalSection+len(proposalSections)))
+	var workflowKey, optionsJSON string
+	if err := s.db.QueryRowContext(ctx, `SELECT workflow_key, options_json FROM workflow_runs WHERE project_id = ? AND run_id = ?`,
+		projectID, runID).Scan(&workflowKey, &optionsJSON); err != nil {
+		return nil, err
+	}
+	stages := workflowStagesForRun(workflowKey, optionsJSON)
+	wantedSteps := make([]int, 0, len(proposalSections))
+	for idx, st := range stages {
+		if idx >= before {
+			break
+		}
+		if isProposalSectionKey(st.key) {
+			wantedSteps = append(wantedSteps, idx)
+		}
+	}
+	if len(wantedSteps) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT workflow_step, markdown FROM tasks WHERE project_id = ? AND workflow_run_id = ?
+		AND status = 'SUCCEEDED' AND workflow_superseded = 0`, projectID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byStep := make(map[int]string, len(wantedSteps))
+	for rows.Next() {
+		var step int
+		var markdown string
+		if err := rows.Scan(&step, &markdown); err != nil {
+			return nil, err
+		}
+		byStep[step] = markdown
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sections := make([]string, 0, len(wantedSteps))
+	for _, step := range wantedSteps {
+		md, ok := byStep[step]
+		if !ok {
+			return nil, sql.ErrNoRows
+		}
+		sections = append(sections, md)
+	}
+	return sections, nil
 }
 
 func (s *Store) workflowSectionBodies(ctx context.Context, projectID, runID string, first, end int) ([]string, error) {
@@ -130,6 +183,9 @@ func (s *Store) assembleProposal(ctx context.Context, project Project, task Task
 	sections, err := s.currentProposalSections(ctx, project.ProjectID, task.workflowRunID, task.workflowStep)
 	if err != nil {
 		return taskResult{}, err
+	}
+	if len(sections) != len(proposalSections) {
+		return taskResult{}, sql.ErrNoRows
 	}
 	var manuscript strings.Builder
 	fmt.Fprintf(&manuscript, "# %s：开题报告\n\n", strings.Join(strings.Fields(project.Title), " "))

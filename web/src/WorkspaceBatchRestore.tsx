@@ -87,7 +87,7 @@ export function WorkspaceBatchRestore({ projectId, onRestored }: {
   const selectedItems = entries.filter((entry) => entry.selected && entry.targetVersionId)
 
   async function runPreview() {
-    if (!selectedItems.length || busy) return
+    if (!selectedItems.length || activeReq.current) return
     const controller = new AbortController()
     activeReq.current = controller
     setBusy('preview')
@@ -104,13 +104,13 @@ export function WorkspaceBatchRestore({ projectId, onRestored }: {
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     } finally {
-      activeReq.current = null
+      if (activeReq.current === controller) activeReq.current = null
       if (!controller.signal.aborted) setBusy(null)
     }
   }
 
   async function runRestore() {
-    if (!preview.length || busy) return
+    if (!preview.length || activeReq.current) return
     const controller = new AbortController()
     activeReq.current = controller
     setBusy('restore')
@@ -134,14 +134,14 @@ export function WorkspaceBatchRestore({ projectId, onRestored }: {
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     } finally {
-      activeReq.current = null
+      if (activeReq.current === controller) activeReq.current = null
       if (!controller.signal.aborted) setBusy(null)
     }
   }
 
   async function rollbackToBeforeSnapshots(targetReceipt: BatchRestoreResult | null = receipt) {
     const rollbackOf = targetReceipt?.requestId || targetReceipt?.restoreId
-    if (!rollbackOf || !targetReceipt?.beforeSnapshots.length || targetReceipt.rolledBack || busy) return
+    if (!rollbackOf || !targetReceipt?.beforeSnapshots.length || targetReceipt.rolledBack || activeReq.current) return
     const controller = new AbortController()
     activeReq.current = controller
     setBusy('rollback')
@@ -158,7 +158,7 @@ export function WorkspaceBatchRestore({ projectId, onRestored }: {
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     } finally {
-      activeReq.current = null
+      if (activeReq.current === controller) activeReq.current = null
       if (!controller.signal.aborted) setBusy(null)
     }
   }

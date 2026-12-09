@@ -200,7 +200,20 @@ function VersionSelectionEdit({ projectId, versionId, selection, disabled, onApp
     }
   }, [canRead, editId, projectId, versionId])
 
-  useEffect(() => () => mutation.current?.abort(), [])
+  const applyingRef = useRef(false)
+  const onApplyingRef = useRef(onApplying)
+  onApplyingRef.current = onApplying
+
+  function releaseApplying() {
+    if (!applyingRef.current) return
+    applyingRef.current = false
+    onApplyingRef.current(false)
+  }
+
+  useEffect(() => () => {
+    mutation.current?.abort()
+    releaseApplying()
+  }, [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -240,6 +253,7 @@ function VersionSelectionEdit({ projectId, versionId, selection, disabled, onApp
     const controller = new AbortController()
     mutation.current = controller
     setPending('apply')
+    applyingRef.current = true
     onApplying(true)
     setActionError('')
     try {
@@ -254,8 +268,8 @@ function VersionSelectionEdit({ projectId, versionId, selection, disabled, onApp
       } else setActionError(errorMessage(error))
     } finally {
       mutation.current = null
+      releaseApplying()
       if (!controller.signal.aborted) {
-        onApplying(false)
         setPending(undefined)
       }
     }

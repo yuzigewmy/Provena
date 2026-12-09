@@ -63,6 +63,7 @@ func NewDynamicHandler(store *Store, webFS fs.FS, initialConfig HandlerConfig, i
 	}
 	d.config.OnModelConfigUpdate = d.updateModelConfig
 	d.config.OnModelDiscover = d.discoverModels
+	store.setRuntimeModel(initialConfig.Model)
 	d.current = NewHandler(store, webFS, d.config)
 	return d
 }
@@ -162,12 +163,7 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	d.config = nextConfig
 	d.apiKey = apiKey
 	d.current = NewHandler(d.store, d.webFS, nextConfig)
-
-	d.store.tasks.mu.Lock()
-	for _, worker := range d.store.tasks.active {
-		worker.model = nextModel
-	}
-	d.store.tasks.mu.Unlock()
+	d.store.setRuntimeModel(nextModel)
 	d.mu.Unlock()
 
 	if nextModel != nil {

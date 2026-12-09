@@ -22,6 +22,18 @@
   margin-block-start: 0.875rem;
 }
 
+.project-artifacts-bundle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+}
+
 .project-artifacts-filters,
 .project-artifacts-search-controls,
 .project-artifacts-list > li,

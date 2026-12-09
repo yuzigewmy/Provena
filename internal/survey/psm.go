@@ -168,7 +168,10 @@ func (a *psmAccumulator) finish() *PSM {
 	opp := psmIntersection(curve, func(pt PSMCurvePoint) float64 { return pt.TooCheap - pt.TooExpensive })
 	idp := psmIntersection(curve, func(pt PSMCurvePoint) float64 { return pt.Cheap - pt.Expensive })
 
-	if math.IsNaN(pmc) || math.IsNaN(pme) || math.IsNaN(opp) || math.IsNaN(idp) {
+	if math.IsNaN(pmc) || math.IsInf(pmc, 0) ||
+		math.IsNaN(pme) || math.IsInf(pme, 0) ||
+		math.IsNaN(opp) || math.IsInf(opp, 0) ||
+		math.IsNaN(idp) || math.IsInf(idp, 0) {
 		result.UnavailableReason = "OUT_OF_RANGE"
 		return result
 	}
@@ -206,7 +209,7 @@ func psmIntersection(curve []PSMCurvePoint, diff func(PSMCurvePoint) float64) fl
 		}
 	}
 	if firstZero != -1 {
-		return 0.5 * (curve[firstZero].Price + curve[lastZero].Price)
+		return curve[firstZero].Price + 0.5*(curve[lastZero].Price-curve[firstZero].Price)
 	}
 	for i := 0; i < len(curve)-1; i++ {
 		d0 := diff(curve[i])

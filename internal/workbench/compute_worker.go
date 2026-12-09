@@ -61,6 +61,8 @@ type ComputeWorker struct {
 	active     sync.WaitGroup
 	activeID   string
 	cancel     context.CancelFunc
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 }
 
 // OpenComputeWorker opens the node's separate job receipt database.
@@ -84,7 +86,15 @@ func OpenComputeWorker(directory, name, token string) (*ComputeWorker, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &ComputeWorker{db: db, name: name, credential: sha256.Sum256([]byte("Bearer " + token)), slot: make(chan struct{}, 1)}, nil
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	return &ComputeWorker{
+		db:         db,
+		name:       name,
+		credential: sha256.Sum256([]byte("Bearer " + token)),
+		slot:       make(chan struct{}, 1),
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+	}, nil
 }
 
 func initializeComputeWorker(db *sql.DB) error {
@@ -145,7 +155,11 @@ func (worker *ComputeWorker) Close() error {
 	worker.mu.Lock()
 	worker.closing = true
 	cancel := worker.cancel
+	baseCancel := worker.baseCancel
 	worker.mu.Unlock()
+	if baseCancel != nil {
+		baseCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -249,8 +263,18 @@ func (worker *ComputeWorker) submit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runCtx, cancel := context.WithTimeout(context.Background(), comparisonTimeout)
+	base := worker.baseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(base, comparisonTimeout)
 	worker.mu.Lock()
+	if worker.closing {
+		worker.mu.Unlock()
+		cancel()
+		writeError(w, http.StatusServiceUnavailable, "NODE_CLOSING", "计算节点正在关闭，请稍后重试。")
+		return
+	}
 	worker.activeID, worker.cancel = id, cancel
 	worker.mu.Unlock()
 	clearActive := func() {

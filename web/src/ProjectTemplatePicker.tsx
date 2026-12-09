@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { t, useLocale } from './i18n'
-import { isTemplateId, templates } from './projects'
+import { t, templateLabel, templateSummary, useLocale } from './i18n'
+import { isTemplateId } from './projects'
 import type { CreateProjectReviewOptions, TemplateId } from './projects'
 import type { ProjectTemplate, TemplateDefaults } from './projectTemplates'
 import { courseDisciplineLabels, courseMethodLabels, courseReportTypeLabels } from './workflow'
@@ -113,7 +113,9 @@ function TemplateSpecification({
   reviewDraft?: ReviewDraftOptions
   onReviewDraftChange?: (next: ReviewDraftOptions) => void
 }) {
+  const locale = useLocale()
   const { revision, summary, deliverables, steps } = template
+  const localizedSummary = templateSummary(locale, template.id, summary)
   const editableReview = template.id === 'automatic_review' && !!reviewDraft && !!onReviewDraftChange
   const settings = defaultSettings(template.defaults)
   const delivery = deliverables.length > 0 && <p className="workflow-note">交付物 · <bdi>{deliverables.join('、')}</bdi></p>
@@ -124,7 +126,7 @@ function TemplateSpecification({
   const defaultPrompt = template.defaults.reviewPrompt ?? ''
   return (
     <div style={{ display: 'grid', gap: '0.5rem' }}>
-      <p id={summaryId} className="workflow-note" dir="auto">{summary}</p>
+      <p id={summaryId} className="workflow-note" dir="auto">{localizedSummary}</p>
       {steps.length === 0 && delivery}
       {steps.length === 0 && settings.length === 0 && !editableReview ? (
         <p className="workflow-note">修订 <bdi>{revision}</bdi></p>
@@ -250,9 +252,9 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
   return (
     <div className="field template-gallery-section">
       <div className="template-gallery-bar">
-        <label htmlFor={id}>项目模板</label>
+        <label htmlFor={id}>{t(locale, 'details.template')}</label>
         {items.length > 0 && (
-          <div className="template-cat-pills" role="group" aria-label="模板分类">
+          <div className="template-cat-pills" role="group" aria-label={t(locale, 'details.template')}>
             {categories.map(([cat, label]) => (
               <button
                 key={cat}
@@ -280,14 +282,14 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
           if (isTemplateId(next) && items.some((item) => item.id === next)) onChange(next)
         }}
       >
-        {value === undefined && <option value="" disabled>暂无可选模板</option>}
-        {value !== undefined && !selected && <option value={value} disabled>{templates[value]}</option>}
-        {items.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+        {value === undefined && <option value="" disabled>{locale === 'en' ? 'No templates available' : '暂无可选模板'}</option>}
+        {value !== undefined && !selected && <option value={value} disabled>{templateLabel(locale, value)}</option>}
+        {items.map((item) => <option key={item.id} value={item.id}>{templateLabel(locale, item.id, item.label)}</option>)}
       </select>
 
       {/* Interactive visual template gallery */}
       {visibleItems.length > 0 && (
-        <div className="template-card-grid" role="group" aria-label="模板画廊">
+        <div className="template-card-grid" role="group" aria-label={t(locale, 'details.template')}>
           {visibleItems.map((item) => {
             const active = item.id === value
             const badgeText = item.steps.length > 0
@@ -303,10 +305,10 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
                 onClick={() => onChange(item.id)}
               >
                 <div className="template-card-top">
-                  <span className="template-card-title">{item.label}</span>
+                  <span className="template-card-title">{templateLabel(locale, item.id, item.label)}</span>
                   <span className={`badge ${active ? 'badge-primary' : ''}`}>{badgeText}</span>
                 </div>
-                <span className="template-card-desc" dir="auto">{item.summary}</span>
+                <span className="template-card-desc" dir="auto">{templateSummary(locale, item.id, item.summary)}</span>
               </button>
             )
           })}

@@ -9,8 +9,15 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+)
+
+const (
+	maxEvidenceNumberTokenLen = 128
+	maxEvidenceExponentAbs    = 999
+	maxEvidenceDecimalPlaces  = 128
 )
 
 var paperHeading = regexp.MustCompile(`^#{1,6}\s+(.+)$`)
@@ -212,17 +219,28 @@ func evidenceTokenMatchesMetric(token string, target *big.Rat) bool {
 	}
 	isPercent := strings.HasSuffix(token, "%")
 	raw := strings.TrimSuffix(token, "%")
-	cand, ok := new(big.Rat).SetString(raw)
-	if !ok {
+	if len(raw) == 0 || len(raw) > maxEvidenceNumberTokenLen {
 		return false
 	}
 	decimalPlaces := 0
 	mantissa := raw
 	if idx := strings.IndexAny(mantissa, "eE"); idx >= 0 {
+		expStr := mantissa[idx+1:]
+		exp, err := strconv.Atoi(expStr)
+		if err != nil || exp < -maxEvidenceExponentAbs || exp > maxEvidenceExponentAbs {
+			return false
+		}
 		mantissa = mantissa[:idx]
 	}
 	if dot := strings.IndexByte(mantissa, '.'); dot >= 0 {
 		decimalPlaces = len(mantissa) - dot - 1
+	}
+	if decimalPlaces > maxEvidenceDecimalPlaces {
+		return false
+	}
+	cand, ok := new(big.Rat).SetString(raw)
+	if !ok {
+		return false
 	}
 	if isPercent {
 		cand.Quo(cand, big.NewRat(100, 1))

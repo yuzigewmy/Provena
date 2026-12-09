@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { t, useLocale } from './i18n'
+import { startModeHelp, startModeLabel, t, useLocale } from './i18n'
 import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
 import type { ReviewDraftOptions } from './ProjectTemplatePicker'
-import { createProject, errorMessage, projectStartModeHelp, projectStartModeLabels } from './projects'
+import { createProject, errorMessage, projectStartModeLabels } from './projects'
 import type { CreateProject, Project, ProjectStartMode, TemplateId } from './projects'
 import type { ProjectTemplate } from './projectTemplates'
 
@@ -199,11 +199,11 @@ export function CreateProjectForm({ templateItems, onCreated }: {
               const value = event.currentTarget.value
               if (value === 'save_only' || value === 'start_workflow' || value === 'collaborate') setStartMode(value)
             }}>
-            {Object.entries(projectStartModeLabels)
-              .filter(([value]) => !requiresVerifiedSources || value !== 'start_workflow')
-              .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {(Object.keys(projectStartModeLabels) as ProjectStartMode[])
+              .filter((value) => !requiresVerifiedSources || value !== 'start_workflow')
+              .map((value) => <option key={value} value={value}>{startModeLabel(locale, value)}</option>)}
           </select>
-          <p className="workflow-note" id="project-start-mode-help">{projectStartModeHelp[effectiveStartMode]}</p>
+          <p className="workflow-note" id="project-start-mode-help">{startModeHelp(locale, effectiveStartMode)}</p>
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。
           </p>}

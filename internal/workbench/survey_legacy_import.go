@@ -28,6 +28,11 @@ import math
 import socket
 import sys
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", newline="\n", errors="replace")
+
 def _deny_network(*args, **kwargs):
     raise PermissionError("受限转换模式禁止网络访问")
 

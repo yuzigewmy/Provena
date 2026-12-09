@@ -11,9 +11,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
+
+const maxWordExportOutputBytes = 64 << 20
 
 //go:embed export_docx.py
 var workerScript string
@@ -86,11 +89,15 @@ func ExportWithOptions(ctx context.Context, pythonExecutable string, source stri
 		workerArgs = append(workerArgs, "--template", templatePath)
 	}
 	if hasMeta {
-		rawMeta, err := json.Marshal(opts.Meta)
+		payload, err := json.Marshal(struct {
+			Source string `json:"source"`
+			Meta   Meta   `json:"meta"`
+		}{Source: source, Meta: opts.Meta})
 		if err != nil {
 			return nil, fmt.Errorf("encode Word template metadata: %w", err)
 		}
-		workerArgs = append(workerArgs, "--meta-json", string(rawMeta))
+		workerArgs = append(workerArgs, "--stdin-json")
+		return exportDocument(ctx, pythonExecutable, bytes.NewReader(payload), workerArgs...)
 	}
 	return exportDocument(ctx, pythonExecutable, strings.NewReader(source), workerArgs...)
 }
@@ -163,20 +170,50 @@ func exportDocument(ctx context.Context, pythonExecutable string, input io.Reade
 		return nil, errors.New("Word export requires a configured Python executable")
 	}
 
+	// Stage the embedded worker script in a temporary directory instead of passing
+	// ~25 KiB of Python source on the command line (which can exceed Windows' 32 KiB limit).
+	tmpDir, err := os.MkdirTemp("", "research-wordexport-*")
+	if err != nil {
+		return nil, fmt.Errorf("create Word export temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	scriptPath := filepath.Join(tmpDir, "export_docx.py")
+	if err := os.WriteFile(scriptPath, []byte(workerScript), 0o600); err != nil {
+		return nil, fmt.Errorf("stage Word export script: %w", err)
+	}
+
 	// Isolated mode keeps the service's working directory and user site out
 	// of Python's import path while retaining the selected interpreter's venv.
-	args := append([]string{"-I", "-B", "-c", workerScript}, workerArgs...)
+	args := append([]string{"-I", "-B", scriptPath}, workerArgs...)
 	cmd := exec.CommandContext(ctx, pythonExecutable, args...)
 	cmd.Env = pythonEnvironment(os.Environ())
 	cmd.Stdin = input
 	cmd.Stderr = io.Discard
-	output, err := cmd.Output()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		return nil, fmt.Errorf("open Word export stdout: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start Word export: %w", err)
+	}
+	output, readErr := io.ReadAll(io.LimitReader(stdout, maxWordExportOutputBytes+1))
+	if int64(len(output)) > maxWordExportOutputBytes {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		return nil, errors.New("Word export output exceeded size limit")
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, fmt.Errorf("read Word export output: %w", readErr)
+	}
+	if waitErr != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if errors.As(waitErr, &exitErr) {
 			switch exitErr.ExitCode() {
 			case 3:
 				return nil, errors.New("Word export requires python-docx in the configured Python environment")
@@ -190,7 +227,7 @@ func exportDocument(ctx context.Context, pythonExecutable string, input io.Reade
 				return nil, errors.New("Word export received invalid preset or template metadata")
 			}
 		}
-		return nil, fmt.Errorf("export Word document: %w", err)
+		return nil, fmt.Errorf("export Word document: %w", waitErr)
 	}
 	if len(output) == 0 {
 		return nil, errors.New("Word export produced an empty document")

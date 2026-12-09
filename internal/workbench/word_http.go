@@ -112,6 +112,8 @@ func (s *Store) loadWordVariant(projectID, versionID, cacheKey string) (wordVari
 	if !validObjectDigest(cacheKey) {
 		return wordVariantRecord{}, nil, false
 	}
+	s.wordVariantMu.Lock()
+	defer s.wordVariantMu.Unlock()
 	dir := s.wordVariantDir()
 	metaRaw, err := os.ReadFile(filepath.Join(dir, cacheKey+".json"))
 	if err != nil {
@@ -135,6 +137,8 @@ func (s *Store) loadWordVariant(projectID, versionID, cacheKey string) (wordVari
 }
 
 func (s *Store) saveWordVariant(cacheKey string, rec wordVariantRecord, body []byte) error {
+	s.wordVariantMu.Lock()
+	defer s.wordVariantMu.Unlock()
 	dir := s.wordVariantDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -154,7 +158,13 @@ func (s *Store) saveWordVariant(cacheKey string, rec wordVariantRecord, body []b
 		if err := errors.Join(writeErr, closeErr); err != nil {
 			return err
 		}
-		return os.Rename(tmp.Name(), destination)
+		if err := os.Rename(tmp.Name(), destination); err != nil {
+			if rmErr := os.Remove(destination); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return err
+			}
+			return os.Rename(tmp.Name(), destination)
+		}
+		return nil
 	}
 	if err := writeFile(filepath.Join(dir, cacheKey+".docx"), body); err != nil {
 		return err
@@ -274,7 +284,7 @@ func (s *Store) handleWord(python string, generate bool) http.HandlerFunc {
 				writeMaterialError(w, "read Word template material", err)
 				return
 			}
-			if mat.Format != "word" && !strings.EqualFold(path.Ext(mat.Name), ".docx") {
+			if !strings.EqualFold(path.Ext(mat.Name), ".docx") {
 				writeError(w, http.StatusUnprocessableEntity, "FORMAT_UNSUPPORTED", "Word 模板资料须为项目内的 .docx 文件。")
 				return
 			}
@@ -348,6 +358,10 @@ func (s *Store) handleWord(python string, generate bool) http.HandlerFunc {
 			closeErr := errors.Join(srcFile.Close(), dstFile.Close())
 			if copyErr != nil || closeErr != nil {
 				writeStoreError(w, "copy Word template", errors.Join(copyErr, closeErr))
+				return
+			}
+			if err := validateOOXMLFile(templateCopyPath, 2048, 128<<20, true); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, "INVALID_TEMPLATE", wordexport.ErrInvalidTemplate.Error())
 				return
 			}
 		}

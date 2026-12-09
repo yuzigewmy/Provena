@@ -215,6 +215,9 @@ func countPDFPages(pdfBytes []byte) (int, error) {
 }
 
 func renderDocxToPDF(ctx context.Context, mode, resolved string, docxBytes []byte) ([]byte, error) {
+	if err := validateOOXMLArchive(docxBytes, 4096, 256<<20, false); err != nil {
+		return nil, err
+	}
 	renderCtx, cancel := context.WithTimeout(ctx, docxRenderTimeout)
 	defer cancel()
 
@@ -230,6 +233,7 @@ func renderDocxToPDF(ctx context.Context, mode, resolved string, docxBytes []byt
 		return nil, errors.New("无法写入待渲染的 DOCX 临时副本。")
 	}
 
+	baseEnv := safeSubprocessEnv(os.Environ())
 	var cmd *exec.Cmd
 	var expectedPDF string
 	switch mode {
@@ -240,6 +244,7 @@ func renderDocxToPDF(ctx context.Context, mode, resolved string, docxBytes []byt
 		}
 		profileArg := "-env:UserInstallation=" + (&url.URL{Scheme: "file", Path: profilePath}).String()
 		cmd = exec.CommandContext(renderCtx, resolved, profileArg, "--headless", "--convert-to", "pdf", "--outdir", tmpDir, inputPath)
+		cmd.Env = baseEnv
 		expectedPDF = filepath.Join(tmpDir, "input.pdf")
 	case "wps-com":
 		if runtime.GOOS != "windows" {
@@ -252,6 +257,7 @@ try {
     try { $app = New-Object -ComObject KWPS.Application } catch { $app = New-Object -ComObject Word.Application }
     $app.Visible = $false
     try { $app.DisplayAlerts = 0 } catch {}
+    try { $app.AutomationSecurity = 3 } catch {}
     $doc = $app.Documents.Open($env:RESEARCH_DOCX_IN, $false, $true)
     $doc.ExportAsFixedFormat($env:RESEARCH_DOCX_OUT, 17)
 } finally {
@@ -259,13 +265,14 @@ try {
     if ($app -ne $null) { try { $app.Quit() } catch {} }
 }`
 		cmd = exec.CommandContext(renderCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psScript)
-		cmd.Env = append(os.Environ(),
+		cmd.Env = append(baseEnv,
 			"RESEARCH_DOCX_IN="+inputPath,
 			"RESEARCH_DOCX_OUT="+outputPath,
 		)
 		expectedPDF = outputPath
 	default:
 		cmd = exec.CommandContext(renderCtx, resolved, inputPath, outputPath)
+		cmd.Env = baseEnv
 		expectedPDF = outputPath
 	}
 	cmd.Dir = tmpDir
