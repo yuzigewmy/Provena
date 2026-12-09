@@ -288,6 +288,7 @@ export interface WorkflowRun extends WorkflowRunSummary {
   stepOrder?: string[]
   maxStepRetries?: number
   evidenceTasks?: WorkflowEvidenceTask[]
+  templateParams?: Record<string, string>
   scope: { startStep: string; endStep: string }
   steps: WorkflowStep[]
 }
@@ -319,6 +320,7 @@ export interface StartWorkflowInput {
   stepOrder?: string[]
   maxStepRetries?: number
   evidenceTaskIds?: string[]
+  templateParams?: Record<string, string>
   throughStep?: string
 }
 
@@ -551,6 +553,8 @@ function isRun(value: unknown): value is WorkflowRun {
     && (run.stepOrder === undefined || (Array.isArray(run.stepOrder) && run.stepOrder.every((item) => typeof item === 'string')))
     && (run.maxStepRetries === undefined || (typeof run.maxStepRetries === 'number' && Number.isSafeInteger(run.maxStepRetries) && run.maxStepRetries >= 1))
     && (run.evidenceTasks === undefined || (Array.isArray(run.evidenceTasks) && run.evidenceTasks.every(isWorkflowEvidenceTask)))
+    && (run.templateParams === undefined || (typeof run.templateParams === 'object' && run.templateParams !== null && !Array.isArray(run.templateParams)
+      && Object.values(run.templateParams).every((item) => typeof item === 'string')))
     && isScope(run.scope, run.steps) && isRunSummary(run)
 }
 

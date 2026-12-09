@@ -118,6 +118,7 @@ type WorkflowRun struct {
 	StepOrder           []string               `json:"stepOrder,omitempty"`
 	MaxStepRetries      int                    `json:"maxStepRetries,omitempty"`
 	EvidenceTasks       []workflowEvidenceTask `json:"evidenceTasks,omitempty"`
+	TemplateParams      map[string]string      `json:"templateParams,omitempty"`
 	Model               string                 `json:"model,omitempty"`
 	ReasoningEffort     string                 `json:"reasoningEffort,omitempty"`
 	modelID             string
@@ -169,6 +170,7 @@ type workflowRequest struct {
 	StepOrder        []string          `json:"stepOrder"`
 	MaxStepRetries   int               `json:"maxStepRetries"`
 	EvidenceTaskIDs  []string          `json:"evidenceTaskIds"`
+	TemplateParams   map[string]string `json:"templateParams,omitempty"`
 	ModelID          string            `json:"modelId"`
 	StepModelIDs     map[string]string `json:"stepModelIds"`
 	sourceTurnID     string
@@ -244,6 +246,7 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 	run.StepOrder = runCfg.StepOrder
 	run.MaxStepRetries = runCfg.MaxStepRetries
 	run.EvidenceTasks = runCfg.EvidenceTasks
+	run.TemplateParams = runCfg.TemplateParams
 	if run.MaxStepRetries == 0 {
 		run.MaxStepRetries = defaultMaxStepRetries
 	}

@@ -230,15 +230,36 @@ function TemplateSpecification({
   )
 }
 
+const SCENARIO_HINTS: Partial<Record<TemplateId, string>> = {
+  freeform: '自由对话 / 灵活探索',
+  full_research: '从选题到成稿全包',
+  paper: '中英文通用期刊论文',
+  chinese_paper: '中文核心 / GB-T 7714',
+  humanities_paper: '人文社科 / 脚注思辨',
+  thesis: '本硕博学位长论文',
+  existing_materials: '把现有笔记/草稿拼成稿',
+  market_research: '调研报告 + 已打通互动问卷',
+  interactive_survey: '纯问卷发链接 + 回收分析',
+  math_modeling: '22 项数模赛事规则引擎',
+  big_data_contest: '特征工程 / 消融 / 竞赛报告',
+  automatic_review: '导入稿件多轮自动审修',
+  engineering_project: 'HTML/CSS/JS + SHA-256 预览',
+}
+
 export function ProjectTemplatePicker({ id, items, value, disabled, onChange, reviewDraft, onReviewDraftChange }: TemplatePickerProps) {
   const locale = useLocale()
   const [category, setCategory] = useState<TemplateCategory>('all')
+  const [query, setQuery] = useState('')
   const selected = items.find((item) => item.id === value)
   const summaryId = `${id}-summary`
 
-  const visibleItems = category === 'all'
-    ? items
-    : items.filter((item) => categoryMap[item.id] === category)
+  const needle = query.trim().toLowerCase()
+  const visibleItems = items.filter((item) => {
+    if (category !== 'all' && categoryMap[item.id] !== category) return false
+    if (!needle) return true
+    const hay = `${item.label} ${item.summary} ${SCENARIO_HINTS[item.id] ?? ''} ${item.id}`.toLowerCase()
+    return hay.includes(needle)
+  })
 
   const categories: ReadonlyArray<readonly [TemplateCategory, string]> = [
     ['all', t(locale, 'shell.templateCatAll')],
@@ -251,25 +272,38 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
   return (
     <div className="field template-gallery-section">
       <div className="template-gallery-bar">
-        <span id={id} className="template-gallery-title">{t(locale, 'details.template')}</span>
-        {items.length > 0 && (
-          <div className="template-cat-pills" role="group" aria-label={t(locale, 'details.template')}>
-            {categories.map(([cat, label]) => (
-              <button
-                key={cat}
-                type="button"
-                className="cat-pill"
-                aria-pressed={category === cat}
-                onClick={() => setCategory(cat)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
+        <span id={id} className="template-gallery-title">{t(locale, 'details.template')}（{visibleItems.length}/{items.length}）</span>
+        <div className="template-search-row">
+          <input
+            type="search"
+            className="template-search-input"
+            aria-label="搜索模板"
+            value={query}
+            placeholder="搜索 21 个模板（如：论文、数模、问卷、软著、专利…）"
+            onChange={(e) => setQuery(e.currentTarget.value)}
+          />
+          {items.length > 0 && (
+            <div className="template-cat-pills" role="group" aria-label={t(locale, 'details.template')}>
+              {categories.map(([cat, label]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className="cat-pill"
+                  aria-pressed={category === cat}
+                  onClick={() => setCategory(cat)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {items.length === 0 && <p className="workflow-note">{locale === 'en' ? 'No templates available' : '暂无可选模板'}</p>}
+      {items.length > 0 && visibleItems.length === 0 && (
+        <p className="workflow-note">没有匹配「{query}」的模板，试试清空搜索或切换全部分类。</p>
+      )}
       {items.length > 0 && value !== undefined && !selected && (
         <p className="workflow-note">{locale === 'en' ? `Current template: ${templateLabel(locale, value)}` : `当前模板：${templateLabel(locale, value)}`}</p>
       )}
@@ -300,6 +334,11 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
                   <span className="template-card-title">{templateLabel(locale, item.id, item.label)}</span>
                   <span className={`badge ${active ? 'badge-primary' : ''}`}>{badgeText}</span>
                 </div>
+                {SCENARIO_HINTS[item.id] && (
+                  <span className="workflow-note" style={{ fontSize: '0.73rem', color: 'var(--primary-text, var(--accent))' }}>
+                    {SCENARIO_HINTS[item.id]}
+                  </span>
+                )}
                 <span className="template-card-desc" dir="auto">{templateSummary(locale, item.id, item.summary)}</span>
               </button>
             )

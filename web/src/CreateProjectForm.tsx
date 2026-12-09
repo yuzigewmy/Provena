@@ -26,6 +26,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
 }) {
   const locale = useLocale()
   const [title, setTitle] = useState('')
+  const [goal, setGoal] = useState('')
   const [preferredTemplate, setTemplate] = useState<TemplateId>('freeform')
   const [startMode, setStartMode] = useState<ProjectStartMode>('save_only')
   const [preferredContestId, setContestId] = useState('')
@@ -94,7 +95,9 @@ export function CreateProjectForm({ templateItems, onCreated }: {
       payloadReviewOptions = normalized
     }
     // The same payload can be retried if the server stored it before the response was lost.
+    const trimmedGoal = goal.trim() || undefined
     const input: CreateProject = previous?.title === trimmed
+      && previous.goal === trimmedGoal
       && previous.templateId === template
       && previous.startMode === payloadStartMode
       && previous.workflowOptions?.contestId === payloadWorkflowOptions?.contestId
@@ -105,6 +108,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
       : {
           requestId: newRequestId(),
           title: trimmed,
+          goal: trimmedGoal,
           templateId: template,
           startMode: payloadStartMode,
           workflowOptions: payloadWorkflowOptions,
@@ -121,6 +125,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
       }
       attempt.current = null
       setTitle('')
+      setGoal('')
       setTemplate('freeform')
       setStartMode('save_only')
       setContestId('')
@@ -160,6 +165,22 @@ export function CreateProjectForm({ templateItems, onCreated }: {
           }}
         />
         {titleError && <p className="form-error" id="project-title-error" role="alert">{titleError}</p>}
+      </div>
+      <div className="field">
+        <label htmlFor="project-goal">研究目标 / 选题背景（可选，建项后自动同步给全部工作流与副驾驶）</label>
+        <textarea
+          id="project-goal"
+          name="goal"
+          rows={2}
+          maxLength={4000}
+          value={goal}
+          readOnly={pending}
+          placeholder="例如：研究多层复杂网络上的耦合传播临界相变，计划产出中文核心期刊论文与仿真对比方案…"
+          onChange={(event) => {
+            setGoal(event.currentTarget.value)
+            setSubmitError('')
+          }}
+        />
       </div>
       <ProjectTemplatePicker id="project-template" items={templateItems} value={template} disabled={pending}
         reviewDraft={reviewDraft}
@@ -210,7 +231,11 @@ export function CreateProjectForm({ templateItems, onCreated }: {
         </div>
       )}
       {submitError && <p className="form-error" role="alert">{submitError}</p>}
-      <div className="form-actions">
+      <div className="create-form-sticky-bar">
+        <span className="workflow-note" style={{ margin: 0 }}>
+          已选模板：<strong>{selectedTemplate ? selectedTemplate.label : '未选择'}</strong>
+          {title.trim() ? ` · ${title.trim()}` : ' · 请先填写项目名称'}
+        </span>
         <button type="submit" className="button primary" disabled={!template} aria-disabled={pending || !template}>
           {pending ? t(locale, 'create.submitting') : t(locale, 'create.submit')}
         </button>

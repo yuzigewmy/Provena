@@ -56,6 +56,7 @@ const (
 type createProjectInput struct {
 	RequestID       string                 `json:"requestId"`
 	Title           string                 `json:"title"`
+	Goal            string                 `json:"goal,omitempty"`
 	TemplateID      string                 `json:"templateId"`
 	StartMode       string                 `json:"startMode,omitempty"`
 	WorkflowOptions *workflowRequest       `json:"workflowOptions,omitempty"`
@@ -649,6 +650,9 @@ func projectCreateRequestFingerprint(req workflowRequest) (string, error) {
 	if len(req.StepModelIDs) == 0 {
 		req.StepModelIDs = nil
 	}
+	if len(req.TemplateParams) == 0 {
+		req.TemplateParams = nil
+	}
 	return projectCreateFingerprint(req)
 }
 
@@ -737,13 +741,13 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 	defer tx.Rollback()
 
 	project := Project{
-		ProjectID: rand.Text(), Title: input.Title, TemplateID: input.TemplateID,
+		ProjectID: rand.Text(), Title: input.Title, TemplateID: input.TemplateID, Goal: input.Goal,
 		Status: projectReady, Revision: 1, CreatedAt: time.Now().UTC().Format(createdAtLayout), DefaultTurnMode: defaultMode,
 	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO projects (project_id, title, created_title, template_id, status, revision, created_at, request_id, default_turn_mode)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING
-	`, project.ProjectID, project.Title, project.Title, project.TemplateID, project.Status, project.Revision, project.CreatedAt, input.RequestID, project.DefaultTurnMode)
+		INSERT INTO projects (project_id, title, created_title, template_id, goal, status, revision, created_at, request_id, default_turn_mode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING
+	`, project.ProjectID, project.Title, project.Title, project.TemplateID, project.Goal, project.Status, project.Revision, project.CreatedAt, input.RequestID, project.DefaultTurnMode)
 	if err != nil {
 		return Project{}, nil, false, err
 	}

@@ -104,6 +104,7 @@ export interface CreateProjectReviewOptions {
 export interface CreateProject {
   requestId: string
   title: string
+  goal?: string
   templateId: TemplateId
   startMode?: ProjectStartMode
   workflowOptions?: CreateProjectWorkflowOptions

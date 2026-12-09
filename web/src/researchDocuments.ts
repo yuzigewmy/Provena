@@ -33,4 +33,21 @@ export const researchDocumentTemplates = [
   { id: 'rebuttal-faq', label: '审稿质疑与回复台账', path: 'paper/rebuttal-faq.md', content: rebuttalFaq },
 ] as const
 
-export type ResearchDocumentTemplate = (typeof researchDocumentTemplates)[number]
+export const engineeringDocumentTemplates = [
+  {
+    id: 'eng-index-html',
+    label: '静态网页入口 (index.html)',
+    path: 'index.html',
+    content: `<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>Provena 工程原型</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n  <main class="container">\n    <h1>工程原型页面</h1>\n    <p>编辑并保存后，点击下方「预览已保存的 HTML」或前往「工程隔离预览」即可按 SHA-256 版本启动沙箱预览。</p>\n  </main>\n</body>\n</html>\n`,
+  },
+  {
+    id: 'eng-styles-css',
+    label: '样式表 (styles.css)',
+    path: 'styles.css',
+    content: `body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #0f172a; color: #e2e8f0; }\n.container { max-width: 720px; margin: 0 auto; }\n`,
+  },
+] as const
+
+export type ResearchDocumentTemplate =
+  | (typeof researchDocumentTemplates)[number]
+  | (typeof engineeringDocumentTemplates)[number]

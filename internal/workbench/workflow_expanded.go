@@ -57,6 +57,7 @@ type workflowRunConfig struct {
 	StepOrder       []string               `json:"stepOrder,omitempty"`
 	EvidenceTaskIDs []string               `json:"evidenceTaskIds,omitempty"`
 	EvidenceTasks   []workflowEvidenceTask `json:"evidenceTasks,omitempty"`
+	TemplateParams  map[string]string      `json:"templateParams,omitempty"`
 }
 
 func parseWorkflowRunConfig(optionsJSON string) workflowRunConfig {
@@ -126,15 +127,64 @@ func formatWorkflowEvidenceTasksContext(optionsJSON string) string {
 	return out.String()
 }
 
+func sanitizeWorkflowTemplateParams(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 16 {
+		return nil, errWorkflowRunConfig
+	}
+	cleaned := make(map[string]string, len(raw))
+	for k, v := range raw {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || len(key) > 64 || strings.ContainsRune(key, 0) {
+			return nil, errWorkflowRunConfig
+		}
+		if len(val) > 4<<10 || strings.ContainsRune(val, 0) {
+			return nil, errWorkflowRunConfig
+		}
+		if val != "" {
+			cleaned[key] = val
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	return cleaned, nil
+}
+
+func formatWorkflowTemplateParamsContext(optionsJSON string) string {
+	cfg := parseWorkflowRunConfig(optionsJSON)
+	if len(cfg.TemplateParams) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cfg.TemplateParams))
+	for k := range cfg.TemplateParams {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out strings.Builder
+	out.WriteString("\n\n本轮模板专属参数与用户补充要求（请严格遵循）：\n")
+	for _, k := range keys {
+		fmt.Fprintf(&out, "- %s：%s\n", k, cfg.TemplateParams[k])
+	}
+	return out.String()
+}
+
 func applyWorkflowRunConfig(ctx context.Context, tx *sql.Tx, projectID, baseOptionsJSON, key, action string, req workflowRequest) (string, error) {
 	if action != workflowStart {
-		if len(req.SkippedSteps) != 0 || req.MaxStepRetries != 0 || req.ContestID != "" || len(req.StepOrder) != 0 {
+		if len(req.SkippedSteps) != 0 || req.MaxStepRetries != 0 || req.ContestID != "" || len(req.StepOrder) != 0 || len(req.TemplateParams) != 0 {
 			return "", errWorkflowRunConfig
 		}
 		if len(req.EvidenceTaskIDs) != 0 {
 			return "", errWorkflowEvidenceTask
 		}
 		return baseOptionsJSON, nil
+	}
+	templateParams, err := sanitizeWorkflowTemplateParams(req.TemplateParams)
+	if err != nil {
+		return "", err
 	}
 	if req.MaxStepRetries != 0 && (req.MaxStepRetries < minMaxStepRetries || req.MaxStepRetries > maxMaxStepRetries) {
 		return "", errWorkflowRunConfig
@@ -185,7 +235,7 @@ func applyWorkflowRunConfig(ctx context.Context, tx *sql.Tx, projectID, baseOpti
 	if err != nil {
 		return "", err
 	}
-	if len(skipped) == 0 && req.MaxStepRetries == 0 && contest == nil && len(stepOrder) == 0 && len(evidenceTasks) == 0 {
+	if len(skipped) == 0 && req.MaxStepRetries == 0 && contest == nil && len(stepOrder) == 0 && len(evidenceTasks) == 0 && len(templateParams) == 0 {
 		return baseOptionsJSON, nil
 	}
 	merged := make(map[string]any)
@@ -210,6 +260,9 @@ func applyWorkflowRunConfig(ctx context.Context, tx *sql.Tx, projectID, baseOpti
 	if len(evidenceTasks) > 0 {
 		merged["evidenceTaskIds"] = req.EvidenceTaskIDs
 		merged["evidenceTasks"] = evidenceTasks
+	}
+	if len(templateParams) > 0 {
+		merged["templateParams"] = templateParams
 	}
 	body, err := json.Marshal(merged)
 	return string(body), err

@@ -95,7 +95,7 @@ type questionnaireReceipt struct {
 const selectQuestionnaire = `SELECT p.project_id, p.status, p.title,
 	COALESCE(q.revision, 0), COALESCE(q.status, 'DRAFT'), COALESCE(q.public_id, ''),
 	COALESCE(q.definition_json, ''), (SELECT COUNT(*) FROM questionnaire_responses a WHERE a.project_id = p.project_id)
-	FROM projects p LEFT JOIN questionnaires q ON q.project_id = p.project_id WHERE p.template_id = ? AND `
+	FROM projects p LEFT JOIN questionnaires q ON q.project_id = p.project_id WHERE p.template_id IN (?, ?) AND `
 
 func scanQuestionnaire(row *sql.Row) (questionnaireSnapshot, error) {
 	var q questionnaireSnapshot
@@ -112,11 +112,11 @@ func scanQuestionnaire(row *sql.Row) (questionnaireSnapshot, error) {
 }
 
 func readQuestionnaire(ctx context.Context, db workspaceQuery, projectID string) (questionnaireSnapshot, error) {
-	return scanQuestionnaire(db.QueryRowContext(ctx, selectQuestionnaire+"p.project_id = ?", questionnaireTemplate, projectID))
+	return scanQuestionnaire(db.QueryRowContext(ctx, selectQuestionnaire+"p.project_id = ?", questionnaireTemplate, "market_research", projectID))
 }
 
 func readPublishedQuestionnaire(ctx context.Context, db workspaceQuery, publicID string) (questionnaireSnapshot, error) {
-	return scanQuestionnaire(db.QueryRowContext(ctx, selectQuestionnaire+"q.public_id = ?", questionnaireTemplate, publicID))
+	return scanQuestionnaire(db.QueryRowContext(ctx, selectQuestionnaire+"q.public_id = ?", questionnaireTemplate, "market_research", publicID))
 }
 
 func normalizeQuestionnaire(definition *questionnaireDefinition) error {

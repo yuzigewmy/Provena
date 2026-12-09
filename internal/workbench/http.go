@@ -249,6 +249,11 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "研究题目须为 1 至 200 个字符，且不能包含空字符。")
 			return
 		}
+		input.Goal = strings.TrimSpace(input.Goal)
+		if len(input.Goal) > 4<<10 || strings.ContainsRune(input.Goal, 0) {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "研究目标最多 4 KiB，且不能包含空字符。")
+			return
+		}
 		if !validProjectTemplate(input.TemplateID) {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Unknown project template")
 			return

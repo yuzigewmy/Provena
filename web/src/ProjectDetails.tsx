@@ -154,6 +154,20 @@ function focusFragmentTarget(hash: string, attemptsLeft = 10) {
   })
 }
 
+function defaultTabForTemplate(templateId: Project['templateId']): ProjectDomainTab {
+  switch (templateId) {
+    case 'freeform':
+      return 'conversation'
+    case 'automatic_review':
+    case 'engineering_project':
+      return 'manuscript'
+    case 'interactive_survey':
+      return 'compute'
+    default:
+      return 'workflow'
+  }
+}
+
 function initialDomainTab(
   launch?: CreateProjectLaunchOptions,
   taskLink?: TaskLink,
@@ -190,6 +204,12 @@ export function ProjectDetails({
   const locale = useLocale()
   const [detail, setDetail] = useState<DetailState>({ kind: 'loading' })
   const [retry, setRetry] = useState(0)
+  const hasExplicitTab = Boolean(
+    workflowRunLink || taskLink || scriptRunLink || reviewLink
+    || launch?.startMode === 'start_workflow' || launch?.startMode === 'collaborate'
+    || tabFromLocation(),
+  )
+  const smartTabApplied = useRef(hasExplicitTab)
   const [activeTab, setActiveTab] = useState<ProjectDomainTab>(() =>
     initialDomainTab(launch, taskLink, workflowRunLink, reviewLink, scriptRunLink),
   )
@@ -384,7 +404,13 @@ export function ProjectDetails({
   useEffect(() => {
     const controller = new AbortController()
     getProject(projectId, controller.signal).then((project) => {
-      if (!controller.signal.aborted) setDetail({ kind: 'ready', project })
+      if (!controller.signal.aborted) {
+        setDetail({ kind: 'ready', project })
+        if (!smartTabApplied.current) {
+          smartTabApplied.current = true
+          setActiveTab(defaultTabForTemplate(project.templateId))
+        }
+      }
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return
       const message = error instanceof ProjectApiError && error.status === 404
@@ -593,6 +619,7 @@ export function ProjectDetails({
                     current?.openId === openId ? undefined : current)}
                   onManuscriptSaved={addWorkspacePath}
                   bundleSelection={bundleSelection}
+                  onNavigateTab={(tab) => selectTab(tab, { pushHistory: true })}
                 />
               </Suspense>
             </div>
@@ -607,6 +634,10 @@ export function ProjectDetails({
                   publishedPaths={publishedPaths}
                   onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
                   manuscriptIntake={project.templateId === 'automatic_review'}
+                  isEngineering={project.templateId === 'engineering_project'}
+                  onOpenEngineeringPreview={project.templateId === 'engineering_project'
+                    ? () => selectTab('diagrams', { pushHistory: true })
+                    : undefined}
                   manuscriptSelections={manuscriptSelections}
                   onManuscriptSelection={addManuscriptSelection}
                   pdfReferences={references.filter(isPDFEvidenceReference)}
@@ -635,17 +666,24 @@ export function ProjectDetails({
             </div>
           )}
 
-          {/* 5. Lab, Compute & Survey */}
+          {/* 5. Lab, Compute & Survey (Survey/Questionnaire prioritized at top for interactive_survey & market_research) */}
           {shouldMountTab('compute') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'compute'}>
+              {(project.templateId === 'interactive_survey' || project.templateId === 'market_research') && (
+                <>
+                  <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
+                  <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                    <SurveyPanel projectId={project.projectId} />
+                  </Suspense>
+                </>
+              )}
               <TaskPanel projectId={project.projectId} taskLink={taskLink} sync={taskSync} onReportSaved={addWorkspacePath} />
               <RestrictedScriptPanel projectId={project.projectId} linkedRunId={scriptRunLink?.scriptRunId} onArtifactPublished={addWorkspacePath} />
-              {project.templateId === 'interactive_survey' && (
-                <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
+              {project.templateId !== 'interactive_survey' && project.templateId !== 'market_research' && (
+                <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                  <SurveyPanel projectId={project.projectId} />
+                </Suspense>
               )}
-              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
-                <SurveyPanel projectId={project.projectId} />
-              </Suspense>
             </div>
           )}
 

@@ -18,7 +18,7 @@ import type { BundleSelection } from './WorkspaceBundle'
 import { WorkspaceHTMLPreview } from './WorkspaceHTMLPreview'
 import { WorkspaceVersionDiff } from './WorkspaceVersionDiff'
 import { errorMessage, ProjectApiError } from './projects'
-import { researchBriefPath, researchDocumentTemplates } from './researchDocuments'
+import { engineeringDocumentTemplates, researchBriefPath, researchDocumentTemplates } from './researchDocuments'
 import type { ResearchDocumentTemplate } from './researchDocuments'
 import { isManuscriptSelection, manuscriptSelectionByteLimit, manuscriptSelectionLimit, sameManuscriptSelection } from './turns'
 import type { ManuscriptSelection } from './turns'
@@ -370,6 +370,8 @@ type WorkspaceProps = {
   publishedPaths: string[]
   onFileDeleted?: (path: string) => void
   manuscriptIntake?: boolean
+  isEngineering?: boolean
+  onOpenEngineeringPreview?: () => void
   manuscriptSelections: readonly ManuscriptSelection[]
   onManuscriptSelection: (selection: ManuscriptSelection) => void
   pdfReferences: readonly PDFEvidenceReference[]
@@ -380,7 +382,10 @@ export function WorkspacePanel(props: WorkspaceProps) {
   return <ProjectWorkspace key={props.projectId} {...props} />
 }
 
-function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscriptIntake, manuscriptSelections, onManuscriptSelection, pdfReferences, bundleSelection }: WorkspaceProps) {
+function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscriptIntake, isEngineering, onOpenEngineeringPreview, manuscriptSelections, onManuscriptSelection, pdfReferences, bundleSelection }: WorkspaceProps) {
+  const availableTemplates: ReadonlyArray<ResearchDocumentTemplate> = isEngineering
+    ? [...engineeringDocumentTemplates, ...researchDocumentTemplates]
+    : researchDocumentTemplates
   const locale = useLocale()
   const id = useId()
   const load = useCallback((signal: AbortSignal, { cursor, kind, search }: FileQuery) => listFiles(projectId, signal, cursor, kind, search), [projectId])
@@ -574,7 +579,7 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
   }
 
   function selectTemplate(templateId: string) {
-    const next = researchDocumentTemplates.find(({ id }) => id === templateId)
+    const next = availableTemplates.find(({ id }) => id === templateId)
     if (next) setName(next.path)
     else if (name === template?.path) setName('')
     setTemplate(next)
@@ -667,16 +672,41 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
           <span className="workspace-count-badge">{paths.length} 份文件</span>
         </div>
         <div className="workspace-actions">
+          {isEngineering && onOpenEngineeringPreview && (
+            <button className="button primary" type="button" onClick={onOpenEngineeringPreview}>
+              前往工程隔离预览 →
+            </button>
+          )}
           <input ref={manuscriptInput} type="file" accept=".md,.markdown,.docx,.dotx,.pdf" hidden onChange={importManuscript} />
-          <button className="button primary" type="button" disabled={locked} aria-describedby={`${id}-import-hint`}
+          <button className={isEngineering ? 'button outline' : 'button primary'} type="button" disabled={locked} aria-describedby={`${id}-import-hint`}
             onClick={() => manuscriptInput.current?.click()}>{manuscriptIntake ? '导入审稿稿件' : '导入稿件'}</button>
           <button className="button outline" type="button" aria-expanded={creating} aria-controls={`${id}-create`}
             onClick={() => {
               if (creating && destination?.kind === 'create') setDestination(undefined)
               setCreating(!creating)
-            }} disabled={locked}>{creating ? '取消新建' : '新建文件'}</button>
+            }} disabled={locked}>{creating ? '取消新建' : (isEngineering ? '新建工程文件' : '新建文件')}</button>
         </div>
       </div>
+      {manuscriptIntake && paths.length === 0 && (
+        <div className="workflow-bridge-banner" role="region" aria-label="多轮审稿上手引导" style={{ marginBlockStart: '0.5rem' }}>
+          <div className="workflow-bridge-copy">
+            <strong>多轮审稿两步走</strong>
+            <span className="workflow-note">
+              ① 点击上方「导入审稿稿件」（支持 Word / PDF / Markdown）或「新建文件」保存你的稿件；② 打开稿件后，下方将自动展示「多轮审稿」启动面板（自动沿用你建项时配置的审稿轮次、目标分数与提示词）。
+            </span>
+          </div>
+        </div>
+      )}
+      {isEngineering && paths.length === 0 && (
+        <div className="workflow-bridge-banner" role="region" aria-label="工程项目上手引导" style={{ marginBlockStart: '0.5rem' }}>
+          <div className="workflow-bridge-copy">
+            <strong>工程项目两步走</strong>
+            <span className="workflow-note">
+              ① 点击上方「新建工程文件」选用 <code>index.html</code> 起始模板并保存；② 保存后可直接内联预览，或点击「前往工程隔离预览」按 SHA-256 版本启动多文件静态隔离预览。
+            </span>
+          </div>
+        </div>
+      )}
       <p id={`${id}-import-hint`} className="workspace-note">
         支持导入 Word（.docx/.dotx，保留标题、表格、LaTeX 公式并提取插图）、PDF（.pdf）与 Markdown（.md/.markdown），单篇正文与审稿上限 5 MiB。
       </p>
@@ -686,7 +716,7 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
           <select id={`${id}-template`} value={template?.id ?? ''} disabled={locked}
             onChange={(event) => selectTemplate(event.currentTarget.value)}>
             <option value="">空白文件</option>
-            {researchDocumentTemplates.map(({ id: templateId, label }) => <option key={templateId} value={templateId}>{label}</option>)}
+            {availableTemplates.map(({ id: templateId, label }) => <option key={templateId} value={templateId}>{label}</option>)}
           </select>
           {template && <details>
             <summary>预览模板初稿</summary>
@@ -695,14 +725,16 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
           <label htmlFor={`${id}-name`}>文件路径</label>
           <div className="workspace-create-row">
             <input id={`${id}-name`} value={name} required autoFocus autoComplete="off" spellCheck={false}
-              placeholder="例如 paper/main.md"
+              placeholder={isEngineering ? '例如 index.html 或 styles.css' : '例如 paper/main.md'}
               readOnly={locked} aria-describedby={`${id}-path-hint`} onChange={(event) => {
                 setName(event.target.value)
                 if (destination?.kind === 'create') setDestination(undefined)
               }} />
             <button className="button primary" type="submit" disabled={locked || !name.trim()}>创建文本文件</button>
           </div>
-          <p id={`${id}-path-hint`} className="workspace-note">输入项目内的相对路径，例如 paper/main.md。</p>
+          <p id={`${id}-path-hint`} className="workspace-note">
+            {isEngineering ? '输入项目内的相对路径，例如 index.html、styles.css 或 app.js。' : '输入项目内的相对路径，例如 paper/main.md。'}
+          </p>
         </form>}
       </div>
       <form className="workspace-filter-bar" onSubmit={(event) => {
