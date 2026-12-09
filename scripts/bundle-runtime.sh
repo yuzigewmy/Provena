@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Provena R0 Batteries-Included Runtime Bundler (macOS / Linux)
-# Stages portable Node.js LTS, Claude Code CLI, Codex CLI, and CC-Switch into ./runtime/
-# and writes SHA-256 locked ./runtime/manifest.json.
+# Stages portable Node.js LTS, Claude Code CLI, Codex CLI, and CC-Switch into ./.provena/runtime/
+# and initializes isolated ./.provena/{cc-switch,homes,runs} with SHA-256 locked manifest.json.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUNTIME_DIR="${PROVENA_RUNTIME_DIR:-$ROOT_DIR/runtime}"
+PROVENA_DIR="${PROVENA_HOME:-$ROOT_DIR/.provena}"
+RUNTIME_DIR="${PROVENA_RUNTIME_DIR:-$PROVENA_DIR/runtime}"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
@@ -15,6 +16,7 @@ case "$ARCH_RAW" in
 esac
 
 mkdir -p "$RUNTIME_DIR/node/bin" "$RUNTIME_DIR/claude-cli" "$RUNTIME_DIR/codex-cli" "$RUNTIME_DIR/cc-switch"
+mkdir -p -m 700 "$PROVENA_DIR/cc-switch" "$PROVENA_DIR/homes/claude" "$PROVENA_DIR/homes/codex" "$PROVENA_DIR/homes/cc-switch" "$PROVENA_DIR/runs"
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then

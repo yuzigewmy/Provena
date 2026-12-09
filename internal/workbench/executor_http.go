@@ -102,28 +102,9 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 		}
 		switch action {
 		case "import_host":
-			count, err := bridge.CCSwitch.ImportFromHostDB(r.Context())
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "CCSWITCH_IMPORT_FAILED", err.Error())
-				return
-			}
-			profiles, _ := bridge.CCSwitch.ListProfiles(r.Context())
-			writeJSON(w, http.StatusOK, map[string]any{
-				"imported":   count,
-				"hostStatus": sanitizeHostDBStatus(bridge.CCSwitch.HostStatus(r.Context())),
-				"profiles":   profiles,
-			})
+			writeError(w, http.StatusForbidden, "HOST_ISOLATION_ENFORCED", ccswitch.ErrHostIsolationEnforced.Error())
 		case "set_shared_host":
-			enabled := body.SharedMode != nil && *body.SharedMode
-			if err := bridge.CCSwitch.SetSharedHostMode(r.Context(), enabled); err != nil {
-				writeError(w, http.StatusBadRequest, "CCSWITCH_SHARED_FAILED", err.Error())
-				return
-			}
-			profiles, _ := bridge.CCSwitch.ListProfiles(r.Context())
-			writeJSON(w, http.StatusOK, map[string]any{
-				"hostStatus": sanitizeHostDBStatus(bridge.CCSwitch.HostStatus(r.Context())),
-				"profiles":   profiles,
-			})
+			writeError(w, http.StatusForbidden, "HOST_ISOLATION_ENFORCED", ccswitch.ErrHostIsolationEnforced.Error())
 		case "probe":
 			resolved, err := bridge.CCSwitch.ResolveProfile(r.Context(), body.ProfileID, body.AppType)
 			if err != nil {
@@ -166,8 +147,8 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 	})
 
-	// 3. POST /api/v1/ccswitch/activate-host (explicit opt-in terminal global write)
-	mux.HandleFunc("POST /api/v1/ccswitch/activate-host", func(w http.ResponseWriter, r *http.Request) {
+	// 3. POST /api/v1/ccswitch/activate-isolated (strictly writes inside .provena/homes/{claude,codex})
+	mux.HandleFunc("POST /api/v1/ccswitch/activate-isolated", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			AppType   string `json:"appType"`
 			ProfileID string `json:"profileId"`
@@ -175,14 +156,20 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 		if !readJSON(w, r, &input, 4<<10) {
 			return
 		}
-		if err := bridge.CCSwitch.ActivateHostDefault(r.Context(), input.AppType, input.ProfileID); err != nil {
-			writeError(w, http.StatusBadRequest, "ACTIVATE_HOST_FAILED", err.Error())
+		if err := bridge.CCSwitch.ActivateIsolatedDefault(r.Context(), input.AppType, input.ProfileID); err != nil {
+			writeError(w, http.StatusBadRequest, "ACTIVATE_ISOLATED_FAILED", err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
-			"message": "已手动同步为宿主机终端全局默认配置（后台任务仍采用瞬态隔离目录投影）。",
+			"message": "已写入 .provena/homes/ 独立隔离默认配置（绝不修改宿主机 ~/.claude、~/.codex、~/.cc-switch）。",
 		})
+	})
+	mux.HandleFunc("/api/v1/ccswitch/activate-isolated", methodNotAllowed("POST"))
+
+	// Legacy activate-host route is explicitly blocked to protect host CLI configs.
+	mux.HandleFunc("POST /api/v1/ccswitch/activate-host", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "HOST_ISOLATION_ENFORCED", ccswitch.ErrHostIsolationEnforced.Error())
 	})
 	mux.HandleFunc("/api/v1/ccswitch/activate-host", methodNotAllowed("POST"))
 
@@ -478,16 +465,13 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 }
 
 func sanitizeHostDBStatus(st ccswitch.HostDBStatus) ccswitch.HostDBStatus {
-	if st.HostPath != "" {
-		st.HostPath = "~/.cc-switch/cc-switch.db"
-	}
-	if st.ActiveDBPath != "" {
-		if st.SharedMode {
-			st.ActiveDBPath = "~/.cc-switch/cc-switch.db (read-only synced)"
-		} else {
-			st.ActiveDBPath = "data/cc-switch/cc-switch.db"
-		}
-	}
+	st.Isolated = true
+	st.ProvenaDir = ".provena"
+	st.HostPath = ""
+	st.HostExists = false
+	st.HostProfiles = 0
+	st.SharedMode = false
+	st.ActiveDBPath = ".provena/cc-switch/cc-switch.db"
 	return st
 }
 

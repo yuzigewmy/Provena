@@ -11,6 +11,8 @@ import (
 // ProjectionOptions controls per-task transient configuration generation.
 // When ProxyBaseURL and ProxyAuthSecret are set (default for API key profiles),
 // zero real API keys are written to the transient directory.
+// All CLI HOME / XDG / AppData / config dirs are isolated strictly inside RunDir
+// (under .provena/runs/<runId>) and NEVER read or write host ~/.claude, ~/.codex, or ~/.cc-switch.
 type ProjectionOptions struct {
 	RunDir          string
 	Profile         ResolvedProfile
@@ -18,26 +20,51 @@ type ProjectionOptions struct {
 	ProxyAuthSecret string // e.g. ephemeral_<token>
 	PeerMCPURL      string // Optional: http://127.0.0.1:8080/internal/mcp/peer-critic/<token>
 	AllowWebSearch  bool
-	HostHomeDir     string // Optional override for testing OAuth credential projection
+	ProvenaHomesDir string // Isolated .provena/homes directory (for OAuth credentials inside .provena/)
 }
 
 // TransientProjection holds the isolated config root and subprocess env vars for one run.
 type TransientProjection struct {
-	HomeDir string
-	EnvVars map[string]string
-	Cleanup func() error
+	HomeDir       string
+	VirtualHome   string
+	EnvVars       map[string]string
+	Cleanup       func() error
 }
 
-// ProjectTransientHome materializes an isolated .claude-home or .codex-home under
-// opts.RunDir without touching host global ~/.claude or ~/.codex.
+// ProjectTransientHome materializes an isolated virtual HOME + .claude-home or .codex-home
+// under opts.RunDir without touching host global ~, ~/.claude, ~/.codex, or ~/.cc-switch.
 func ProjectTransientHome(opts ProjectionOptions) (TransientProjection, error) {
 	if strings.TrimSpace(opts.RunDir) == "" {
 		return TransientProjection{}, fmt.Errorf("run directory is required for transient projection")
 	}
-	hostHome := strings.TrimSpace(opts.HostHomeDir)
-	if hostHome == "" {
-		hostHome, _ = os.UserHomeDir()
+
+	// Always isolate OS HOME / USERPROFILE / XDG / AppData inside RunDir/.home so
+	// child CLIs cannot write .claude.json, caches, history, or .cc-switch into host ~.
+	virtualHome := filepath.Join(opts.RunDir, ".home")
+	xdgConfig := filepath.Join(virtualHome, ".config")
+	xdgData := filepath.Join(virtualHome, ".local", "share")
+	xdgCache := filepath.Join(virtualHome, ".cache")
+	appData := filepath.Join(virtualHome, "AppData", "Roaming")
+	localAppData := filepath.Join(virtualHome, "AppData", "Local")
+	ccSwitchHome := filepath.Join(virtualHome, ".cc-switch")
+	for _, dir := range []string{virtualHome, xdgConfig, xdgData, xdgCache, appData, localAppData, ccSwitchHome} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return TransientProjection{}, err
+		}
 	}
+
+	baseEnv := map[string]string{
+		"HOME":            virtualHome,
+		"USERPROFILE":     virtualHome,
+		"XDG_CONFIG_HOME": xdgConfig,
+		"XDG_DATA_HOME":   xdgData,
+		"XDG_CACHE_HOME":  xdgCache,
+		"APPDATA":         appData,
+		"LOCALAPPDATA":    localAppData,
+		"CC_SWITCH_HOME":  ccSwitchHome,
+	}
+
+	provenaHomes := strings.TrimSpace(opts.ProvenaHomesDir)
 
 	if opts.Profile.AppType == AppClaude {
 		claudeHome := filepath.Join(opts.RunDir, ".claude-home")
@@ -48,18 +75,25 @@ func ProjectTransientHome(opts ProjectionOptions) (TransientProjection, error) {
 		if err := os.WriteFile(filepath.Join(claudeHome, "settings.json"), settingsBytes, 0o600); err != nil {
 			return TransientProjection{}, err
 		}
-		if opts.Profile.AuthMode == AuthModeOAuth && hostHome != "" {
-			hostCred := filepath.Join(hostHome, ".claude", ".credentials.json")
-			if info, err := os.Stat(hostCred); err == nil && !info.IsDir() {
-				_ = os.Symlink(hostCred, filepath.Join(claudeHome, ".credentials.json"))
+		if opts.Profile.AuthMode == AuthModeOAuth && provenaHomes != "" {
+			isolatedCred := filepath.Join(provenaHomes, "claude", ".credentials.json")
+			if raw, err := os.ReadFile(isolatedCred); err == nil && len(raw) > 2 {
+				_ = os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), raw, 0o600)
 			}
 		}
+		baseEnv["CLAUDE_CONFIG_DIR"] = claudeHome
 		return TransientProjection{
-			HomeDir: claudeHome,
-			EnvVars: map[string]string{
-				"CLAUDE_CONFIG_DIR": claudeHome,
+			HomeDir:     claudeHome,
+			VirtualHome: virtualHome,
+			EnvVars:     baseEnv,
+			Cleanup: func() error {
+				err1 := os.RemoveAll(claudeHome)
+				err2 := os.RemoveAll(virtualHome)
+				if err1 != nil {
+					return err1
+				}
+				return err2
 			},
-			Cleanup: func() error { return os.RemoveAll(claudeHome) },
 		}, nil
 	}
 
@@ -68,16 +102,10 @@ func ProjectTransientHome(opts ProjectionOptions) (TransientProjection, error) {
 		return TransientProjection{}, err
 	}
 	tomlBytes, authBytes := buildCodexFiles(opts.Profile, opts.ProxyBaseURL, opts.ProxyAuthSecret)
-	if opts.Profile.AuthMode == AuthModeOAuth && hostHome != "" {
-		// Reuse host cc-switch codex-login-stash.json or ~/.codex/auth.json if present.
-		for _, candidate := range []string{
-			filepath.Join(hostHome, ".cc-switch", "codex-login-stash.json"),
-			filepath.Join(hostHome, ".codex", "auth.json"),
-		} {
-			if raw, err := os.ReadFile(candidate); err == nil && len(raw) > 2 {
-				authBytes = raw
-				break
-			}
+	if opts.Profile.AuthMode == AuthModeOAuth && provenaHomes != "" {
+		isolatedAuth := filepath.Join(provenaHomes, "codex", "auth.json")
+		if raw, err := os.ReadFile(isolatedAuth); err == nil && len(raw) > 2 {
+			authBytes = raw
 		}
 	}
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), tomlBytes, 0o600); err != nil {
@@ -86,12 +114,19 @@ func ProjectTransientHome(opts ProjectionOptions) (TransientProjection, error) {
 	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), authBytes, 0o600); err != nil {
 		return TransientProjection{}, err
 	}
+	baseEnv["CODEX_HOME"] = codexHome
 	return TransientProjection{
-		HomeDir: codexHome,
-		EnvVars: map[string]string{
-			"CODEX_HOME": codexHome,
+		HomeDir:     codexHome,
+		VirtualHome: virtualHome,
+		EnvVars:     baseEnv,
+		Cleanup: func() error {
+			err1 := os.RemoveAll(codexHome)
+			err2 := os.RemoveAll(virtualHome)
+			if err1 != nil {
+				return err1
+			}
+			return err2
 		},
-		Cleanup: func() error { return os.RemoveAll(codexHome) },
 	}, nil
 }
 

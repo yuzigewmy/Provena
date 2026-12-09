@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  activateHostCCSwitchDefault,
+  activateIsolatedCCSwitchDefault,
   deleteCCSwitchProfile,
   getExecutorStatus,
-  importHostCCSwitchProfiles,
   listCCSwitchProfiles,
   probeCCSwitchProfile,
   ROLE_META,
   saveExecutorRouting,
-  setSharedHostCCSwitchMode,
   upsertCCSwitchProfile,
 } from './executorApi'
 import type {
@@ -32,11 +30,11 @@ const ENGINE_OPTIONS: ReadonlyArray<{ value: EngineKind; label: string }> = [
 ]
 
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
-  bundled: '内置 runtime/',
-  builtin: 'Go 原生内建',
+  bundled: '内置 .provena/runtime/',
+  builtin: 'Go 原生内建 (.provena/cc-switch/)',
   env: '环境变量覆盖',
-  path: '宿主机 PATH',
-  missing: '未就绪',
+  path: '显式开发回退 PATH',
+  missing: '未内置（已与宿主机隔离）',
 }
 
 interface EditorDraft {
@@ -103,38 +101,6 @@ export function CCSwitchControlPlane() {
     return () => controller.abort()
   }, [refreshAll])
 
-  async function handleImportHost() {
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      const res = await importHostCCSwitchProfiles()
-      setHostStatus(res.hostStatus)
-      setProfiles(res.profiles)
-      setNotice(`已从宿主机 ~/.cc-switch/cc-switch.db 只读导入 ${res.imported} 个供应商档案（零写入宿主机配置）。`)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleToggleShared(next: boolean) {
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      const res = await setSharedHostCCSwitchMode(next)
-      setHostStatus(res.hostStatus)
-      setProfiles(res.profiles)
-      setNotice(next ? '已开启宿主机 ~/.cc-switch/cc-switch.db 只读共享同步。' : '已切回 Provena 内置独立 data/cc-switch/cc-switch.db。')
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function handleProbe(p: CCSwitchProfile) {
     const key = `${p.appType}:${p.id}`
     setProbeMap((cur) => ({ ...cur, [key]: 'probing' }))
@@ -146,16 +112,14 @@ export function CCSwitchControlPlane() {
     }
   }
 
-  async function handleActivateHost(p: CCSwitchProfile) {
-    if (!window.confirm(`确认将「${p.name}」写入本机全局 ~/.${p.appType === 'codex' ? 'codex' : 'claude'} 终端默认配置？\n（Provena 后台任务始终使用瞬态隔离目录投影，互不干扰）`)) {
-      return
-    }
+  async function handleActivateIsolated(p: CCSwitchProfile) {
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const res = await activateHostCCSwitchDefault(p.appType, p.id)
+      const res = await activateIsolatedCCSwitchDefault(p.appType, p.id)
       setNotice(res.message)
+      await refreshAll()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -261,9 +225,9 @@ export function CCSwitchControlPlane() {
     <section className="ccswitch-plane" aria-label="CLI 执行器与 CC-Switch 模型控制面">
       <div className="ccswitch-header">
         <div>
-          <h3>CLI 执行器与 CC-Switch 模型控制面（v1.2）</h3>
+          <h3>CLI 执行器与 CC-Switch 模型控制面（v1.2 · .provena 全隔离）</h3>
           <p className="model-connection-note">
-            全量内置运行时 + 零明文回环凭据代理（<code>/internal/llm-proxy</code>）+ 瞬态目录投影；后台任务绝不改写宿主机全局配置。
+            所有内置 Node / Claude CLI / Codex CLI / CC-Switch 二进制、数据库、独立 HOME 与瞬态任务沙箱均严格存放于 <code>.provena/</code> 内，搭配本地零明文回环代理（<code>/internal/llm-proxy</code>），绝不读取或影响本机 <code>~/.claude</code>、<code>~/.codex</code>、<code>~/.cc-switch</code>。
           </p>
         </div>
         <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => void refreshAll()}>
@@ -308,26 +272,8 @@ export function CCSwitchControlPlane() {
           {hostStatus && (
             <div className="ccswitch-host-bar">
               <span>
-                {hostStatus.hostExists
-                  ? `检测到宿主机 ~/.cc-switch（${hostStatus.hostProfiles} 条档案）`
-                  : '使用内置独立 data/cc-switch/cc-switch.db'}
+                <strong>.provena 物理隔离已启用</strong> · 数据目录：<code>{hostStatus.activeDbPath || '.provena/cc-switch/cc-switch.db'}</code> · 独立配置：<code>.provena/homes/</code>（零共享本机 CLI 目录）
               </span>
-              {hostStatus.hostExists && (
-                <div className="ccswitch-actions">
-                  <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => void handleImportHost()}>
-                    一键导入宿主机档案
-                  </button>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={hostStatus.sharedMode}
-                      disabled={busy}
-                      onChange={(e) => void handleToggleShared(e.currentTarget.checked)}
-                    />
-                    共享宿主机只读同步
-                  </label>
-                </div>
-              )}
             </div>
           )}
 
@@ -419,8 +365,8 @@ export function CCSwitchControlPlane() {
                       <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !p.configured || probe === 'probing'} onClick={() => void handleProbe(p)}>
                         {probe === 'probing' ? '探测中…' : '测活'}
                       </button>
-                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !p.configured} onClick={() => void handleActivateHost(p)} title="仅手动点击时同步到终端全局配置">
-                        写入终端默认
+                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !p.configured} onClick={() => void handleActivateIsolated(p)} title="仅写入 .provena/homes/ 隔离默认配置，不影响本机 CLI">
+                        设为 .provena 默认
                       </button>
                       <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => void handleDelete(p)}>删除</button>
                     </div>

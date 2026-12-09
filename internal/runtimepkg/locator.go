@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	EnvRuntimeDir  = "PROVENA_RUNTIME_DIR"
-	EnvNodeBin     = "PROVENA_NODE_BIN"
-	EnvClaudeBin   = "PROVENA_CLAUDE_BIN"
-	EnvCodexBin    = "PROVENA_CODEX_BIN"
-	EnvCCSwitchBin = "PROVENA_CCSWITCH_BIN"
+	EnvRuntimeDir        = "PROVENA_RUNTIME_DIR"
+	EnvProvenaHome       = "PROVENA_HOME"
+	EnvNodeBin           = "PROVENA_NODE_BIN"
+	EnvClaudeBin         = "PROVENA_CLAUDE_BIN"
+	EnvCodexBin          = "PROVENA_CODEX_BIN"
+	EnvCCSwitchBin       = "PROVENA_CCSWITCH_BIN"
+	EnvAllowHostFallback = "PROVENA_ALLOW_HOST_CLI_FALLBACK"
 )
 
 var versionPattern = regexp.MustCompile(`(?i)\b(?:v)?\d+\.\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z._-]+)?\b`)
@@ -57,11 +59,17 @@ type Locator struct {
 }
 
 // NewLocator returns a Locator rooted at runtimeDir. When runtimeDir is empty,
-// it checks PROVENA_RUNTIME_DIR, then <executable_dir>/runtime, then ./runtime.
+// it checks PROVENA_RUNTIME_DIR, PROVENA_HOME/runtime, <executable_dir>/.provena/runtime,
+// and ./.provena/runtime. It never shares folders with host ~/.claude, ~/.codex, or ~/.cc-switch.
 func NewLocator(runtimeDir string) *Locator {
 	dir := strings.TrimSpace(runtimeDir)
 	if dir == "" {
 		dir = strings.TrimSpace(os.Getenv(EnvRuntimeDir))
+	}
+	if dir == "" {
+		if ph := strings.TrimSpace(os.Getenv(EnvProvenaHome)); ph != "" {
+			dir = filepath.Join(ph, "runtime")
+		}
 	}
 	if dir == "" {
 		dir = discoverDefaultRuntimeDir()
@@ -77,17 +85,24 @@ func NewLocator(runtimeDir string) *Locator {
 func discoverDefaultRuntimeDir() string {
 	candidates := make([]string, 0, 2)
 	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "runtime"))
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), ".provena", "runtime"))
 	}
 	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(wd, "runtime"))
+		candidates = append(candidates, filepath.Join(wd, ".provena", "runtime"))
 	}
 	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			return candidate
 		}
 	}
+	if len(candidates) > 0 {
+		return candidates[len(candidates)-1]
+	}
 	return ""
+}
+
+func allowHostFallback() bool {
+	return strings.TrimSpace(os.Getenv(EnvAllowHostFallback)) == "1"
 }
 
 // RuntimeDir returns the resolved runtime directory (empty if not bundled).
@@ -154,20 +169,22 @@ func (l *Locator) ResolveNode() ComponentStatus {
 	if path, entry, ok := l.bundledPath(m, ComponentNode, nodeFallbacks...); ok {
 		return verifyBundledComponent(st, path, nil, entry)
 	}
-	if found, err := exec.LookPath("node"); err == nil {
-		st.Source = "path"
-		st.Command = found
-		st.ChecksumOK = true
-		st.Ready = true
-		st.Message = "开发态回退使用宿主机 PATH 中的 Node.js。"
-		return st
+	if allowHostFallback() {
+		if found, err := exec.LookPath("node"); err == nil {
+			st.Source = "path"
+			st.Command = found
+			st.ChecksumOK = true
+			st.Ready = true
+			st.Message = "已显式启用开发回退，使用 PATH 中的 Node.js（仍保持 .provena 隔离目录）。"
+			return st
+		}
 	}
 	st.Source = "missing"
-	st.Message = "未找到内置 runtime/node，且宿主机 PATH 未检测到 node。"
+	st.Message = "未在 .provena/runtime/node 中检测到内置 Node.js（已与本机隔离；可运行 scripts/bundle-runtime.sh 打包进 .provena/runtime/）。"
 	return st
 }
 
-// ResolveClaudeCLI locates bundled runtime/claude-cli (executed via bundled Node) or env/PATH fallback.
+// ResolveClaudeCLI locates bundled .provena/runtime/claude-cli (executed via bundled Node) or explicit env override.
 func (l *Locator) ResolveClaudeCLI() ComponentStatus {
 	st := ComponentStatus{ID: ComponentClaudeCLI, Name: "Claude Code CLI"}
 	if override := strings.TrimSpace(os.Getenv(EnvClaudeBin)); override != "" {
@@ -185,33 +202,35 @@ func (l *Locator) ResolveClaudeCLI() ComponentStatus {
 			if !nodeStatus.Ready {
 				st.Source = "bundled"
 				st.Ready = false
-				st.Message = "内置 claude-cli/cli.js 依赖 Node 运行时，但未找到可用 Node：" + nodeStatus.Message
+				st.Message = "内置 .provena/runtime/claude-cli/cli.js 依赖 Node 运行时，但未找到可用内置 Node：" + nodeStatus.Message
 				return st
 			}
 			verified := verifyBundledComponent(st, path, nil, entry)
 			if verified.Ready {
 				verified.Command = nodeStatus.Command
 				verified.ArgsPrefix = []string{path}
-				verified.Message = "已加载内置 runtime/claude-cli（便携 Node 驱动）。"
+				verified.Message = "已加载内置 .provena/runtime/claude-cli（便携 Node 驱动，与宿主机 ~/.claude 隔离）。"
 			}
 			return verified
 		}
 		return verifyBundledComponent(st, path, nil, entry)
 	}
-	if found, err := exec.LookPath("claude"); err == nil {
-		st.Source = "path"
-		st.Command = found
-		st.ChecksumOK = true
-		st.Ready = true
-		st.Message = "开发态回退使用宿主机 PATH 中的 claude。"
-		return st
+	if allowHostFallback() {
+		if found, err := exec.LookPath("claude"); err == nil {
+			st.Source = "path"
+			st.Command = found
+			st.ChecksumOK = true
+			st.Ready = true
+			st.Message = "已显式启用开发回退使用 PATH 中的 claude（运行时 HOME 与配置强制隔离在 .provena/runs/）。"
+			return st
+		}
 	}
 	st.Source = "missing"
-	st.Message = "未找到内置 runtime/claude-cli，且宿主机 PATH 未检测到 claude（可执行 scripts/bundle-runtime.sh 打包内置）。"
+	st.Message = "未在 .provena/runtime/claude-cli 中检测到内置 Claude CLI（已与本机 ~/.claude 隔离；可运行 scripts/bundle-runtime.sh 打包进 .provena/runtime/）。"
 	return st
 }
 
-// ResolveCodexCLI locates bundled runtime/codex-cli native binary or env/PATH fallback.
+// ResolveCodexCLI locates bundled .provena/runtime/codex-cli native binary or explicit env override.
 func (l *Locator) ResolveCodexCLI() ComponentStatus {
 	st := ComponentStatus{ID: ComponentCodexCLI, Name: "Codex CLI"}
 	if override := strings.TrimSpace(os.Getenv(EnvCodexBin)); override != "" {
@@ -224,21 +243,23 @@ func (l *Locator) ResolveCodexCLI() ComponentStatus {
 	); ok {
 		return verifyBundledComponent(st, path, nil, entry)
 	}
-	if found, err := exec.LookPath("codex"); err == nil {
-		st.Source = "path"
-		st.Command = found
-		st.ChecksumOK = true
-		st.Ready = true
-		st.Message = "开发态回退使用宿主机 PATH 中的 codex。"
-		return st
+	if allowHostFallback() {
+		if found, err := exec.LookPath("codex"); err == nil {
+			st.Source = "path"
+			st.Command = found
+			st.ChecksumOK = true
+			st.Ready = true
+			st.Message = "已显式启用开发回退使用 PATH 中的 codex（运行时 HOME 与配置强制隔离在 .provena/runs/）。"
+			return st
+		}
 	}
 	st.Source = "missing"
-	st.Message = "未找到内置 runtime/codex-cli，且宿主机 PATH 未检测到 codex（可执行 scripts/bundle-runtime.sh 打包内置）。"
+	st.Message = "未在 .provena/runtime/codex-cli 中检测到内置 Codex CLI（已与本机 ~/.codex 隔离；可运行 scripts/bundle-runtime.sh 打包进 .provena/runtime/）。"
 	return st
 }
 
-// ResolveCCSwitch locates bundled runtime/cc-switch CLI if present, or reports
-// Provena's native built-in Go CC-Switch SQLite control plane as ready.
+// ResolveCCSwitch locates bundled .provena/runtime/cc-switch CLI if present, or reports
+// Provena's native built-in Go CC-Switch SQLite control plane inside .provena/cc-switch/ as ready.
 func (l *Locator) ResolveCCSwitch() ComponentStatus {
 	st := ComponentStatus{ID: ComponentCCSwitch, Name: "CC-Switch 控制面"}
 	if override := strings.TrimSpace(os.Getenv(EnvCCSwitchBin)); override != "" {
@@ -251,20 +272,13 @@ func (l *Locator) ResolveCCSwitch() ComponentStatus {
 	); ok {
 		return verifyBundledComponent(st, path, nil, entry)
 	}
-	if found, err := exec.LookPath("cc-switch"); err == nil {
-		st.Source = "path"
-		st.Command = found
-		st.ChecksumOK = true
-		st.Ready = true
-		st.Message = "检测到宿主机 cc-switch CLI，且 Provena 内建 SQLite 控制面已就绪。"
-		return st
-	}
-	// Provena embeds a full native Go CC-Switch SQLite engine directly inside the binary.
+	// Provena embeds a full native Go CC-Switch SQLite engine strictly inside .provena/cc-switch/
+	// and never shares or touches host ~/.cc-switch.
 	st.Source = "builtin"
 	st.Version = "builtin-go-sqlite-v1"
 	st.ChecksumOK = true
 	st.Ready = true
-	st.Message = "已内置原生 Go CC-Switch SQLite 控制面（兼容宿主 ~/.cc-switch/cc-switch.db）。"
+	st.Message = "已内置原生 Go CC-Switch SQLite 控制面（独立存放于 .provena/cc-switch/，与本机 ~/.cc-switch 完全隔离）。"
 	return st
 }
 

@@ -22,6 +22,7 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "loopback IP address and port")
 	dataDir := flag.String("data-dir", "data", "directory for the workspace database")
+	provenaDir := flag.String("provena-dir", "", "isolated .provena directory for bundled codex/claude/cc-switch (defaults to PROVENA_HOME or ./.provena)")
 	webDir := flag.String("web-dir", "", "override the bundled or default Web build directory")
 	restore := flag.String("restore", "", "将工作区 ZIP 恢复到 --data-dir 指定的新目录")
 	flag.Parse()
@@ -41,12 +42,12 @@ func main() {
 		log.Printf("工作区已恢复至 %s。", *dataDir)
 		return
 	}
-	if err := run(*listen, *dataDir, *webDir); err != nil {
+	if err := run(*listen, *dataDir, *provenaDir, *webDir); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(address, dataDir, webDir string) error {
+func run(address, dataDir, provenaDir, webDir string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("listen address must be a loopback IP and port, got %q", address)
@@ -86,7 +87,14 @@ func run(address, dataDir, webDir string) error {
 
 	var execBridge *workbench.ExecutorBridge
 	if os.Getenv("PROVENA_LEGACY_HTTP_ONLY") != "1" {
-		execBridge, err = workbench.NewExecutorBridge(store, dataDir, "", "http://"+listener.Addr().String())
+		isoRoot := provenaDir
+		if isoRoot == "" {
+			isoRoot = os.Getenv("PROVENA_HOME")
+		}
+		if isoRoot == "" {
+			isoRoot = ".provena"
+		}
+		execBridge, err = workbench.NewExecutorBridge(store, isoRoot, "", "http://"+listener.Addr().String())
 		if err != nil {
 			return fmt.Errorf("init CLI executor & CC-Switch bridge: %w", err)
 		}

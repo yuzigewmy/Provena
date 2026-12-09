@@ -1479,22 +1479,27 @@ type Runtime interface {
 <figcaption>升级后的「模型连接与执行器路由」控制台及任务实时轨迹。上面三张卡片反映三个引擎的实时负载；左下把 CLI 的 JSONL 事件流翻译成人能一眼看懂的科研动作（读了哪张表、跑了哪个脚本、门禁有没有触发热修补）；右下直观展示执行者与评审者的异构对抗关系，以及一键绑定 <code>cc-switch</code> 里的各家档案。</figcaption>
 </figure>
 
-<h3 id="s-6-3">6.3 全量内置 runtime/ 目录与完整性自检</h3>
-<p>发行包采用与 <code>modex-mh-agent</code> 一致的<strong>全量内置运行时（Batteries-Included）</strong>打包结构，用户无需在机器上装 Node.js、<code>claude</code>、<code>codex</code> 或 <code>cc-switch</code>：</p>
+<h3 id="s-6-3">6.3 全量内置 .provena/ 物理隔离目录与完整性自检</h3>
+<p>所有内置 <code>codex</code>、<code>claude</code>、<code>cc-switch</code> 与便携 <code>node</code> 的二进制、SQLite 档案库、独立 HOME 与单任务瞬态运行沙箱<strong>全部统一收口到 <code>.provena/</code> 目录下</strong>，严禁与宿主机本机 <code>~/.claude</code>、<code>~/.codex</code>、<code>~/.cc-switch</code> 共享任何文件夹或写入全局配置，彻底避免影响用户本机已有 CLI 工具的正常使用：</p>
 <pre><code>Provena/ (发行包根目录)
 ├── research-agent(.exe)            # Go 主服务端单文件（-tags embedweb 内嵌前端）
-├── runtime/                        # 随发行包全量内置的可移植运行时
-│   ├── manifest.json               # 内置组件锁定版本号与 SHA-256 完整性清单
-│   ├── node/                       # 精简便携 Node.js LTS 运行时（供内置 claude-cli 使用）
-│   ├── claude-cli/                 # 内置 Claude Code CLI 完整包
-│   ├── codex-cli/                  # 内置对应平台/架构的 Codex CLI 原生二进制
-│   └── cc-switch/                  # 内置 CC-Switch CLI / 核心库与初始化 SQLite 模板
+├── .provena/                       # Provena 专属全隔离根目录（零共享、零影响本机 CLI）
+│   ├── runtime/                    # 随发行包全量内置的可移植运行时
+│   │   ├── manifest.json           # 内置组件锁定版本号与 SHA-256 完整性清单
+│   │   ├── node/                   # 精简便携 Node.js LTS 运行时（供内置 claude-cli 使用）
+│   │   ├── claude-cli/             # 内置 Claude Code CLI 完整包
+│   │   ├── codex-cli/              # 内置对应平台/架构的 Codex CLI 原生二进制
+│   │   └── cc-switch/              # 内置 CC-Switch CLI（可选；同时内置原生 Go SQLite 引擎）
+│   ├── cc-switch/cc-switch.db      # Provena 独立供应商档案库（禁止共享宿主机 ~/.cc-switch）
+│   ├── homes/                      # Provena 专属隔离 HOME（独立 OAuth 凭据与默认配置）
+│   │   ├── claude/                 # 仅作用于内置 claude-cli，绝不触碰 ~/.claude
+│   │   ├── codex/                  # 仅作用于内置 codex-cli，绝不触碰 ~/.codex
+│   │   └── cc-switch/              # 仅作用于内置 cc-switch，绝不触碰 ~/.cc-switch
+│   └── runs/                       # 单任务瞬态沙箱（每任务独立 .home/.claude-home/.codex-home）
 └── data/
-    ├── cc-switch/cc-switch.db      # 内建供应商配置库（支持一键导入宿主 ~/.cc-switch/cc-switch.db）
-    ├── objects/                    # SHA-256 内容寻址对象库
-    └── runs/                       # 单任务瞬态沙箱与投影配置根
+    └── objects/                    # 项目数据库与 SHA-256 内容寻址对象库
 </code></pre>
-<p>在 <code>internal/workbench/workspace_components.go</code>（工作台系统 → 组件检查）中新增内置运行时完整性自检：按 <code>runtime/manifest.json</code> 核验内置 <code>node</code>、<code>claude-cli</code>、<code>codex-cli</code>、<code>cc-switch</code> 的可执行状态、版本号与 SHA-256 校验和（源码开发态未打包 <code>runtime/</code> 时，自动平滑回退查找宿主机 <code>PATH</code> 以方便本地 <code>go run</code> 调试）。</p>
+<p>在 <code>internal/workbench/workspace_components.go</code>（工作台系统 → 组件检查）中内置运行时完整性自检：默认仅加载 <code>.provena/runtime/</code> 下的内置二进制并核验 <code>manifest.json</code> SHA-256 校验和，默认<strong>不自动绑定宿主机 <code>PATH</code> 中的 <code>claude</code>/<code>codex</code>/<code>cc-switch</code></strong>（仅当开发者显式设置 <code>PROVENA_ALLOW_HOST_CLI_FALLBACK=1</code> 时启用开发态回退），且所有子进程强制重定向 <code>HOME</code> / <code>USERPROFILE</code> / <code>XDG_*</code> / <code>APPDATA</code> / <code>CLAUDE_CONFIG_DIR</code> / <code>CODEX_HOME</code> / <code>CC_SWITCH_HOME</code> 至 <code>.provena/runs/&lt;runId&gt;/</code> 内部。</p>
 
 <h2 id="s-7">7. 现有代码去留对照（之后剩什么）</h2>
 <p>重构遵循最小冲击原则：中层业务文件只换接口类型，不重写状态流转。</p>
@@ -1745,17 +1750,17 @@ type Runtime interface {
 <tr>
 <td><code>/api/v1/executor/status</code></td>
 <td><code>GET</code></td>
-<td>返回内置 <code>runtime/</code>（<code>node</code>、<code>claude-cli</code>、<code>codex-cli</code>、<code>cc-switch</code>）完整性与版本号、<code>cc-switch.db</code> 同步状态及当前角色生效路由表</td>
+<td>返回 <code>.provena/runtime/</code>（<code>node</code>、<code>claude-cli</code>、<code>codex-cli</code>、<code>cc-switch</code>）完整性与版本号、<code>.provena/cc-switch/cc-switch.db</code> 隔离状态及当前角色生效路由表</td>
 </tr>
 <tr>
 <td><code>/api/v1/ccswitch/profiles</code></td>
-<td><code>GET</code> / <code>POST</code></td>
-<td>列出内建或挂载的 <code>cc-switch.db</code> 全部供应商档案；支持新增、一键导入宿主 <code>~/.cc-switch/cc-switch.db</code> 或触发连通性探测</td>
+<td><code>GET</code> / <code>POST</code> / <code>DELETE</code></td>
+<td>列出/维护 <code>.provena/cc-switch/cc-switch.db</code> 独立供应商档案与连通性探测（严格禁止共享或读取宿主机 <code>~/.cc-switch</code>）</td>
 </tr>
 <tr>
-<td><code>/api/v1/ccswitch/activate-host</code></td>
+<td><code>/api/v1/ccswitch/activate-isolated</code></td>
 <td><code>POST</code></td>
-<td>（仅用户手动点击时）调用 <code>cc-switch</code> 把指定档案同步为宿主机终端全局默认配置</td>
+<td>将指定档案设为 <code>.provena/homes/{claude,codex}</code> 独立隔离默认配置（<code>/activate-host</code> 已强制拦截返回 403，绝不触碰宿主机全局 CLI 目录）</td>
 </tr>
 <tr>
 <td><code>/api/v1/executor/routing</code></td>

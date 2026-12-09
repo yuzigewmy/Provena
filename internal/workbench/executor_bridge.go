@@ -21,6 +21,7 @@ import (
 // It bridges CC-Switch profiles, bundled runtime/ binaries, loopback zero-secret proxy,
 // in-step peer-critic MCP bridge, 3-source citation quorum verification, and live SSE traces.
 type ExecutorBridge struct {
+	ProvenaDir    string
 	Store         *Store
 	CCSwitch      *ccswitch.Manager
 	Locator       *runtimepkg.Locator
@@ -33,20 +34,30 @@ type ExecutorBridge struct {
 	MockRuntime   executor.Runtime // Optional test override; nil in production
 }
 
-// NewExecutorBridge initializes the v1.2 runtime control plane rooted at dataDir.
-func NewExecutorBridge(store *Store, dataDir, repoAgentsDir, loopbackOrigin string) (*ExecutorBridge, error) {
-	ccMgr, err := ccswitch.Open(dataDir)
+// NewExecutorBridge initializes the v1.2 runtime control plane strictly isolated inside
+// provenaRoot (normalized to <root>/.provena/{runtime,cc-switch,homes,runs}).
+func NewExecutorBridge(store *Store, provenaRoot, repoAgentsDir, loopbackOrigin string) (*ExecutorBridge, error) {
+	provenaDir, err := ccswitch.NormalizeProvenaDir(provenaRoot)
+	if err != nil {
+		return nil, err
+	}
+	ccMgr, err := ccswitch.Open(provenaDir)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(repoAgentsDir) == "" {
 		repoAgentsDir = discoverAgentsDir()
 	}
-	loc := runtimepkg.NewLocator("")
+	runtimeDir := filepath.Join(provenaDir, "runtime")
+	if envRT := strings.TrimSpace(os.Getenv(runtimepkg.EnvRuntimeDir)); envRT != "" {
+		runtimeDir = envRT
+	}
+	loc := runtimepkg.NewLocator(runtimeDir)
 	proxy := executor.NewCredentialProxy(loopbackOrigin)
 	peerMCP := executor.NewPeerCriticMCPBridge(loopbackOrigin)
 
 	bridge := &ExecutorBridge{
+		ProvenaDir:    provenaDir,
 		Store:         store,
 		CCSwitch:      ccMgr,
 		Locator:       loc,
@@ -57,7 +68,8 @@ func NewExecutorBridge(store *Store, dataDir, repoAgentsDir, loopbackOrigin stri
 		Traces:        newTaskTraceHub(),
 	}
 
-	runsRoot := filepath.Join(dataDir, "runs")
+	runsRoot := filepath.Join(provenaDir, "runs")
+	_ = os.MkdirAll(runsRoot, 0o700)
 	runtimePaths := []string{}
 	if nodeSt := loc.ResolveNode(); nodeSt.Ready && nodeSt.Command != "" {
 		runtimePaths = append(runtimePaths, executor.PrependDirOf(nodeSt.Command))
@@ -278,6 +290,7 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 				ProxyAuthSecret: proxySecret,
 				PeerMCPURL:      peerMCPURL,
 				AllowWebSearch:  allowWebSearch,
+				ProvenaHomesDir: b.CCSwitch.HomesDir(),
 			})
 			if pErr != nil {
 				return nil, nil, pErr

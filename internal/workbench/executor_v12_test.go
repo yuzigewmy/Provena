@@ -138,6 +138,24 @@ func TestV12ExecutorEndpointsAndWordTrackChangesExport(t *testing.T) {
 		t.Fatalf("expected probe ok=true, got %s", res.Body.String())
 	}
 
+	// 2b. Verify strict .provena/ host isolation: import_host, set_shared_host, and activate-host are 403 forbidden;
+	// activate-isolated writes strictly into .provena/homes/claude/settings.json.
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, v12Req(http.MethodPost, "/api/v1/ccswitch/profiles", `{"action":"import_host"}`))
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "HOST_ISOLATION_ENFORCED") {
+		t.Fatalf("expected 403 HOST_ISOLATION_ENFORCED on import_host, got %d: %s", res.Code, res.Body.String())
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, v12Req(http.MethodPost, "/api/v1/ccswitch/activate-host", `{"appType":"claude","profileId":"test-claude-profile"}`))
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "HOST_ISOLATION_ENFORCED") {
+		t.Fatalf("expected 403 HOST_ISOLATION_ENFORCED on activate-host, got %d: %s", res.Code, res.Body.String())
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, v12Req(http.MethodPost, "/api/v1/ccswitch/activate-isolated", `{"appType":"claude","profileId":"test-claude-profile"}`))
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 on activate-isolated, got %d: %s", res.Code, res.Body.String())
+	}
+
 	// 3. PUT & GET /api/v1/executor/routing (project-scoped override including deep_execute)
 	routeBody := `{"scope":"` + project.ProjectID + `","routes":[{"role":"deep_execute","engine":"claude-cli","profileId":"test-claude-profile","maxTurns":28,"allowWebSearch":true,"enablePeerMcp":true}]}`
 	res = httptest.NewRecorder()

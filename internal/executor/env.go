@@ -55,6 +55,8 @@ var forbiddenEnvPrefixes = []string{
 	"OPENAI_",
 	"CLAUDE_",
 	"CODEX_",
+	"CC_SWITCH_",
+	"CCSWITCH_",
 	"GEMINI_",
 	"GOOGLE_API_",
 	"DEEPSEEK_",
@@ -144,6 +146,26 @@ func SanitizedEnv(parent []string, extra map[string]string, prependPaths ...stri
 				merged[pathKey] = strings.Join(cleanDirs, sep)
 			}
 			upperToKey["PATH"] = pathKey
+		}
+	}
+
+	// If caller isolates HOME / USERPROFILE (always true for .provena CLI runs),
+	// strip inherited Windows/XDG host home pointers so child CLIs cannot escape
+	// back into the host user's ~/.claude, ~/.codex, or ~/.cc-switch directories.
+	isolatesHome := false
+	for k := range extra {
+		uk := strings.ToUpper(strings.TrimSpace(k))
+		if uk == "HOME" || uk == "USERPROFILE" {
+			isolatesHome = true
+			break
+		}
+	}
+	if isolatesHome {
+		for _, drop := range []string{"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+			if prev, exists := upperToKey[drop]; exists {
+				delete(merged, prev)
+				delete(upperToKey, drop)
+			}
 		}
 	}
 

@@ -2,7 +2,7 @@ package ccswitch
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,50 +67,61 @@ func TestOpenSeedsBuiltInTemplatesAndUpsertsProfiles(t *testing.T) {
 	}
 }
 
-func TestImportFromHostCCSwitchDBCompatSchema(t *testing.T) {
+func TestStrictProvenaDirectoryIsolationBlocksHostSharingAndHostMutation(t *testing.T) {
 	ctx := context.Background()
-	hostDir := t.TempDir()
-	hostDBPath := filepath.Join(hostDir, "cc-switch.db")
-	hostDB, err := sql.Open("sqlite", hostDBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hostDB.Exec(ccSwitchSchema); err != nil {
-		t.Fatal(err)
-	}
-	// Insert real-schema claude and codex entries matching host ~/.cc-switch/cc-switch.db.
-	_, err = hostDB.Exec(`INSERT INTO providers (id, app_type, name, settings_config, is_current) VALUES
-		('host-claude', 'claude', 'Host Claude', '{"env":{"ANTHROPIC_BASE_URL":"https://c.example.com","ANTHROPIC_AUTH_TOKEN":"host-claude-secret","ANTHROPIC_MODEL":"claude-sonnet-4-5"}}', 1),
-		('host-codex', 'codex', 'Host Codex', '{"auth":{"OPENAI_API_KEY":"host-codex-secret"},"config":"model_provider = \"openai\"\nmodel = \"gpt-5.2\"\n[model_providers.openai]\nbase_url = \"https://o.example.com/v1\"\nwire_api = \"responses\"\n"}', 1)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = hostDB.Close()
-
-	mgr, err := Open(t.TempDir())
+	root := t.TempDir()
+	mgr, err := Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	mgr.SetHostDBPath(hostDBPath)
 
+	// Verify DB and homes live strictly under <root>/.provena/
+	wantDB := filepath.Join(root, ".provena", "cc-switch", "cc-switch.db")
+	if mgr.DBPath() != wantDB {
+		t.Fatalf("expected DB under .provena, got %q want %q", mgr.DBPath(), wantDB)
+	}
+	if _, err := os.Stat(wantDB); err != nil {
+		t.Fatalf("expected .provena/cc-switch/cc-switch.db to exist: %v", err)
+	}
+	for _, sub := range []string{"claude", "codex", "cc-switch"} {
+		if info, err := os.Stat(filepath.Join(mgr.HomesDir(), sub)); err != nil || !info.IsDir() {
+			t.Fatalf("expected isolated .provena/homes/%s directory: %v", sub, err)
+		}
+	}
+
+	// Host sharing, host import, and host global mutation must all be refused.
 	status := mgr.HostStatus(ctx)
-	if !status.HostExists || status.HostProfiles != 2 {
-		t.Fatalf("unexpected host status: %+v", status)
+	if !status.Isolated || status.HostExists || status.SharedMode || status.ActiveDBPath != ".provena/cc-switch/cc-switch.db" {
+		t.Fatalf("unexpected isolated status: %+v", status)
+	}
+	if err := mgr.SetSharedHostMode(ctx, true); !errors.Is(err, ErrHostIsolationEnforced) {
+		t.Fatalf("expected ErrHostIsolationEnforced on SetSharedHostMode(true), got %v", err)
+	}
+	if _, err := mgr.ImportFromHostDB(ctx); !errors.Is(err, ErrHostIsolationEnforced) {
+		t.Fatalf("expected ErrHostIsolationEnforced on ImportFromHostDB, got %v", err)
+	}
+	if err := mgr.ActivateHostDefault(ctx, AppClaude, "anthropic-official"); !errors.Is(err, ErrHostIsolationEnforced) {
+		t.Fatalf("expected ErrHostIsolationEnforced on ActivateHostDefault, got %v", err)
 	}
 
-	imported, err := mgr.ImportFromHostDB(ctx)
-	if err != nil || imported != 2 {
-		t.Fatalf("expected 2 imported profiles, got %d (%v)", imported, err)
+	// ActivateIsolatedDefault writes strictly inside .provena/homes/claude/settings.json.
+	if _, err := mgr.UpsertProfile(ctx, UpsertProfileInput{
+		ID:      "iso-claude",
+		AppType: AppClaude,
+		Name:    "Isolated Claude",
+		BaseURL: "https://isolated.example.com",
+		APIKey:  "test-isolated-key-0001",
+		Model:   "claude-sonnet-4-6",
+	}); err != nil {
+		t.Fatal(err)
 	}
-
-	hc, err := mgr.ResolveProfile(ctx, "host-claude", AppClaude)
-	if err != nil || hc.BaseURL != "https://c.example.com" || hc.Model != "claude-sonnet-4-5" || hc.APIKey != "host-claude-secret" {
-		t.Fatalf("unexpected imported host-claude: %+v (%v)", hc, err)
+	if err := mgr.ActivateIsolatedDefault(ctx, AppClaude, "iso-claude"); err != nil {
+		t.Fatalf("ActivateIsolatedDefault failed: %v", err)
 	}
-	hx, err := mgr.ResolveProfile(ctx, "host-codex", AppCodex)
-	if err != nil || hx.BaseURL != "https://o.example.com/v1" || hx.Model != "gpt-5.2" || hx.WireAPI != "responses" || hx.APIKey != "host-codex-secret" {
-		t.Fatalf("unexpected imported host-codex: %+v (%v)", hx, err)
+	isoSettings := filepath.Join(mgr.HomesDir(), "claude", "settings.json")
+	if raw, err := os.ReadFile(isoSettings); err != nil || !strings.Contains(string(raw), "claude-sonnet-4-6") {
+		t.Fatalf("expected isolated settings.json under .provena/homes/claude, got err=%v body=%s", err, string(raw))
 	}
 }
 
@@ -150,13 +161,22 @@ func TestConcurrentTransientProjectionsZeroRawSecretsAndZeroHostPollution(t *tes
 				ProxyAuthSecret: ephemeral,
 				PeerMCPURL:      "http://127.0.0.1:18080/internal/mcp/peer-critic/tok",
 				AllowWebSearch:  true,
-				HostHomeDir:     fakeHostHome,
+				ProvenaHomesDir: filepath.Join(runsRoot, "homes"),
 			})
 			if err != nil {
 				errs <- err
 				return
 			}
 			defer proj.Cleanup()
+
+			// Verify HOME / USERPROFILE / XDG / CC_SWITCH_HOME are all isolated inside runDir.
+			for _, envKey := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA", "CC_SWITCH_HOME"} {
+				val := proj.EnvVars[envKey]
+				if val == "" || !strings.HasPrefix(val, runDir) {
+					errs <- fmt.Errorf("projection %d did not isolate %s inside runDir: %q", idx, envKey, val)
+					return
+				}
+			}
 
 			var content []byte
 			if appType == AppClaude {

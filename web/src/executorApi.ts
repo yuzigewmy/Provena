@@ -35,7 +35,9 @@ export interface RuntimeReport {
 }
 
 export interface CCSwitchHostStatus {
-  hostPath: string
+  isolated?: boolean
+  provenaDir?: string
+  hostPath?: string
   hostExists: boolean
   hostProfiles: number
   sharedMode: boolean
@@ -241,30 +243,6 @@ export function deleteCCSwitchProfile(appType: string, profileId: string, signal
   )
 }
 
-export function importHostCCSwitchProfiles(signal?: AbortSignal) {
-  return fetchJson<{ imported: number; hostStatus: CCSwitchHostStatus; profiles: CCSwitchProfile[] }>(
-    '/api/v1/ccswitch/profiles',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'import_host' }),
-      signal,
-    },
-  )
-}
-
-export function setSharedHostCCSwitchMode(sharedMode: boolean, signal?: AbortSignal) {
-  return fetchJson<{ hostStatus: CCSwitchHostStatus; profiles: CCSwitchProfile[] }>(
-    '/api/v1/ccswitch/profiles',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'set_shared_host', sharedMode }),
-      signal,
-    },
-  )
-}
-
 export function probeCCSwitchProfile(appType: string, profileId: string, signal?: AbortSignal) {
   return fetchJson<ProbeResult>('/api/v1/ccswitch/profiles', {
     method: 'POST',
@@ -274,8 +252,8 @@ export function probeCCSwitchProfile(appType: string, profileId: string, signal?
   })
 }
 
-export function activateHostCCSwitchDefault(appType: string, profileId: string, signal?: AbortSignal) {
-  return fetchJson<{ ok: boolean; message: string }>('/api/v1/ccswitch/activate-host', {
+export function activateIsolatedCCSwitchDefault(appType: string, profileId: string, signal?: AbortSignal) {
+  return fetchJson<{ ok: boolean; message: string }>('/api/v1/ccswitch/activate-isolated', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ appType, profileId }),

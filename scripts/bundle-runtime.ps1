@@ -1,6 +1,6 @@
 # Provena R0 Batteries-Included Runtime Bundler (Windows PowerShell)
-# Stages portable Node.js LTS, Claude Code CLI, Codex CLI, and CC-Switch into .\runtime\
-# and writes SHA-256 locked .\runtime\manifest.json.
+# Stages portable Node.js LTS, Claude Code CLI, Codex CLI, and CC-Switch into .\.provena\runtime\
+# and initializes isolated .\.provena\{cc-switch,homes,runs} with SHA-256 locked manifest.json.
 [CmdletBinding()]
 param(
   [string]$RuntimeDir = "",
@@ -9,12 +9,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
+$ProvenaDir = if ($env:PROVENA_HOME) { $env:PROVENA_HOME } else { Join-Path $RootDir ".provena" }
 if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
-  $RuntimeDir = if ($env:PROVENA_RUNTIME_DIR) { $env:PROVENA_RUNTIME_DIR } else { Join-Path $RootDir "runtime" }
+  $RuntimeDir = if ($env:PROVENA_RUNTIME_DIR) { $env:PROVENA_RUNTIME_DIR } else { Join-Path $ProvenaDir "runtime" }
 }
 
 foreach ($sub in @("node", "claude-cli", "codex-cli", "cc-switch")) {
   New-Item -ItemType Directory -Force -Path (Join-Path $RuntimeDir $sub) | Out-Null
+}
+foreach ($iso in @("cc-switch", "homes\claude", "homes\codex", "homes\cc-switch", "runs")) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $ProvenaDir $iso) | Out-Null
 }
 
 function Add-ManifestEntry($Components, $Id, $RelPath, $Version) {

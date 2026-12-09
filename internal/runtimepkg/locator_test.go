@@ -121,3 +121,23 @@ func TestBundledClaudeCLIUsesBundledNode(t *testing.T) {
 		t.Fatalf("expected ready cc-switch component in report: %+v", report.Components)
 	}
 }
+
+func TestLocatorIsolatesFromHostPathByDefault(t *testing.T) {
+	emptyRuntime := filepath.Join(t.TempDir(), ".provena", "runtime")
+	t.Setenv(EnvNodeBin, "")
+	t.Setenv(EnvClaudeBin, "")
+	t.Setenv(EnvCodexBin, "")
+	t.Setenv(EnvCCSwitchBin, "")
+	t.Setenv(EnvAllowHostFallback, "")
+
+	loc := NewLocator(emptyRuntime)
+	if claude := loc.ResolveClaudeCLI(); claude.Ready || claude.Source != "missing" {
+		t.Fatalf("expected isolated missing claude-cli without host PATH fallback, got %+v", claude)
+	}
+	if codex := loc.ResolveCodexCLI(); codex.Ready || codex.Source != "missing" {
+		t.Fatalf("expected isolated missing codex-cli without host PATH fallback, got %+v", codex)
+	}
+	if cc := loc.ResolveCCSwitch(); !cc.Ready || cc.Source != "builtin" {
+		t.Fatalf("expected builtin isolated cc-switch (never host PATH), got %+v", cc)
+	}
+}
