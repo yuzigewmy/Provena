@@ -411,30 +411,30 @@ def assemble(source, *, preset="default"):
 
 
 def replace_placeholders_in_paragraph(paragraph, mapping):
+    if not mapping:
+        return
     text = paragraph.text
     if not text or not any(token in text for token in mapping):
         return
-    # Prefer replacing inside individual runs to preserve mixed run styles.
-    for run in paragraph.runs:
-        if any(token in run.text for token in mapping):
-            updated = run.text
-            for token, value in mapping.items():
-                if token in updated:
-                    updated = updated.replace(token, value)
-            run.text = updated
-    # Handle placeholders split across multiple Word XML runs.
-    current = paragraph.text
-    if any(token in current for token in mapping):
-        updated = current
-        for token, value in mapping.items():
-            if token in updated:
-                updated = updated.replace(token, value)
-        if paragraph.runs:
-            paragraph.runs[0].text = updated
-            for extra in paragraph.runs[1:]:
-                extra.text = ""
-        else:
-            paragraph.add_run(updated)
+    pattern = re.compile("|".join(re.escape(token) for token in mapping))
+    total_matches = len(pattern.findall(text))
+    if total_matches == 0:
+        return
+    run_matches = sum(len(pattern.findall(run.text)) for run in paragraph.runs)
+    # Single-pass replacement prevents chained expansion (e.g. {{title}} containing {{author}}).
+    if run_matches == total_matches:
+        for run in paragraph.runs:
+            if pattern.search(run.text):
+                run.text = pattern.sub(lambda m: mapping[m.group(0)], run.text)
+        return
+    # Placeholder is split across multiple Word XML runs: replace once on the original combined text.
+    updated = pattern.sub(lambda m: mapping[m.group(0)], text)
+    if paragraph.runs:
+        paragraph.runs[0].text = updated
+        for extra in paragraph.runs[1:]:
+            extra.text = ""
+    else:
+        paragraph.add_run(updated)
 
 
 def iter_table_cells(tables):
@@ -471,6 +471,26 @@ def assemble_with_template(source, template_path, meta, *, preset="default"):
         "{{abstract}}": sanitize_xml(str(meta.get("abstract") or "")),
     }
 
+    # Pre-locate the template's original {{body}} slot before metadata substitution
+    # so literal "{{body}}" inside title/abstract metadata cannot hijack body insertion.
+    body_top_paragraph = None
+    body_top_only = False
+    for paragraph in list(document.paragraphs):
+        if "{{body}}" in paragraph.text:
+            body_top_paragraph = paragraph
+            body_top_only = paragraph.text.strip() == "{{body}}"
+            break
+
+    body_cell_paragraph = None
+    if body_top_paragraph is None:
+        for cell in iter_table_cells(document.tables):
+            for paragraph in list(cell.paragraphs):
+                if "{{body}}" in paragraph.text:
+                    body_cell_paragraph = paragraph
+                    break
+            if body_cell_paragraph is not None:
+                break
+
     replace_placeholders_in_container(document, mapping)
     for section in document.sections:
         for hf in (
@@ -487,33 +507,22 @@ def assemble_with_template(source, template_path, meta, *, preset="default"):
     three_line = preset != "default" and PRESET_CONFIGS[preset]["three_line_table"]
     body_inserted = False
 
-    # Replace {{body}} in top-level paragraphs by inserting rendered Markdown blocks in place.
-    for paragraph in list(document.paragraphs):
-        if "{{body}}" in paragraph.text:
-            target = paragraph._p
-            created = append_markdown(document, source, three_line=three_line)
-            for elem in created:
-                target.addprevious(elem)
-            if paragraph.text.strip() == "{{body}}":
-                parent = target.getparent()
-                if parent is not None:
-                    parent.remove(target)
-            else:
-                replace_placeholders_in_paragraph(paragraph, {"{{body}}": ""})
-            body_inserted = True
-            break
-
-    # Fallback: check if {{body}} sits inside a table cell.
-    if not body_inserted:
-        for cell in iter_table_cells(document.tables):
-            for paragraph in list(cell.paragraphs):
-                if "{{body}}" in paragraph.text:
-                    plain_body = source.replace("\r\n", "\n").replace("\r", "\n").strip()
-                    replace_placeholders_in_paragraph(paragraph, {"{{body}}": plain_body})
-                    body_inserted = True
-                    break
-            if body_inserted:
-                break
+    if body_top_paragraph is not None:
+        target = body_top_paragraph._p
+        created = append_markdown(document, source, three_line=three_line)
+        for elem in created:
+            target.addprevious(elem)
+        if body_top_only:
+            parent = target.getparent()
+            if parent is not None:
+                parent.remove(target)
+        else:
+            replace_placeholders_in_paragraph(body_top_paragraph, {"{{body}}": ""})
+        body_inserted = True
+    elif body_cell_paragraph is not None:
+        plain_body = source.replace("\r\n", "\n").replace("\r", "\n").strip()
+        replace_placeholders_in_paragraph(body_cell_paragraph, {"{{body}}": plain_body})
+        body_inserted = True
 
     if not body_inserted:
         append_markdown(document, source, three_line=three_line)

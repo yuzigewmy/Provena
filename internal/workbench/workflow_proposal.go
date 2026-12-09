@@ -153,9 +153,10 @@ func proposalCheck(manuscript, defense string, goals proposalTargets, sources []
 		if inReferences {
 			continue
 		}
-		for _, match := range reviewCitation.FindAllStringSubmatch(text, -1) {
-			if available[match[1]] {
-				citations[match[1]] = true
+		keys, _ := extractReviewCitationKeys(text)
+		for _, key := range keys {
+			if available[key] {
+				citations[key] = true
 			}
 		}
 		for _, r := range reviewCitation.ReplaceAllString(text, "") {

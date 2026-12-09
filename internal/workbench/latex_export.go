@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -449,6 +450,8 @@ func (s *Store) handleLatexExport(latexBin string, asZip bool) http.HandlerFunc 
 			resp.Diagnostics = assetDiags
 			compileErr = fmt.Errorf("稿件引用了 %d 个未找到或不支持的图片资源，已中止 PDF 编译。", len(assetDiags))
 		} else {
+			s.latexPDFMu.Lock()
+			defer s.latexPDFMu.Unlock()
 			compileCtx, cancel := context.WithTimeout(ctx, latexCompileTimeout)
 			defer cancel()
 			pdfBytes, resp.Diagnostics, compileErr = compileLatexSource(compileCtx, latexBin, texContent, bibContent, bundledAssets)
@@ -485,13 +488,22 @@ func (s *Store) handleLatexExport(latexBin string, asZip bool) http.HandlerFunc 
 	}
 }
 
+const (
+	maxLatexBundledAssets    = 64
+	maxLatexSingleAssetBytes = 16 << 20
+	maxLatexTotalAssetBytes  = 64 << 20
+	maxLatexLogReadBytes     = 1 << 20
+	maxLatexAuxReadBytes     = 2 << 20
+)
+
 type latexAssetResolver struct {
-	store     *Store
-	docDir    string
-	materials []Material
-	files     []WorkspaceFile
-	byKey     map[string]latexBundledAsset
-	assets    []latexBundledAsset
+	store      *Store
+	docDir     string
+	materials  []Material
+	files      []WorkspaceFile
+	byKey      map[string]latexBundledAsset
+	assets     []latexBundledAsset
+	totalBytes int64
 }
 
 func (s *Store) newLatexAssetResolver(ctx context.Context, projectID, docPath string) (*latexAssetResolver, error) {
@@ -671,10 +683,23 @@ func (r *latexAssetResolver) resolve(rawSrc string) (latexBundledAsset, string, 
 	if existing, ok := r.byKey[cacheKey]; ok {
 		return existing, "", true
 	}
+	if len(r.assets) >= maxLatexBundledAssets {
+		return latexBundledAsset{}, fmt.Sprintf("稿件引用的图片资源数量超出单次 LaTeX 打包上限（%d 个）。", maxLatexBundledAssets), false
+	}
+
+	if info, statErr := os.Stat(r.store.materialObject(digest)); statErr == nil && info.Size() > maxLatexSingleAssetBytes {
+		return latexBundledAsset{}, fmt.Sprintf("图片资源 %q 体积超过单图打包上限（16 MiB）。", origName), false
+	}
 
 	data, err := r.store.readObject(digest)
 	if err != nil {
 		return latexBundledAsset{}, fmt.Sprintf("无法读取图片资源 %q 的对象内容。", origName), false
+	}
+	if len(data) > maxLatexSingleAssetBytes {
+		return latexBundledAsset{}, fmt.Sprintf("图片资源 %q 体积超过单图打包上限（16 MiB）。", origName), false
+	}
+	if r.totalBytes+int64(len(data)) > maxLatexTotalAssetBytes {
+		return latexBundledAsset{}, "稿件打包图片总大小超过上限（64 MiB）。", false
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
 		return latexBundledAsset{}, fmt.Sprintf("图片资源 %q 的对象摘要校验失败。", origName), false
@@ -694,6 +719,7 @@ func (r *latexAssetResolver) resolve(rawSrc string) (latexBundledAsset, string, 
 	}
 	r.byKey[cacheKey] = bundled
 	r.assets = append(r.assets, bundled)
+	r.totalBytes += int64(len(data))
 	return bundled, "", true
 }
 
@@ -747,6 +773,15 @@ func findCompanionBibtexBin(latexBin string) string {
 	return bibtex
 }
 
+func readFileCapped(filePath string, limit int64) ([]byte, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
 func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent string, assets []latexBundledAsset) ([]byte, []latexDiagnostic, error) {
 	tmpDir, err := os.MkdirTemp("", "research-latex-*")
 	if err != nil {
@@ -796,13 +831,13 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 		)
 		cmd.Dir = tmpDir
 		cmd.Env = texEnv
-		var combined bytes.Buffer
-		cmd.Stdout = &combined
-		cmd.Stderr = &combined
+		combined := newBoundedLogBuffer(maxLatexLogReadBytes)
+		cmd.Stdout = combined
+		cmd.Stderr = combined
 		runErr := cmd.Run()
 
-		logText := combined.String()
-		if fileLog, err := os.ReadFile(filepath.Join(tmpDir, "main.log")); err == nil && len(fileLog) > 0 {
+		logText, _ := combined.text()
+		if fileLog, err := readFileCapped(filepath.Join(tmpDir, "main.log"), maxLatexLogReadBytes); err == nil && len(fileLog) > 0 {
 			logText = logText + "\n" + string(fileLog)
 		}
 		return logText, runErr
@@ -837,7 +872,7 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 	}
 
 	// XeLaTeX records active citations in its auxiliary file. A literal \cite in a listing is not a citation.
-	aux, auxErr := os.ReadFile(filepath.Join(tmpDir, "main.aux"))
+	aux, auxErr := readFileCapped(filepath.Join(tmpDir, "main.aux"), maxLatexAuxReadBytes)
 	hasCitations := bytes.HasPrefix(aux, []byte(`\citation{`)) || bytes.Contains(aux, []byte("\n\\citation{"))
 	if !hasCitations && latexCitationWarning.MatchString(logText) {
 		return bibFailure("BibTeX 无法处理引文：XeLaTeX 辅助文件缺少可用的引文记录。")
@@ -853,13 +888,16 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 		bibCmd := exec.CommandContext(ctx, bibtexBin, "main")
 		bibCmd.Dir = tmpDir
 		bibCmd.Env = texEnv
+		bibOut := newBoundedLogBuffer(256 << 10)
+		bibCmd.Stdout = bibOut
+		bibCmd.Stderr = bibOut
 		if err := bibCmd.Run(); err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return bibFailure("BibTeX 处理参考文献超时，已中止 PDF 编译。")
 			}
 			return bibFailure("BibTeX 处理参考文献失败，请检查文献条目及本机 BibTeX 安装。")
 		}
-		bbl, err := os.ReadFile(filepath.Join(tmpDir, "main.bbl"))
+		bbl, err := readFileCapped(filepath.Join(tmpDir, "main.bbl"), maxLatexAuxReadBytes)
 		if err != nil || len(bytes.TrimSpace(bbl)) == 0 {
 			return bibFailure("BibTeX 未生成可用的参考文献，请检查文献条目和引用键。")
 		}
@@ -886,6 +924,9 @@ func compileLatexSource(ctx context.Context, latexBin, texContent, bibContent st
 	}
 	diagnostics := parseLatexLog(logText)
 	pdfPath := filepath.Join(tmpDir, "main.pdf")
+	if info, statErr := os.Stat(pdfPath); statErr == nil && info.Size() > maxDocxRenderedPDFCap {
+		return nil, diagnostics, errors.New("编译生成的 PDF 超过 64 MiB 上限，已中止保存。")
+	}
 	pdfBytes, readErr := os.ReadFile(pdfPath)
 	if runErr != nil || readErr != nil || len(pdfBytes) == 0 {
 		if len(diagnostics) == 0 {

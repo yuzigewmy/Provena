@@ -139,11 +139,19 @@ func (s *Store) docxPagesReceiptPath(materialID, sourceSHA256, pdfSHA256 string)
 	return filepath.Join(s.docxPagesDir(), fmt.Sprintf("%x.receipt", sum))
 }
 
-func (s *Store) registerDocxPagesReceipt(materialID, cacheKey string, rec docxPagesRecord) error {
+func (s *Store) registerDocxPagesReceiptLocked(materialID, cacheKey string, rec docxPagesRecord) error {
+	dir := s.docxPagesDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
 	p := s.docxPagesReceiptPath(materialID, rec.SourceSHA256, rec.PdfSHA256)
+	return writeDocxPagesCacheFile(p, []byte(cacheKey))
+}
+
+func (s *Store) registerDocxPagesReceipt(materialID, cacheKey string, rec docxPagesRecord) error {
 	s.docxPagesMu.Lock()
 	defer s.docxPagesMu.Unlock()
-	return writeDocxPagesCacheFile(p, []byte(cacheKey))
+	return s.registerDocxPagesReceiptLocked(materialID, cacheKey, rec)
 }
 
 func (s *Store) loadDocxPagesReceipt(materialID, sourceSHA256, pdfSHA256 string) (docxPagesRecord, []byte, bool) {
@@ -172,6 +180,7 @@ func (s *Store) saveCachedDocxPages(cacheKey string, rec docxPagesRecord, pdfByt
 	if err != nil {
 		return err
 	}
+	evictOldestManagedCacheGroups(dir, []string{".pdf", ".json"}, cacheKey, int64(len(pdfBytes)+len(metaRaw)), maxManagedCacheGroups, maxManagedCacheBytes, true)
 	if err := writeDocxPagesCacheFile(filepath.Join(dir, cacheKey+".pdf"), pdfBytes); err != nil {
 		return err
 	}
@@ -189,7 +198,18 @@ func writeDocxPagesCacheFile(destination string, data []byte) error {
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), destination)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if renameErr = os.Rename(tmp.Name(), destination); renameErr == nil {
+			return nil
+		}
+		if existing, rerr := os.ReadFile(destination); rerr == nil && bytes.Equal(existing, data) {
+			return nil
+		}
+		_ = os.Remove(destination)
+		time.Sleep(time.Duration(attempt+1) * 5 * time.Millisecond)
+	}
+	return renameErr
 }
 
 // countPDFPages counts real PDF pages in pure Go by parsing /Type /Page objects
@@ -225,7 +245,7 @@ func renderDocxToPDF(ctx context.Context, mode, resolved string, docxBytes []byt
 	if err != nil {
 		return nil, errors.New("无法创建真分页渲染临时目录。")
 	}
-	defer os.RemoveAll(tmpDir)
+	defer removeAllWithRetry(tmpDir)
 
 	inputPath := filepath.Join(tmpDir, "input.docx")
 	outputPath := filepath.Join(tmpDir, "output.pdf")
@@ -261,10 +281,18 @@ try {
     $doc = $app.Documents.Open($env:RESEARCH_DOCX_IN, $false, $true)
     $doc.ExportAsFixedFormat($env:RESEARCH_DOCX_OUT, 17)
 } finally {
-    if ($doc -ne $null) { try { $doc.Close($false) } catch {} }
-    if ($app -ne $null) { try { $app.Quit() } catch {} }
+    if ($doc -ne $null) {
+        try { $doc.Close($false) } catch {}
+        try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) } catch {}
+    }
+    if ($app -ne $null) {
+        try { $app.Quit() } catch {}
+        try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($app) } catch {}
+    }
+    try { [GC]::Collect(); [GC]::WaitForPendingFinalizers() } catch {}
 }`
 		cmd = exec.CommandContext(renderCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psScript)
+		cmd.WaitDelay = 3 * time.Second
 		cmd.Env = append(baseEnv,
 			"RESEARCH_DOCX_IN="+inputPath,
 			"RESEARCH_DOCX_OUT="+outputPath,
@@ -276,15 +304,22 @@ try {
 		expectedPDF = outputPath
 	}
 	cmd.Dir = tmpDir
-	var combined bytes.Buffer
-	cmd.Stdout = &combined
-	cmd.Stderr = &combined
+	combined := newBoundedLogBuffer(256 << 10)
+	cmd.Stdout = combined
+	cmd.Stderr = combined
 	runErr := cmd.Run()
 	if errors.Is(renderCtx.Err(), context.DeadlineExceeded) {
 		return nil, errors.New("DOCX 真分页渲染超时（超过 60 秒）。")
 	}
 	if runErr != nil {
 		return nil, errors.New("DOCX 真分页渲染器执行失败，请检查配置与文件完整性。")
+	}
+	info, statErr := os.Stat(expectedPDF)
+	if statErr != nil || info.Size() == 0 {
+		return nil, errors.New("DOCX 真分页渲染器未输出有效的 PDF 文件。")
+	}
+	if info.Size() > maxDocxRenderedPDFCap {
+		return nil, errors.New("生成的真分页 PDF 超出大小限制（64 MiB）。")
 	}
 	pdfBytes, err := os.ReadFile(expectedPDF)
 	if err != nil || len(pdfBytes) == 0 {
@@ -334,9 +369,17 @@ func (s *Store) handleRenderDocxPages(docxRenderer string) http.HandlerFunc {
 
 		s.docxPagesMu.Lock()
 		cachedRec, _, hit := s.loadCachedDocxPages(cacheKey, material.SHA256)
+		var receiptErr error
+		if hit {
+			receiptErr = s.registerDocxPagesReceiptLocked(materialID, cacheKey, cachedRec)
+		}
 		s.docxPagesMu.Unlock()
 		if hit {
-			s.writeDocxPagesResponse(w, projectID, materialID, cacheKey, cachedRec, true)
+			if receiptErr != nil {
+				writeStoreError(w, "register docx pages receipt", receiptErr)
+				return
+			}
+			writeDocxPagesJSON(w, projectID, materialID, cachedRec, true)
 			return
 		}
 
@@ -365,7 +408,9 @@ func (s *Store) handleRenderDocxPages(docxRenderer string) http.HandlerFunc {
 		}
 		s.docxPagesMu.Lock()
 		// Another render may have published this source and renderer while we
-		// were rendering. Keep the first valid PDF so issued receipts stay valid.
+		// were rendering. Keep the first valid PDF so issued receipts stay valid,
+		// and register the receipt under the same lock so cache clear cannot leave
+		// an orphan receipt without its backing PDF.
 		cachedRec, _, hit = s.loadCachedDocxPages(cacheKey, material.SHA256)
 		var saveErr error
 		if hit {
@@ -373,20 +418,23 @@ func (s *Store) handleRenderDocxPages(docxRenderer string) http.HandlerFunc {
 		} else {
 			saveErr = s.saveCachedDocxPages(cacheKey, rec, pdfBytes)
 		}
+		if saveErr == nil {
+			receiptErr = s.registerDocxPagesReceiptLocked(materialID, cacheKey, rec)
+		}
 		s.docxPagesMu.Unlock()
 		if saveErr != nil {
 			writeStoreError(w, "save docx pages cache", saveErr)
 			return
 		}
-		s.writeDocxPagesResponse(w, projectID, materialID, cacheKey, rec, hit)
+		if receiptErr != nil {
+			writeStoreError(w, "register docx pages receipt", receiptErr)
+			return
+		}
+		writeDocxPagesJSON(w, projectID, materialID, rec, hit)
 	}
 }
 
-func (s *Store) writeDocxPagesResponse(w http.ResponseWriter, projectID, materialID, cacheKey string, rec docxPagesRecord, cached bool) {
-	if err := s.registerDocxPagesReceipt(materialID, cacheKey, rec); err != nil {
-		writeStoreError(w, "register docx pages receipt", err)
-		return
-	}
+func writeDocxPagesJSON(w http.ResponseWriter, projectID, materialID string, rec docxPagesRecord, cached bool) {
 	query := url.Values{"sourceSha256": {rec.SourceSHA256}, "pdfSha256": {rec.PdfSHA256}}
 	pdfURL := fmt.Sprintf("%s/%s/materials/%s/docx-pages/pdf?%s",
 		projectsPath, url.PathEscape(projectID), url.PathEscape(materialID), query.Encode())

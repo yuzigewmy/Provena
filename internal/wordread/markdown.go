@@ -134,6 +134,8 @@ func parseXMLTree(ctx context.Context, r io.Reader) (*xmlNode, error) {
 			if len(stack) > 0 {
 				stack[len(stack)-1].Text.Write(t)
 			}
+		case xml.Directive:
+			return nil, fmt.Errorf("%w: XML directives are not allowed", ErrDocument)
 		}
 	}
 	if root == nil {
@@ -163,8 +165,15 @@ func ToMarkdown(ctx context.Context, source io.ReaderAt, size int64, limit int, 
 	}
 
 	files := make(map[string]*zip.File, len(archive.File))
+	docCount := 0
 	for _, entry := range archive.File {
 		if entry.Mode().IsRegular() && entry.Flags&1 == 0 {
+			if entry.Name == "word/document.xml" {
+				docCount++
+				if docCount > 1 {
+					return MarkdownResult{}, fmt.Errorf("%w: duplicate word/document.xml", ErrDocument)
+				}
+			}
 			files[entry.Name] = entry
 		}
 	}
@@ -211,29 +220,54 @@ func ToMarkdown(ctx context.Context, source io.ReaderAt, size int64, limit int, 
 	}
 
 	var blocks []string
+	approxBytes := 0
+	truncated := false
+	appendBlock := func(block string) bool {
+		if block == "" {
+			return false
+		}
+		if len(blocks) > 0 {
+			approxBytes += 2
+		}
+		blocks = append(blocks, block)
+		approxBytes += len(block)
+		if approxBytes > limit {
+			truncated = true
+			return true
+		}
+		return false
+	}
 	for _, child := range body.Children {
 		if err := ctx.Err(); err != nil {
 			return MarkdownResult{}, err
 		}
+		if approxBytes > limit {
+			truncated = true
+			break
+		}
 		switch child.Name {
 		case "p":
-			if block := conv.convertParagraph(child); block != "" {
-				blocks = append(blocks, block)
+			if appendBlock(conv.convertParagraph(child)) {
+				break
 			}
 		case "tbl":
-			if tbl := conv.convertTable(child); tbl != "" {
-				blocks = append(blocks, tbl)
+			if appendBlock(conv.convertTable(child)) {
+				break
 			}
 		case "sdt":
 			if content := child.findFirst("sdtContent"); content != nil {
 				for _, sub := range content.Children {
+					if approxBytes > limit {
+						truncated = true
+						break
+					}
 					if sub.Name == "p" {
-						if block := conv.convertParagraph(sub); block != "" {
-							blocks = append(blocks, block)
+						if appendBlock(conv.convertParagraph(sub)) {
+							break
 						}
 					} else if sub.Name == "tbl" {
-						if tbl := conv.convertTable(sub); tbl != "" {
-							blocks = append(blocks, tbl)
+						if appendBlock(conv.convertTable(sub)) {
+							break
 						}
 					}
 				}
@@ -242,7 +276,6 @@ func ToMarkdown(ctx context.Context, source io.ReaderAt, size int64, limit int, 
 	}
 
 	md := strings.TrimSpace(strings.Join(blocks, "\n\n"))
-	truncated := false
 	if len(md) > limit {
 		md = truncateUTF8Bytes(md, limit)
 		truncated = true

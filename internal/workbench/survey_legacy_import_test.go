@@ -260,8 +260,18 @@ func TestSurveyLegacyImportXLSAndSAVCapabilityAndConversion(t *testing.T) {
 }
 
 func TestLegacySurveyBootstrapFormatsMissingAndErrorCells(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
+	var python string
+	for _, cand := range []string{"python3", "python"} {
+		resolved, err := exec.LookPath(cand)
+		if err != nil {
+			continue
+		}
+		if err := exec.Command(resolved, "-c", "import sys; assert sys.version_info >= (3, 8)").Run(); err == nil {
+			python = resolved
+			break
+		}
+	}
+	if python == "" {
 		t.Skip("python3 not installed")
 	}
 	modDir := t.TempDir()

@@ -124,3 +124,21 @@ func TestPaperWorkflowChecksItsSavedManuscript(t *testing.T) {
 		t.Fatalf("old manuscript selector after rerun returned %v", err)
 	}
 }
+
+func TestCheckWorkflowCitationsIgnoresCodeSpansButRejectsProsePlaceholders(t *testing.T) {
+	outlineWithCode := "# 论文大纲\n\n- 缺失文献：待补（登记文献后按 `[@ref-…]` 格式引用）\n\n```markdown\n示例 [@ref-demo]\n```\n"
+	if err := checkWorkflowCitations(outlineWithCode, nil, false); err != nil {
+		t.Fatalf("expected inline/fenced code citation syntax to pass with 0 sources, got %v", err)
+	}
+	if err := checkWorkflowCitations(outlineWithCode, nil, true); err == nil {
+		t.Fatal("expected requireCitation=true to reject markdown that only mentions citation syntax in code")
+	}
+	proseHallucination := "# 论文大纲\n\n已有研究表明结论成立 [@ref-hallucinated]。"
+	if err := checkWorkflowCitations(proseHallucination, nil, false); err == nil || !strings.Contains(err.Error(), "来源清单之外") {
+		t.Fatalf("expected prose hallucinated citation to fail, got %v", err)
+	}
+	strayTicksAcrossParagraphs := "第一段含未闭合反引号 ` 示例\n\n第二段伪造引用 [@ref-fake]\n\n第三段另一个未闭合反引号 `"
+	if err := checkWorkflowCitations(strayTicksAcrossParagraphs, nil, false); err == nil {
+		t.Fatal("expected stray backticks across paragraphs not to mask prose citations")
+	}
+}

@@ -166,6 +166,7 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var createdMaterials []string
+	var savedImageTargets []string
 	rollbackMaterials := func() {
 		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), taskDBLimit)
 		defer stop()
@@ -188,7 +189,9 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 		if created {
 			createdMaterials = append(createdMaterials, material.MaterialID)
 		}
-		return "material:" + material.MaterialID, "", nil
+		target := "material:" + material.MaterialID
+		savedImageTargets = append(savedImageTargets, target)
+		return target, "", nil
 	})
 	if err != nil {
 		rollbackMaterials()
@@ -205,6 +208,25 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "EMPTY_DOCUMENT", "Word 文档中未提取到可编辑的文本、公式或图片内容。")
 		return
 	}
+	imageCount := result.ImageCount
+	if result.Truncated && (len(createdMaterials) > 0 || len(savedImageTargets) > 0) {
+		if len(createdMaterials) > 0 {
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), taskDBLimit)
+			for _, id := range createdMaterials {
+				if !strings.Contains(text, "material:"+id) {
+					_ = s.deleteMaterial(cleanupCtx, projectID, id)
+				}
+			}
+			stop()
+		}
+		retained := make(map[string]bool)
+		for _, target := range savedImageTargets {
+			if strings.Contains(text, target) {
+				retained[target] = true
+			}
+		}
+		imageCount = len(retained)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Content      string `json:"content"`
 		Truncated    bool   `json:"truncated,omitempty"`
@@ -213,7 +235,7 @@ func (s *Store) handleExtractWordText(w http.ResponseWriter, r *http.Request) {
 	}{
 		Content:      text + "\n",
 		Truncated:    result.Truncated,
-		ImageCount:   result.ImageCount,
+		ImageCount:   imageCount,
 		FormulaCount: result.FormulaCount,
 	})
 }

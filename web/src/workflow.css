@@ -189,6 +189,26 @@
 .workflow-topic-evaluation dd { min-inline-size: 0; }
 
 .workflow-controls { display: grid; gap: 0.75rem; justify-items: start; }
+.workflow-controls > .field { inline-size: min(100%, 32rem); min-inline-size: 0; }
+.workflow-controls > .field:has(textarea),
+.workflow-controls > .workflow-topic-requirements,
+.workflow-controls > .workflow-step-order,
+.workflow-controls > .workflow-artifact-history,
+.workflow-controls > .create-form { inline-size: 100%; min-inline-size: 0; }
+.workflow-actions:has(> .field) { align-items: end; }
+.workflow-actions > .field { flex: 1 1 12rem; max-inline-size: 18rem; min-inline-size: 0; }
+.workflow-actions > .field :is(input, select) {
+  min-block-size: 2.25rem;
+  font-size: 0.8125rem;
+}
+.workflow-actions > .field select {
+  block-size: 2.25rem;
+  line-height: 1.25rem;
+  max-inline-size: none;
+  padding: 0.4375rem 2.125rem 0.4375rem 0.6875rem;
+  background-position: right 0.6875rem center;
+  background-size: 0.875rem 0.875rem;
+}
 .workflow-checkpoint {
   display: flex;
   align-items: center;

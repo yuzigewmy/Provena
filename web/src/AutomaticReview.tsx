@@ -15,6 +15,24 @@ const reviewDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeS
 const encoder = new TextEncoder()
 const pollInterval = 2_000
 
+const criteriaPerspectivePresets: ReadonlyArray<{ id: string; label: string; prompt: string }> = [
+  {
+    id: 'method',
+    label: '方法与统计视角',
+    prompt: '请以方法与统计审稿人视角严格核查：1) 对照与基线设置是否公平；2) 样本量、统计检验前提与不确定性是否披露；3) 是否存在数据泄露或正文数值与图表不一致；4) 不要为追求文字平滑而削弱可检验主张。',
+  },
+  {
+    id: 'literature',
+    label: '文献与贡献视角',
+    prompt: '请以文献与贡献审稿人视角严格核查：1) 是否遗漏关键研究流派或最新基线；2) 核心创新边界是否超出当前证据范围；3) 引文是否准确支撑所在句子；4) 保留有锋芒的学术定位，避免改写为平庸套话。',
+  },
+  {
+    id: 'redteam',
+    label: '红队证伪视角',
+    prompt: '请以红队证伪审稿人视角审查：主动寻找最可能导致拒稿的 3 个替代解释、反例或边界外推漏洞，并对每个主要问题给出最小可复验补救建议。',
+  },
+]
+
 interface ReviewOptions {
   target: string
   maxRounds: number
@@ -200,6 +218,22 @@ function ReviewForm({ id, dirty, configured, defaults, pending, error, onCreate 
             }}>恢复默认提示词</button>
         )}
       </div>
+      <div className="workspace-perspective-bar" role="group" aria-label="快速套用视角评审标准">
+        {criteriaPerspectivePresets.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            className="workspace-perspective-pill"
+            disabled={!!pending}
+            onClick={() => {
+              touched.current.criteria = true
+              setCriteria(preset.prompt)
+            }}
+          >
+            套用：{preset.label}
+          </button>
+        ))}
+      </div>
       <textarea id={`${id}-criteria`} className="workspace-text" rows={5} dir="auto" value={criteria} readOnly={!!pending}
         aria-invalid={invalidCriteria || undefined} aria-describedby={`${id}-criteria-hint`}
         onChange={(event) => {
@@ -207,7 +241,7 @@ function ReviewForm({ id, dirty, configured, defaults, pending, error, onCreate 
           setCriteria(event.currentTarget.value)
         }} />
       <p id={`${id}-criteria-hint`} className={invalidCriteria ? 'form-error' : 'workspace-note'}>
-        {invalidCriteria ? '审稿提示词须在 16 KiB 以内且不含空字符。' : '已自动载入项目默认审稿提示词，可自由修改（最多 16 KiB）。'}
+        {invalidCriteria ? '审稿提示词须在 16 KiB 以内且不含空字符。' : '已自动载入项目默认审稿提示词，可自由修改（最多 16 KiB）；建议关注 major 证据硬伤而非单纯刷高分数。'}
       </p>
     </div>
     <p className="workspace-note" id={`${id}-authorization`}>
