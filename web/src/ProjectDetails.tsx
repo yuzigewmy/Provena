@@ -9,6 +9,7 @@ import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
 import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import { EngineeringPreview } from './EngineeringPreview'
+import { ExecutorProjectPanel } from './ExecutorProjectPanel'
 import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
 import type { ReviewLink } from './notificationApi'
 import { ProjectAdministration } from './ProjectAdministration'
@@ -568,6 +569,7 @@ export function ProjectDetails({
                 </details>
               )}
               {reviewLink && <ReviewNoticeDetail projectId={project.projectId} reviewLink={reviewLink} />}
+              {!hasWorkflow && <ExecutorProjectPanel projectId={project.projectId} />}
               <ProjectMemorySummary projectId={project.projectId} />
               <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} onStopped={refreshWorkflow} />
               <ProjectEventsPanel projectId={project.projectId} />
@@ -577,6 +579,7 @@ export function ProjectDetails({
           {/* 2. Automated Workflow */}
           {hasWorkflow && shouldMountTab('workflow') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
+              <ExecutorProjectPanel projectId={project.projectId} />
               <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
                 <WorkflowPanel
                   projectId={project.projectId}

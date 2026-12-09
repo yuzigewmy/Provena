@@ -15,6 +15,7 @@ import type {
   ModelConnectionStatus,
   ModelDiscoverResult,
 } from './modelConnectionApi'
+import { CCSwitchControlPlane } from './CCSwitchControlPlane'
 import { errorMessage } from './projects'
 import './model-connection.css'
 
@@ -270,8 +271,10 @@ function ConnectionDetails() {
   const visibleModels = onlyAvailable && availableModels.length > 0 ? availableModels : discoveredModels
 
   return <div className="model-connection-body">
+    <CCSwitchControlPlane />
+    <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.25rem 0' }} />
     <p className="model-connection-note">
-      填写接口地址与 API 密钥后，点击「仅拉取模型列表」或「拉取并测活（前 20 个）」即可获取可用模型，直接点选即可使用。
+      传统直连 HTTP 模型配置（用于视觉/生图、1 秒快改与兼容回退）：填写接口地址与 API 密钥后，点击「仅拉取模型列表」或「拉取并测活（前 20 个）」即可获取可用模型。
     </p>
     {config.kind === 'loading' && <p className="model-connection-note" role="status">正在读取模型配置…</p>}
     {config.kind === 'error' && <>

@@ -304,6 +304,12 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
   const [pollError, setPollError] = useState(false)
   const [pending, setPending] = useState<Action>()
   const [actionError, setActionError] = useState<{ action: Action; message: string }>()
+  const [sameModelWarn, setSameModelWarn] = useState<{
+    options: ReviewOptions
+    message: string
+    generatorModel: string
+    reviewerModel: string
+  }>()
   const mutation = useRef<AbortController | null>(null)
   const attempts = useRef<Partial<Record<Action, Attempt>>>({})
   const selected = reviews.find((review) => review.reviewId === selection?.id)
@@ -401,7 +407,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
     setSelection({ id: review.reviewId })
   }
 
-  async function submit(input: ReviewOptions | AutoReview) {
+  async function submit(input: (ReviewOptions & { waiveAdversarial?: boolean }) | AutoReview) {
     if (dirty || configured !== true || mutation.current) return false
     const retry = 'reviewId' in input ? input : undefined
     if (retry && (!canRetry(retry) || detailLoading || detailError)) return false
@@ -417,6 +423,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
     mutation.current = controller
     setPending(action)
     setActionError(undefined)
+    setSameModelWarn(undefined)
     try {
       const review = await request(path, (value): value is AutoReview => isReview(value, sourceSha256, retry?.reviewId), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -429,6 +436,16 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
       return true
     } catch (error) {
       if (controller.signal.aborted) return false
+      if (!retry && error instanceof ProjectApiError && error.status === 409 && error.code === 'SAME_MODEL_ADVERSARIAL_WARNING') {
+        delete attempts.current[action]
+        setSameModelWarn({
+          options: input as ReviewOptions,
+          message: error.message,
+          generatorModel: String(error.details?.generatorModel ?? ''),
+          reviewerModel: String(error.details?.reviewerModel ?? ''),
+        })
+        return false
+      }
       if (error instanceof ProjectApiError && error.status === 409) {
         delete attempts.current[action]
         if (retry && error.code !== 'REVIEW_MODEL_CONNECTION_CHANGED') selectReview(retry)
@@ -446,6 +463,36 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
     <strong id={`${id}-heading`}>多轮审稿</strong>
     <ReviewForm id={id} dirty={dirty} configured={configured} defaults={defaults} pending={pending}
       error={actionError?.action === 'create' ? actionError.message : undefined} onCreate={submit} />
+    {sameModelWarn && (
+      <div className="same-model-warning-box" role="alertdialog" aria-label="同模型多轮审稿醒目告警">
+        <div className="same-model-warning-header">⚠ 同模型盲审偏差警告（SAME_MODEL_ADVERSARIAL_WARNING）</div>
+        <p style={{ margin: 0, fontSize: '0.82rem' }}>{sameModelWarn.message}</p>
+        <div className="same-model-warning-models">
+          <span>稿件生成模型：<code>{sameModelWarn.generatorModel || '未知'}</code></span>
+          <span>当前盲审模型：<code>{sameModelWarn.reviewerModel || '未知'}</code></span>
+        </div>
+        <p className="workspace-note" style={{ margin: 0 }}>
+          建议先在「模型连接 → CC-Switch 角色路由」中为 <code>blind_review</code> 切换不同家族模型。若临时放行，多轮报告将标注 <code>same_model_waived</code>。
+        </p>
+        <div className="same-model-warning-actions">
+          <button
+            type="button"
+            className="button primary ccswitch-mini-btn"
+            disabled={!!pending}
+            onClick={() => void submit({ ...sameModelWarn.options, waiveAdversarial: true })}
+          >
+            知晓风险，临时放行（标记 same_model_waived）
+          </button>
+          <button
+            type="button"
+            className="button outline ccswitch-mini-btn"
+            onClick={() => setSameModelWarn(undefined)}
+          >
+            取消
+          </button>
+        </div>
+      </div>
+    )}
     {reviews.length > 0 && <ul className="workspace-list" role="list" aria-label="此版本的多轮审稿记录">
       {reviews.map((review) => <li key={review.reviewId}>
         <button className="workspace-row" type="button" aria-pressed={selection?.id === review.reviewId} aria-controls={`${id}-detail`}

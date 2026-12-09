@@ -309,7 +309,7 @@ function VersionPreview({ projectId, versionId, restoreBlocked, current, onResto
         revisionActions={revisionActions} initialFinding={initialFinding} />
     </>}
     {!isCurrent && <>
-      <WorkspaceVersionDiff historical={document} current={current} />
+      <WorkspaceVersionDiff projectId={projectId} historical={document} current={current} />
       {restoreBlocked && <p className="workspace-note">{restoreBlocked}</p>}
       <button className="button outline" type="button" disabled={!!restoreBlocked}
         onClick={() => onRestore(versionId)}>恢复此版本</button>

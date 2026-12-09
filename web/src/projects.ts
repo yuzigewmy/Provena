@@ -136,7 +136,12 @@ export type UpdateProject = ProjectChanges & { requestId: string; expectedRevisi
 const endpoint = '/api/v1/projects'
 
 export class ProjectApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly details?: Record<string, unknown>,
+  ) {
     super(message)
     this.name = 'ProjectApiError'
   }
@@ -204,7 +209,7 @@ export async function request<T>(
       ? error.message
       : `项目服务返回错误（HTTP ${response.status}），请重试。`
     const code = typeof error?.code === 'string' ? error.code : undefined
-    throw new ProjectApiError(message, response.status, code)
+    throw new ProjectApiError(message, response.status, code, error)
   }
   if (!validate(body)) throw new ProjectApiError('项目服务返回了无法读取的数据。', response.status)
   return body
