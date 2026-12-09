@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Provena R0 Batteries-Included Runtime Bundler (macOS / Linux)
-# Stages portable Node.js LTS, Claude Code CLI, Codex CLI, and CC-Switch into ./.provena/runtime/
-# and initializes isolated ./.provena/{cc-switch,homes,runs} with SHA-256 locked manifest.json.
+# Provena R0 Batteries-Included Isolated Runtime Bundler (macOS / Linux)
+# Independently stages standalone Node.js LTS, native @anthropic-ai/claude-code, and native @openai/codex
+# into ./.provena/runtime/ (never relying on or linking against host claude/codex installations)
+# and writes SHA-256 locked ./.provena/runtime/manifest.json.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,92 +19,109 @@ esac
 mkdir -p "$RUNTIME_DIR/node/bin" "$RUNTIME_DIR/claude-cli" "$RUNTIME_DIR/codex-cli" "$RUNTIME_DIR/cc-switch"
 mkdir -p -m 700 "$PROVENA_DIR/cc-switch" "$PROVENA_DIR/homes/claude" "$PROVENA_DIR/homes/codex" "$PROVENA_DIR/homes/cc-switch" "$PROVENA_DIR/runs"
 
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
+STAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/provena-bundle-XXXXXX")"
+trap 'rm -rf "$STAGE_TMP"' EXIT
 
-file_size() {
-  wc -c < "$1" | tr -d '[:space:]'
-}
+echo "[R0] Staging independent Provena runtime into $RUNTIME_DIR ($OS/$ARCH)..."
 
-echo "[R0] Staging Provena bundled runtime in $RUNTIME_DIR ($OS/$ARCH)..."
-
-# 1. Portable Node binary
-NODE_SRC="${PROVENA_BUNDLE_NODE_BIN:-$(command -v node || true)}"
+# 1. Standalone Portable Node binary (resolve real process.execPath to avoid mise/asdf/volta shims!)
+NODE_SRC="${PROVENA_BUNDLE_NODE_BIN:-}"
+if [[ -z "$NODE_SRC" ]] && command -v node >/dev/null 2>&1; then
+  NODE_SRC="$(node -p 'process.execPath' 2>/dev/null || true)"
+fi
 NODE_REL=""
 NODE_VER=""
 if [[ -n "$NODE_SRC" && -x "$NODE_SRC" ]]; then
   cp -f "$NODE_SRC" "$RUNTIME_DIR/node/bin/node"
   chmod +x "$RUNTIME_DIR/node/bin/node"
   NODE_REL="node/bin/node"
-  NODE_VER="$("$RUNTIME_DIR/node/bin/node" --version 2>/dev/null | tr -d 'v' || true)"
-  echo "  [ok] node -> $NODE_REL ($NODE_VER)"
+  NODE_VER="$(env -i PATH=/usr/bin:/bin "$RUNTIME_DIR/node/bin/node" --version 2>/dev/null | tr -d 'v' || true)"
+  echo "  [ok] standalone node -> $NODE_REL ($NODE_VER)"
 else
-  echo "  [warn] node binary not found; set PROVENA_BUNDLE_NODE_BIN to bundle portable Node LTS."
+  echo "  [error] node runtime not found; install Node LTS or set PROVENA_BUNDLE_NODE_BIN." >&2
+  exit 1
 fi
 
-# 2. Claude Code CLI (native binary or npm package)
-CLAUDE_SRC="${PROVENA_BUNDLE_CLAUDE_BIN:-$(command -v claude || true)}"
+# 2. Independent @anthropic-ai/claude-code -> native binary preferred, JS fallback
 CLAUDE_REL=""
 CLAUDE_VER=""
-if [[ -n "$CLAUDE_SRC" && -e "$CLAUDE_SRC" ]]; then
-  REAL_CLAUDE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$CLAUDE_SRC")"
-  if [[ "$REAL_CLAUDE" == *.js ]]; then
-    cp -Rf "$(dirname "$REAL_CLAUDE")/." "$RUNTIME_DIR/claude-cli/"
-    CLAUDE_REL="claude-cli/$(basename "$REAL_CLAUDE")"
-  else
-    cp -f "$REAL_CLAUDE" "$RUNTIME_DIR/claude-cli/claude"
+if [[ -n "${PROVENA_BUNDLE_CLAUDE_BIN:-}" && -e "${PROVENA_BUNDLE_CLAUDE_BIN}" ]]; then
+  cp -f "$PROVENA_BUNDLE_CLAUDE_BIN" "$RUNTIME_DIR/claude-cli/claude"
+  chmod +x "$RUNTIME_DIR/claude-cli/claude"
+  CLAUDE_REL="claude-cli/claude"
+else
+  echo "  [install] installing independent @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION:-latest} ..."
+  mkdir -p "$STAGE_TMP/claude"
+  npm --prefix "$STAGE_TMP/claude" install --no-audit --no-fund --ignore-scripts "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION:-latest}"
+  NATIVE_CLAUDE="$(find "$STAGE_TMP/claude/node_modules/@anthropic-ai" -maxdepth 3 -type f -name 'claude' 2>/dev/null | head -n1 || true)"
+  if [[ -n "$NATIVE_CLAUDE" && -f "$NATIVE_CLAUDE" ]]; then
+    rm -rf "$RUNTIME_DIR/claude-cli/node_modules" "$RUNTIME_DIR/claude-cli/package.json" "$RUNTIME_DIR/claude-cli/package-lock.json"
+    cp -f "$NATIVE_CLAUDE" "$RUNTIME_DIR/claude-cli/claude"
     chmod +x "$RUNTIME_DIR/claude-cli/claude"
     CLAUDE_REL="claude-cli/claude"
-  fi
-  CLAUDE_VER="$("$CLAUDE_SRC" --version 2>/dev/null | head -n1 || true)"
-  echo "  [ok] claude-cli -> $CLAUDE_REL ($CLAUDE_VER)"
-elif [[ "${PROVENA_BUNDLE_INSTALL_NPM:-0}" == "1" ]] && command -v npm >/dev/null 2>&1; then
-  npm --prefix "$RUNTIME_DIR/claude-cli" install --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION:-latest}"
-  if [[ -f "$RUNTIME_DIR/claude-cli/node_modules/@anthropic-ai/claude-code/cli.js" ]]; then
+  elif [[ -f "$STAGE_TMP/claude/node_modules/@anthropic-ai/claude-code/cli.js" ]]; then
+    rm -rf "$RUNTIME_DIR/claude-cli/node_modules"
+    cp -Rf "$STAGE_TMP/claude/." "$RUNTIME_DIR/claude-cli/"
     CLAUDE_REL="claude-cli/node_modules/@anthropic-ai/claude-code/cli.js"
-    CLAUDE_VER="${CLAUDE_CODE_VERSION:-latest}"
-    echo "  [ok] claude-cli installed via npm -> $CLAUDE_REL"
+  else
+    echo "  [error] failed to locate native claude binary or cli.js after npm install" >&2
+    exit 1
   fi
-else
-  echo "  [warn] claude CLI not found locally; pass PROVENA_BUNDLE_INSTALL_NPM=1 or PROVENA_BUNDLE_CLAUDE_BIN."
 fi
+if [[ "$CLAUDE_REL" == *.js ]]; then
+  CLAUDE_VER="$(env -i PATH=/usr/bin:/bin HOME="$PROVENA_DIR/homes/claude" CLAUDE_CONFIG_DIR="$PROVENA_DIR/homes/claude" "$RUNTIME_DIR/node/bin/node" "$RUNTIME_DIR/$CLAUDE_REL" --version 2>/dev/null | head -n1 || true)"
+else
+  CLAUDE_VER="$(env -i PATH=/usr/bin:/bin HOME="$PROVENA_DIR/homes/claude" CLAUDE_CONFIG_DIR="$PROVENA_DIR/homes/claude" "$RUNTIME_DIR/$CLAUDE_REL" --version 2>/dev/null | head -n1 || true)"
+fi
+echo "  [ok] independent claude-cli -> $CLAUDE_REL ($CLAUDE_VER)"
 
-# 3. Codex CLI native binary
-CODEX_SRC="${PROVENA_BUNDLE_CODEX_BIN:-$(command -v codex || true)}"
+# 3. Independent @openai/codex -> native binary preferred, JS fallback
 CODEX_REL=""
 CODEX_VER=""
-if [[ -n "$CODEX_SRC" && -e "$CODEX_SRC" ]]; then
-  REAL_CODEX="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$CODEX_SRC")"
-  cp -f "$REAL_CODEX" "$RUNTIME_DIR/codex-cli/codex"
+if [[ -n "${PROVENA_BUNDLE_CODEX_BIN:-}" && -e "${PROVENA_BUNDLE_CODEX_BIN}" ]]; then
+  cp -f "$PROVENA_BUNDLE_CODEX_BIN" "$RUNTIME_DIR/codex-cli/codex"
   chmod +x "$RUNTIME_DIR/codex-cli/codex"
   CODEX_REL="codex-cli/codex"
-  CODEX_VER="$("$RUNTIME_DIR/codex-cli/codex" --version 2>/dev/null | head -n1 || true)"
-  echo "  [ok] codex-cli -> $CODEX_REL ($CODEX_VER)"
 else
-  echo "  [warn] codex binary not found; set PROVENA_BUNDLE_CODEX_BIN to bundle."
+  echo "  [install] installing independent @openai/codex@${CODEX_CLI_VERSION:-latest} ..."
+  mkdir -p "$STAGE_TMP/codex"
+  npm --prefix "$STAGE_TMP/codex" install --no-audit --no-fund --ignore-scripts "@openai/codex@${CODEX_CLI_VERSION:-latest}"
+  NATIVE_CODEX="$(find "$STAGE_TMP/codex/node_modules/@openai" -type f -name 'codex' 2>/dev/null | head -n1 || true)"
+  if [[ -n "$NATIVE_CODEX" && -f "$NATIVE_CODEX" ]]; then
+    rm -rf "$RUNTIME_DIR/codex-cli/node_modules" "$RUNTIME_DIR/codex-cli/package.json" "$RUNTIME_DIR/codex-cli/package-lock.json"
+    cp -f "$NATIVE_CODEX" "$RUNTIME_DIR/codex-cli/codex"
+    chmod +x "$RUNTIME_DIR/codex-cli/codex"
+    CODEX_REL="codex-cli/codex"
+  elif [[ -f "$STAGE_TMP/codex/node_modules/@openai/codex/bin/codex.js" ]]; then
+    rm -rf "$RUNTIME_DIR/codex-cli/node_modules"
+    cp -Rf "$STAGE_TMP/codex/." "$RUNTIME_DIR/codex-cli/"
+    CODEX_REL="codex-cli/node_modules/@openai/codex/bin/codex.js"
+  else
+    echo "  [error] failed to locate native codex binary or codex.js after npm install" >&2
+    exit 1
+  fi
 fi
+if [[ "$CODEX_REL" == *.js ]]; then
+  CODEX_VER="$(env -i PATH=/usr/bin:/bin HOME="$PROVENA_DIR/homes/codex" CODEX_HOME="$PROVENA_DIR/homes/codex" "$RUNTIME_DIR/node/bin/node" "$RUNTIME_DIR/$CODEX_REL" --version 2>/dev/null | head -n1 || true)"
+else
+  CODEX_VER="$(env -i PATH=/usr/bin:/bin HOME="$PROVENA_DIR/homes/codex" CODEX_HOME="$PROVENA_DIR/homes/codex" "$RUNTIME_DIR/$CODEX_REL" --version 2>/dev/null | head -n1 || true)"
+fi
+echo "  [ok] independent codex-cli -> $CODEX_REL ($CODEX_VER)"
 
-# 4. Optional CC-Switch CLI binary (Provena also embeds native Go SQLite CC-Switch control plane)
-CCSWITCH_SRC="${PROVENA_BUNDLE_CCSWITCH_BIN:-$(command -v cc-switch || true)}"
+# 4. CC-Switch: Provena embeds a full native Go SQLite CC-Switch engine inside .provena/cc-switch/
 CCSWITCH_REL=""
 CCSWITCH_VER=""
-if [[ -n "$CCSWITCH_SRC" && -e "$CCSWITCH_SRC" ]]; then
-  REAL_CC="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$CCSWITCH_SRC")"
-  cp -f "$REAL_CC" "$RUNTIME_DIR/cc-switch/cc-switch"
+if [[ -n "${PROVENA_BUNDLE_CCSWITCH_BIN:-}" && -e "${PROVENA_BUNDLE_CCSWITCH_BIN}" ]]; then
+  cp -f "$PROVENA_BUNDLE_CCSWITCH_BIN" "$RUNTIME_DIR/cc-switch/cc-switch"
   chmod +x "$RUNTIME_DIR/cc-switch/cc-switch"
   CCSWITCH_REL="cc-switch/cc-switch"
   CCSWITCH_VER="$("$RUNTIME_DIR/cc-switch/cc-switch" --version 2>/dev/null | head -n1 || true)"
   echo "  [ok] cc-switch -> $CCSWITCH_REL ($CCSWITCH_VER)"
 else
-  echo "  [info] external cc-switch CLI not bundled; Provena's built-in Go CC-Switch SQLite engine will be used."
+  echo "  [ok] cc-switch -> Provena built-in Go SQLite control plane (.provena/cc-switch/cc-switch.db)"
 fi
 
-# 5. Generate SHA-256 locked runtime/manifest.json
+# 5. Generate SHA-256 locked .provena/runtime/manifest.json
 python3 - "$RUNTIME_DIR" "$OS" "$ARCH" \
   "$NODE_REL" "$NODE_VER" \
   "$CLAUDE_REL" "$CLAUDE_VER" \
@@ -127,12 +145,12 @@ for cid, rel, ver in pairs:
         continue
     h = hashlib.sha256()
     with open(full, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
+        for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     components[cid] = {
         "id": cid,
         "version": ver.strip(),
-        "relPath": rel,
+        "relPath": rel.replace("\\", "/"),
         "sha256": h.hexdigest(),
         "size": os.path.getsize(full),
     }
@@ -144,9 +162,9 @@ manifest = {
     "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "components": components,
 }
-out_path = os.path.join(rt_dir, "manifest.json")
-with open(out_path, "w", encoding="utf-8") as f:
+out = os.path.join(rt_dir, "manifest.json")
+with open(out, "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2, ensure_ascii=False)
     f.write("\n")
-print(f"[R0] Wrote {out_path} with {len(components)} bundled component(s).")
+print(f"[R0] Wrote {out} with {len(components)} SHA-256 locked component(s).")
 PY

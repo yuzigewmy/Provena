@@ -230,7 +230,7 @@ func (l *Locator) ResolveClaudeCLI() ComponentStatus {
 	return st
 }
 
-// ResolveCodexCLI locates bundled .provena/runtime/codex-cli native binary or explicit env override.
+// ResolveCodexCLI locates bundled .provena/runtime/codex-cli native binary (or JS wrapper via bundled Node) or explicit env override.
 func (l *Locator) ResolveCodexCLI() ComponentStatus {
 	st := ComponentStatus{ID: ComponentCodexCLI, Name: "Codex CLI"}
 	if override := strings.TrimSpace(os.Getenv(EnvCodexBin)); override != "" {
@@ -240,7 +240,24 @@ func (l *Locator) ResolveCodexCLI() ComponentStatus {
 	if path, entry, ok := l.bundledPath(m, ComponentCodexCLI,
 		filepath.Join("codex-cli", "codex"+exeSuffix()),
 		filepath.Join("codex-cli", "bin", "codex"+exeSuffix()),
+		filepath.Join("codex-cli", "node_modules", "@openai", "codex", "bin", "codex.js"),
 	); ok {
+		if strings.HasSuffix(strings.ToLower(path), ".js") {
+			nodeStatus := l.ResolveNode()
+			if !nodeStatus.Ready {
+				st.Source = "bundled"
+				st.Ready = false
+				st.Message = "内置 .provena/runtime/codex-cli/codex.js 依赖内置 Node 运行时，但未找到可用内置 Node：" + nodeStatus.Message
+				return st
+			}
+			verified := verifyBundledComponent(st, path, nil, entry)
+			if verified.Ready {
+				verified.Command = nodeStatus.Command
+				verified.ArgsPrefix = []string{path}
+				verified.Message = "已加载内置 .provena/runtime/codex-cli（便携 Node 驱动，与宿主机 ~/.codex 隔离）。"
+			}
+			return verified
+		}
 		return verifyBundledComponent(st, path, nil, entry)
 	}
 	if allowHostFallback() {
@@ -385,13 +402,44 @@ func probeVersion(ctx context.Context, command string, argsPrefix []string) stri
 	defer cancel()
 	args := append(append([]string{}, argsPrefix...), "--version")
 	cmd := exec.CommandContext(probeCtx, command, args...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	// Isolate HOME / CLAUDE_CONFIG_DIR / CODEX_HOME even during --version probes so
+	// bundled CLIs never touch host ~/.claude, ~/.codex, or ~/.cc-switch.
+	if tmpHome, err := os.MkdirTemp("", "provena-probe-*"); err == nil {
+		defer os.RemoveAll(tmpHome)
+		claudeCfg := filepath.Join(tmpHome, "claude")
+		codexCfg := filepath.Join(tmpHome, "codex")
+		_ = os.MkdirAll(claudeCfg, 0o700)
+		_ = os.MkdirAll(codexCfg, 0o700)
+		cmd.Env = []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + tmpHome,
+			"USERPROFILE=" + tmpHome,
+			"CLAUDE_CONFIG_DIR=" + claudeCfg,
+			"CODEX_HOME=" + codexCfg,
+			"XDG_CONFIG_HOME=" + filepath.Join(tmpHome, ".config"),
+			"XDG_CACHE_HOME=" + filepath.Join(tmpHome, ".cache"),
+			"NO_COLOR=1",
+			"CI=1",
+		}
+		if runtime.GOOS == "windows" {
+			cmd.Env = append(cmd.Env,
+				"SYSTEMROOT="+os.Getenv("SYSTEMROOT"),
+				"WINDIR="+os.Getenv("WINDIR"),
+				"TEMP="+tmpHome,
+				"TMP="+tmpHome,
+			)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return ""
 	}
-	text := strings.TrimSpace(out.String())
+	text := strings.TrimSpace(stdout.String())
+	if text == "" {
+		text = strings.TrimSpace(stderr.String())
+	}
 	if text == "" {
 		return ""
 	}
