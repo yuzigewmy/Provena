@@ -37,7 +37,7 @@ func TestSanitizedEnvStripsHostSecretsAndForcesHeadless(t *testing.T) {
 			t.Fatalf("SanitizedEnv leaked forbidden secret %q in:\n%s", forbidden, joined)
 		}
 	}
-	for _, want := range []string{"CI=1", "TERM=dumb", "NO_COLOR=1", "CLAUDE_CONFIG_DIR=/tmp/run/.claude-home", "PATH=/opt/runtime/node/bin:"} {
+	for _, want := range []string{"CI=1", "TERM=dumb", "NO_COLOR=1", "CLAUDE_CONFIG_DIR=/tmp/run/.claude-home", "PATH=/opt/runtime/node/bin" + string(os.PathListSeparator)} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("SanitizedEnv missing %q in:\n%s", want, joined)
 		}
@@ -88,7 +88,12 @@ func TestProcessTreeKillsGrandchildrenOnCancel(t *testing.T) {
 
 	// Verify grandchild is dead.
 	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(childPID, 0); !errors.Is(err, syscall.ESRCH) {
+	child, err := os.FindProcess(childPID)
+	if err == nil {
+		err = child.Signal(syscall.Signal(0))
+		_ = child.Release()
+	}
+	if !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("expected grandchild PID %d to be dead (ESRCH), got %v", childPID, err)
 	}
 }
