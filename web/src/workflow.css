@@ -210,18 +210,139 @@
   background-size: 0.875rem 0.875rem;
 }
 .workflow-checkpoint {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 0.5rem;
   font-size: 0.875rem;
+  cursor: pointer;
 }
-.workflow-checkpoint:has(input:disabled) { color: var(--muted); }
+.workflow-checkpoint:has(input:disabled) { color: var(--muted); cursor: default; }
 .workflow-checkpoint input {
   flex: none;
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  min-block-size: 1.05rem;
   margin: 0;
-  inline-size: 1rem;
-  block-size: 1rem;
+  padding: 0;
   accent-color: var(--primary);
+}
+
+.workflow-step-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.45rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+  font-size: 0.78rem;
+}
+.workflow-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 540;
+}
+.workflow-step-pill.optional {
+  border-style: dashed;
+  color: var(--muted);
+}
+.workflow-step-arrow {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.workflow-bridge-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  inline-size: 100%;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--primary-border, var(--line));
+  border-radius: var(--radius);
+  background: var(--primary-soft, var(--surface-elevated));
+  font-size: 0.8125rem;
+}
+.workflow-bridge-banner.warn {
+  border-color: color-mix(in oklch, var(--warning) 55%, var(--line));
+  background: var(--warning-soft);
+}
+.workflow-bridge-copy {
+  display: grid;
+  gap: 0.15rem;
+  min-inline-size: 0;
+  flex: 1 1 16rem;
+}
+.workflow-bridge-copy strong {
+  color: var(--ink);
+  font-size: 0.84rem;
+}
+
+.template-params-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.65rem 0.85rem;
+  inline-size: 100%;
+}
+.template-params-grid .field-full {
+  grid-column: 1 / -1;
+}
+
+.create-form-sticky-bar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem 1rem;
+  margin-block-start: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--surface) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.template-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.template-search-input {
+  flex: 1 1 14rem;
+  max-inline-size: 22rem;
+}
+
+.starter-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 0.25rem 0.5rem;
+}
+.starter-prompt-chip {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.starter-prompt-chip:hover {
+  border-color: var(--primary-border);
+  color: var(--ink);
 }
 .workflow-panel .button:disabled { background: var(--bg-subtle); color: var(--muted); cursor: not-allowed; }
 

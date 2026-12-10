@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -56,8 +57,9 @@ type findingRecheckResult struct {
 }
 
 type findingRechecks struct {
-	store *Store
-	model *inference.Client
+	store  *Store
+	model  *inference.Client
+	bridge *ExecutorBridge
 }
 
 func (api findingRechecks) register(mux *http.ServeMux) {
@@ -98,13 +100,14 @@ func (api findingRechecks) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), projectID, executor.RoleBlindReview))
 	recheck, created, err := api.store.queueFindingRecheck(r.Context(), projectID, r.PathValue("versionId"),
-		r.PathValue("editId"), input.RequestID, api.model != nil)
+		r.PathValue("editId"), input.RequestID, modelReady)
 	if err != nil {
 		writeFindingRecheckError(w, err)
 		return
 	}
-	if recheck.Status == taskQueued && api.model != nil {
+	if recheck.Status == taskQueued && modelReady {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK
@@ -348,7 +351,7 @@ func validateFindingRecheck(output string, excerpts [][]findingRecheckLine, limi
 		Line    json.RawMessage `json:"line"`
 		Quote   json.RawMessage `json:"quote"`
 	}
-	if err := json.Unmarshal([]byte(output), &decoded); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONBlock(output)), &decoded); err != nil {
 		return "", errFindingRecheckOutput
 	}
 	result := findingRecheckResult{Verdict: decoded.Verdict, Reason: strings.TrimSpace(decoded.Reason)}

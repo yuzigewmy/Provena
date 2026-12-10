@@ -364,7 +364,7 @@
   overflow-wrap: anywhere;
 }
 
-textarea.workspace-text { resize: vertical; min-block-size: 16rem; }
+textarea.workspace-text { resize: vertical; min-block-size: 13rem; max-block-size: 46vh; }
 textarea.workspace-text[readonly], pre.workspace-text { background: var(--surface-elevated); }
 pre.workspace-text { max-block-size: 18rem; overflow: auto; border-color: var(--line); }
 

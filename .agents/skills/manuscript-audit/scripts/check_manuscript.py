@@ -46,10 +46,24 @@ OVERCLAIM_PATTERNS = [
     ("100% 有效", "绝对化表述「100% 有效」"),
     ("100%有效", "绝对化表述「100%有效」"),
     ("毫无疑问", "绝对化表述「毫无疑问」"),
+    ("毋庸置疑", "绝对化表述「毋庸置疑」"),
     ("proves beyond doubt", "overclaim phrase 'proves beyond doubt'"),
     ("completely solves", "overclaim phrase 'completely solves'"),
     ("first to prove", "overclaim phrase 'first to prove'"),
 ]
+
+AI_TELL_PATTERNS = [
+    ("在当今快速发展的", "典型 AI 模板起手式「在当今快速发展的」"),
+    ("值得注意的是，", "高频 AI 过渡套话「值得注意的是」"),
+    ("delve into", "AI-tell cliche 'delve into'"),
+    ("it is worth noting that", "AI-tell filler 'it is worth noting that'"),
+    ("in today's rapidly evolving", "AI-tell opener 'in today's rapidly evolving'"),
+    ("rich tapestry", "AI-tell metaphor 'rich tapestry'"),
+    ("groundbreaking paradigm", "ungrounded hype 'groundbreaking paradigm'"),
+]
+
+PROVE_VERB_RE = re.compile(r"\b(?:proves|proved|proving)\s+that\b", re.IGNORECASE)
+NUMBER_TOKEN_RE = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?")
 
 SECTION_DEFS = [
     ("摘要", ("摘要", "abstract"), "", True, True, True),
@@ -193,11 +207,106 @@ def parse_claim_ledger(ledger_text: str) -> dict[str, Any]:
     return {"counts": counts, "issues": issues}
 
 
+def check_blackboard_consistency(
+    lines: list[str], blackboard: dict[str, Any], stage: str
+) -> list[dict[str, Any]]:
+    """Checks manuscript lines against .provena/MANUSCRIPT_BLACKBOARD.json:
+    - notation_table: flags conflicting alias symbols for a locked notation entry
+    - locked_terms: flags forbidden/deprecated term variants
+    - canonical_metrics: flags numeric drift when a locked metric label appears with a mismatched value
+    """
+    diags: list[dict[str, Any]] = []
+    sev = "warning" if stage != "final" else "error"
+
+    notations = blackboard.get("notation_table") or blackboard.get("notationTable") or []
+    locked_terms = blackboard.get("locked_terms") or blackboard.get("lockedTerms") or []
+    metrics = blackboard.get("canonical_metrics") or blackboard.get("canonicalMetrics") or []
+
+    fence_marker = ""
+    fence_len = 0
+    for idx, raw in enumerate(lines, start=1):
+        line = raw.strip()
+        fence = parse_fence(line)
+        if fence is not None:
+            marker, length, rest = fence
+            if fence_len == 0:
+                fence_marker, fence_len = marker, length
+            elif marker == fence_marker and length >= fence_len and not rest.strip():
+                fence_marker, fence_len = "", 0
+            continue
+        if fence_len != 0 or not line:
+            continue
+
+        # 1. Notation alias drift check
+        for entry in notations:
+            if not isinstance(entry, dict):
+                continue
+            canonical = str(entry.get("symbol", "")).strip()
+            aliases = entry.get("forbidden_aliases") or entry.get("forbiddenAliases") or []
+            meaning = str(entry.get("meaning", "")).strip()
+            for alias in aliases:
+                alias_s = str(alias).strip()
+                if not alias_s or alias_s == canonical:
+                    continue
+                if re.search(rf"(?<![A-Za-z0-9_]){re.escape(alias_s)}(?![A-Za-z0-9_])", line):
+                    diags.append(
+                        {
+                            "line": idx,
+                            "severity": sev,
+                            "rule": "blackboard_notation_drift",
+                            "message": f"第 {idx} 行使用了与全稿黑板冲突的符号「{alias_s}」，「{meaning or canonical}」已锁定为「{canonical}」。",
+                        }
+                    )
+
+        # 2. Locked term variant check
+        lower_line = line.lower()
+        for entry in locked_terms:
+            if not isinstance(entry, dict):
+                continue
+            canonical = str(entry.get("canonical", "")).strip()
+            variants = entry.get("forbidden_variants") or entry.get("forbiddenVariants") or []
+            for var in variants:
+                var_s = str(var).strip()
+                if var_s and var_s.lower() != canonical.lower() and var_s.lower() in lower_line:
+                    diags.append(
+                        {
+                            "line": idx,
+                            "severity": "warning",
+                            "rule": "blackboard_term_drift",
+                            "message": f"第 {idx} 行出现了非标准术语变体「{var_s}」，全稿黑板已锁定统一使用「{canonical}」。",
+                        }
+                    )
+
+        # 3. Canonical metric drift check
+        for entry in metrics:
+            if not isinstance(entry, dict):
+                continue
+            label = str(entry.get("label", "")).strip()
+            expected = str(entry.get("value", "")).strip()
+            if not label or not expected:
+                continue
+            if label.lower() in lower_line:
+                nums = NUMBER_TOKEN_RE.findall(line)
+                if nums and expected not in nums:
+                    diags.append(
+                        {
+                            "line": idx,
+                            "severity": sev,
+                            "rule": "blackboard_metric_drift",
+                            "message": f"第 {idx} 行提及黑板指标「{label}」，但行内数值 {nums} 未包含权威真值「{expected}」。",
+                        }
+                    )
+        if len(diags) >= 40:
+            break
+    return diags
+
+
 def check_manuscript(
     source: str,
     stage: str = "final",
     valid_cites: set[str] | None = None,
     ledger_text: str | None = None,
+    blackboard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     stage = stage if stage in ("plan", "draft", "final") else "final"
     issue_sev = {"plan": "info", "draft": "warning", "final": "error"}[stage]
@@ -211,6 +320,7 @@ def check_manuscript(
     referenced_captions: set[tuple[str, int]] = set()
     heading_jumps: list[tuple[int, int, int]] = []
     overclaims: list[tuple[int, str]] = []
+    ai_tells: list[tuple[int, str]] = []
     matched_cites: set[str] = set()
     missing_cites: set[str] = set()
     missing_cite_hits: list[tuple[int, str]] = []
@@ -257,6 +367,16 @@ def check_manuscript(
             for needle, label in OVERCLAIM_PATTERNS:
                 if needle in lower_line:
                     overclaims.append((idx, label))
+                    break
+            else:
+                if PROVE_VERB_RE.search(line) and "theorem" not in lower_line and "proof" not in lower_line:
+                    overclaims.append((idx, "unsupported verb 'proves that' (prefer 'demonstrates' / 'shows empirically')"))
+
+        if stage in ("draft", "final") and len(ai_tells) < 20:
+            lower_line = line.lower()
+            for needle, label in AI_TELL_PATTERNS:
+                if needle in lower_line:
+                    ai_tells.append((idx, label))
                     break
 
         for key in extract_citations(line):
@@ -379,6 +499,17 @@ def check_manuscript(
                 "message": f"第 {ln} 行包含{label}，请核对是否已附样本与适用边界条件。",
             }
         )
+    for ln, label in ai_tells:
+        diagnostics.append(
+            {
+                "line": ln,
+                "severity": "info",
+                "rule": "ai_tell_warning",
+                "message": f"第 {ln} 行检出{label}，建议锁证去 AI 味精炼表述。",
+            }
+        )
+    if blackboard is not None:
+        diagnostics.extend(check_blackboard_consistency(lines, blackboard, stage))
 
     ledger_summary = None
     if ledger_text is not None:
@@ -435,6 +566,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bib", type=Path, help="Optional BibTeX file of verified refs")
     parser.add_argument("--refs", type=Path, help="Optional newline-delimited ref keys")
     parser.add_argument("--ledger", type=Path, help="Optional research/claim-ledger.md")
+    parser.add_argument(
+        "--blackboard",
+        type=Path,
+        help="Optional .provena/MANUSCRIPT_BLACKBOARD.json for notation/term/metric drift checks",
+    )
     parser.add_argument("--json", action="store_true", help="Output JSON report")
     args = parser.parse_args(argv)
 
@@ -443,7 +579,12 @@ def main(argv: list[str] | None = None) -> int:
         load_valid_citations(args.bib, args.refs) if (args.bib or args.refs) else None
     )
     ledger_text = args.ledger.read_text(encoding="utf-8") if args.ledger else None
-    report = check_manuscript(source, args.stage, valid_cites, ledger_text)
+    blackboard = (
+        json.loads(args.blackboard.read_text(encoding="utf-8"))
+        if args.blackboard and args.blackboard.is_file()
+        else None
+    )
+    report = check_manuscript(source, args.stage, valid_cites, ledger_text, blackboard)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

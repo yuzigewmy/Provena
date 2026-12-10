@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -72,8 +73,16 @@ func buildModelConnectionInfo(config HandlerConfig) modelConnectionInfo {
 
 func registerModelConnection(mux *http.ServeMux, config HandlerConfig, options []modelOption, workflows workflowModels) {
 	model := config.Model
-	info := newModelConnectionInfo(config, options, workflows)
-	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, _ *http.Request) {
+	baseInfo := newModelConnectionInfo(config, options, workflows)
+	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, r *http.Request) {
+		info := baseInfo
+		if !info.Configured && config.ExecutorBridge != nil {
+			if _, _, resolvedModel, ok := config.ExecutorBridge.ResolveRoleModel(r.Context(), "", executor.RoleWorkflowExecute); ok {
+				info.Configured = true
+				info.Model = resolvedModel
+				info.HasAPIKey = true
+			}
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, info)
 	})

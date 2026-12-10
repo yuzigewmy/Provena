@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"research-agent/internal/ccswitch"
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -18,6 +21,7 @@ type manuscriptReviews struct {
 	model       *inference.Client
 	reviewModel modelSnapshot
 	editModel   modelSnapshot
+	bridge      *ExecutorBridge
 }
 
 func (api manuscriptReviews) register(mux *http.ServeMux) {
@@ -67,16 +71,18 @@ func (api manuscriptReviews) list(w http.ResponseWriter, r *http.Request) {
 		next = strconv.FormatInt(items[limit-1].ordinal, 10)
 		items = items[:limit]
 	}
+	modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), r.PathValue("id"), executor.RoleBlindReview))
 	writeJSON(w, http.StatusOK, struct {
 		Items           []manuscriptReview `json:"items"`
 		NextCursor      string             `json:"nextCursor,omitempty"`
 		ModelConfigured bool               `json:"modelConfigured"`
-	}{items, next, api.model != nil})
+	}{items, next, modelReady})
 }
 
 func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Target string `json:"target"`
+		Target           string `json:"target"`
+		WaiveAdversarial bool   `json:"waiveAdversarial,omitempty"`
 	}
 	if !readJSON(w, r, &input, 8<<10) {
 		return
@@ -104,8 +110,50 @@ func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
-	review, created, err := api.store.startManuscriptReview(r.Context(), projectID, file, target, api.reviewModel)
+	// Locked decision #4: Prominent amber warning + allow explicit waiver (same_model_waived).
+	if api.bridge != nil {
+		genModel := api.store.getWorkspaceGeneratorModel(r.Context(), file.VersionID)
+		if genModel == "" {
+			if _, _, execModel, execOK := api.bridge.ResolveRoleModel(r.Context(), projectID, executor.RoleWorkflowExecute); execOK {
+				genModel = execModel
+			}
+		}
+		_, _, revModel, ok := api.bridge.ResolveRoleModel(r.Context(), projectID, executor.RoleBlindReview)
+		if ok && genModel != "" {
+			verdict := ccswitch.CheckAdversarial(genModel, revModel, input.WaiveAdversarial)
+			if !verdict.Allowed {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error": map[string]any{
+						"code":             "SAME_MODEL_ADVERSARIAL_WARNING",
+						"message":          verdict.WarningMessage,
+						"generatorModel":   verdict.GeneratorModel,
+						"reviewerModel":    verdict.ReviewerModel,
+						"canWaive":         true,
+						"adversarialState": verdict.Status,
+					},
+				})
+				return
+			}
+			if verdict.Status == executor.AdversarialSameWaived && !strings.Contains(target, "[same_model_waived]") {
+				target = target + " [same_model_waived]"
+			}
+		}
+	}
+	review, created, err := api.store.startManuscriptReview(r.Context(), projectID, file, target, api.effectiveReviewModel(r.Context(), projectID))
 	api.respond(w, projectID, review, created, err)
+}
+
+func (api manuscriptReviews) effectiveReviewModel(ctx context.Context, projectID string) modelSnapshot {
+	if api.reviewModel.Model != "" || api.bridge == nil {
+		return api.reviewModel
+	}
+	if _, _, revModel, ok := api.bridge.ResolveRoleModel(ctx, projectID, executor.RoleBlindReview); ok && revModel != "" {
+		return modelSnapshot{Model: revModel}
+	}
+	if api.bridge.MockRuntime != nil {
+		return modelSnapshot{Model: "mock-blind-review"}
+	}
+	return api.reviewModel
 }
 
 func (api manuscriptReviews) read(download bool) http.HandlerFunc {
@@ -154,7 +202,7 @@ func (api manuscriptReviews) retry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
-	review, saved, err := api.store.retryManuscriptReview(r.Context(), projectID, file, r.PathValue("reviewId"), input.RequestID, input.ExpectedRevision, api.reviewModel)
+	review, saved, err := api.store.retryManuscriptReview(r.Context(), projectID, file, r.PathValue("reviewId"), input.RequestID, input.ExpectedRevision, api.effectiveReviewModel(r.Context(), projectID))
 	api.respond(w, projectID, review, saved, err)
 }
 
@@ -167,7 +215,7 @@ func (api manuscriptReviews) respond(w http.ResponseWriter, projectID string, re
 	case err != nil:
 		writeTaskError(w, "queue manuscript review", err)
 	default:
-		if review.Status == taskQueued && api.model != nil {
+		if review.Status == taskQueued && (api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(context.Background(), projectID, executor.RoleBlindReview))) {
 			api.store.kickTaskQueue(projectID, api.model)
 		}
 		status := http.StatusOK

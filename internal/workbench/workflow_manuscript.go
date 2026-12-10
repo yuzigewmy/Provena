@@ -51,7 +51,14 @@ func (s *Store) saveWorkflowManuscript(ctx context.Context, projectID, runID, ex
 		if err != nil {
 			return WorkspaceFile{}, err
 		}
-		return file, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return WorkspaceFile{}, err
+		}
+		// Stamp generator_model from the latest executor_runs record for heterogeneous review check (§4.3).
+		if rec, rErr := s.loadTaskExecutorTrace(ctx, projectID, artifact.ArtifactID); rErr == nil && rec.ResolvedModel != "" {
+			_ = s.setWorkspaceGeneratorModel(ctx, file.VersionID, rec.ResolvedModel)
+		}
+		return file, nil
 	}
 	if err != nil {
 		return WorkspaceFile{}, err

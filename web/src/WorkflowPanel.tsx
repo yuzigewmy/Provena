@@ -19,6 +19,13 @@ import { WorkflowSoftwarePdfDownload } from './WorkflowSoftwarePdfDownload'
 import type { SkipTarget } from './WorkflowSkipStep'
 import { WorkflowStageAcceptance } from './WorkflowStageAcceptance'
 import type { AcceptanceTarget } from './WorkflowStageAcceptance'
+import {
+  initialTemplateParams,
+  normalizeTemplateParams,
+  WorkflowTemplateOptions,
+  WorkflowTemplateParamsSummary,
+} from './WorkflowTemplateOptions'
+import type { WorkflowTemplateParamsDraft } from './WorkflowTemplateOptions'
 import { WorkflowSelectedTopic, WorkflowTopicChoice } from './WorkflowTopicChoice'
 import type { TopicSelectionTarget } from './WorkflowTopicChoice'
 import {
@@ -247,7 +254,7 @@ function ManuscriptHandoff({ projectId, runId, artifactId, onSaved }: {
 }
 
 export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refreshVersion = 0,
-  initialContestId, workflowRunLink, onDismissWorkflowRun, acceptanceDraft, onClearAcceptanceDraft, bundleSelection }: {
+  initialContestId, workflowRunLink, onDismissWorkflowRun, acceptanceDraft, onClearAcceptanceDraft, bundleSelection, onNavigateTab }: {
   projectId: string
   templateId: Exclude<TemplateId, 'freeform' | 'automatic_review' | 'interactive_survey' | 'engineering_project'>
   bundleSelection: BundleSelection
@@ -258,6 +265,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   onDismissWorkflowRun?: () => void
   acceptanceDraft?: { file: FileRecord; openId: number }
   onClearAcceptanceDraft: (openId: number) => void
+  onNavigateTab?: (tab: 'materials' | 'compute') => void
 }) {
   const isReview = templateId === 'literature_review'
   const isPaper = templateId === 'paper'
@@ -357,6 +365,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const [paperLanguage, setPaperLanguage] = useState<'zh' | 'en'>('zh')
   const [paperOutline, setPaperOutline] = useState('')
   const [topicRequirements, setTopicRequirements] = useState('')
+  const [templateParamsDraft, setTemplateParamsDraft] = useState<WorkflowTemplateParamsDraft>(() => initialTemplateParams(templateId))
   const [proposalDraft, setProposalDraft] = useState(initialProposalDraft)
   const [courseDraft, setCourseDraft] = useState(() => initialCourseDraft(courseTemplate))
   const [softwareDraft, setSoftwareDraft] = useState(initialSoftwareDraft)
@@ -638,6 +647,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             skippedSteps: activeSkipped.length ? activeSkipped : undefined,
             stepOrder: isCustomOrder ? orderedStartSteps.map((step) => step.key) : undefined,
             maxStepRetries: parsedRetries !== 2 ? parsedRetries : undefined,
+            templateParams: normalizeTemplateParams(templateId, templateParamsDraft),
             throughStep: endStep || undefined,
           } }
         } else if (kind === 'rerun') {
@@ -801,15 +811,16 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       {run && <WorkflowCourseSummary run={run} />}
       {run && <WorkflowSoftwareSummary run={run} />}
       {run && <WorkflowPatentSummary run={run} />}
+      {run && <WorkflowTemplateParamsSummary params={run.templateParams} />}
       {isSoftware && snapshot?.softwarePdfConfigured === false && <p className="workflow-note">
         {en
-          ? <>PDF export requires a font. Set <code>RESEARCH_PDF_FONT</code> on the server to an embeddable TrueType font file, then restart and refresh.</>
-          : <>PDF 导出需要字体。请在服务端设置 <code>RESEARCH_PDF_FONT</code> 指向可嵌入的 TrueType 字体文件，重启服务后刷新页面。</>}
+          ? 'Note: PDF font export is not enabled yet; Markdown drafts, user manual, and program TXT materials can still be generated in full (configure fonts under System Settings → Component Check).'
+          : '提示：当前未启用 PDF 字体导出，仍可完整生成所有 Markdown、操作手册与程序材料 TXT（如需 PDF 导出，可在「工作台系统 → 组件检查」中配置字体）。'}
       </p>}
       {isPatent && snapshot?.patentWordConfigured === false && <p className="workflow-note">
         {en
-          ? <>To download Word documents with figures, configure <code>RESEARCH_WORD_PYTHON</code> and <code>RESEARCH_PDF_FONT</code> on the server with Pillow installed, then restart and refresh.</>
-          : <>要下载带附图的 Word，请在服务端设置 <code>RESEARCH_WORD_PYTHON</code> 和 <code>RESEARCH_PDF_FONT</code>，并在该 Python 环境中安装附图导出所需的可选依赖 Pillow。配置后请重启服务并刷新页面。</>}
+          ? 'Note: Word export with embedded figures is not enabled yet; the technical disclosure and both SVG figures can still be generated in full (configure under System Settings → Component Check).'
+          : '提示：当前未启用带图 Word 导出，仍可完整生成技术交底稿及两张矢量附图 SVG（如需带图 Word，可在「工作台系统 → 组件检查」中启用）。'}
       </p>}
       {run?.workflowKey === 'proposal-v2' && <p className="workflow-note">
         {en ? 'Sections are saved individually. This run can resume from any incomplete section.' : '正文各节分别保存。本轮可从未完成的一节继续。'}
@@ -859,6 +870,19 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       {cancelled && <p className="workflow-note">{en ? 'Completed artifacts remain downloadable.' : '已完成的成果仍可下载。'}</p>}
       {readError && <p className="form-error" role="alert">{workflowStepMessage(locale, readError)}</p>}
       {actionError && <p className="form-error" role="alert">{workflowStepMessage(locale, actionError)}</p>}
+      {isReview && onNavigateTab && (actionError.includes('文献') || (canStart && !run)) && (
+        <div className={`workflow-bridge-banner${actionError ? ' warn' : ''}`} role="region" aria-label="文献库前置引导">
+          <div className="workflow-bridge-copy">
+            <strong>{actionError ? '需要先在项目文献库核验并保存至少 1 篇文献' : '文献综述基于项目文献库中的已核验来源生成'}</strong>
+            <span className="workflow-note">
+              前往「资料与文献」通过 DOI / Crossref / OpenAlex 检索并保存核验文献后，回到此处即可一键启动综述工作流（零编造引用）。
+            </span>
+          </div>
+          <button type="button" className="button primary" onClick={() => onNavigateTab('materials')}>
+            前往「资料与文献」添加文献 →
+          </button>
+        </div>
+      )}
       {feedback && <p className="workflow-note" role="status">{feedback}</p>}
       {modelUnavailable && <p className="workflow-note">{en ? 'Configure a research model first, then refresh workflow status.' : '请配置研究模型，然后刷新工作流状态。'}</p>}
       {(canStart || canCancel || readError || modelUnavailable) && (
@@ -933,82 +957,117 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               </p>
             </div>
           )}
-          {canStart && orderedStartSteps.length > 1 && (
-            <div className="field workflow-step-order">
-              <div className="workflow-step-order-header">
-                <span>{en ? 'Step Execution Order (independent steps can be reordered)' : '执行步骤顺序（无前置依赖的步骤可调整）'}</span>
-                {isCustomOrder && (
-                  <button className="button outline" type="button"
-                    disabled={actionDisabled || retryStart !== null}
-                    onClick={() => {
-                      setCustomStepOrder([])
-                      if (retry?.kind === 'start') setRetry(null)
-                    }}>{en ? 'Reset Order' : '恢复默认顺序'}</button>
-                )}
-              </div>
-              <ol className="workflow-step-order-list" aria-label={en ? 'Custom step order' : '自定义步骤顺序'}>
-                {orderedStartSteps.map((step, index) => {
-                  const canMoveUp = canSwapStartSteps(index - 1, index)
-                  const canMoveDown = canSwapStartSteps(index, index + 1)
-                  const localizedStep = workflowStepTitle(locale, step.title)
-                  return (
-                    <li key={step.key} className="workflow-step-order-item" data-step-order-key={step.key}>
-                      <span className="workflow-step-order-title">
-                        {index + 1}. {localizedStep}
-                        {step.optional ? (en ? ' (optional)' : '（可选）') : ''}
-                      </span>
-                      <div className="workflow-step-order-controls">
-                        <button className="button outline" type="button"
-                          aria-label={en ? `Move step up: ${localizedStep}` : `上移步骤：${localizedStep}`}
-                          disabled={actionDisabled || retryStart !== null || !canMoveUp}
-                          onClick={() => moveStartStep(index, -1)}>{en ? 'Up' : '上移'}</button>
-                        <button className="button outline" type="button"
-                          aria-label={en ? `Move step down: ${localizedStep}` : `下移步骤：${localizedStep}`}
-                          disabled={actionDisabled || retryStart !== null || !canMoveDown}
-                          onClick={() => moveStartStep(index, 1)}>{en ? 'Down' : '下移'}</button>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ol>
-            </div>
-          )}
-          {canStart && optionalSteps.length > 0 && (
-            <div className="field">
-              <span>{en ? 'Optional Steps to Skip (configure before start)' : '可选跳过步骤（启动前自定义）'}</span>
-              {optionalSteps.map((step) => {
-                const localizedStep = workflowStepTitle(locale, step.title)
-                return (
-                  <label className="workflow-checkpoint" key={step.key}>
-                    <input type="checkbox" checked={skippedSteps.includes(step.key)}
-                      disabled={actionDisabled || retryStart !== null}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked
-                        setSkippedSteps((current) => checked
-                          ? (current.includes(step.key) ? current : [...current, step.key])
-                          : current.filter((item) => item !== step.key))
-                        if (retry?.kind === 'start') setRetry(null)
-                      }} />
-                    <span>{en ? `Skip "${localizedStep}" in this run` : `本轮跳过「${localizedStep}」`}</span>
-                  </label>
-                )
-              })}
-            </div>
-          )}
           {canStart && (
-            <div className="field">
-              <label htmlFor={`${headingId}-max-retries`}>{en ? 'Max Retries per Failed Step (1–5, default 2)' : '单步失败重试上限（1–5 次，默认 2）'}</label>
-              <input id={`${headingId}-max-retries`} type="number" min={1} max={5} step={1}
-                value={maxStepRetriesText} disabled={actionDisabled || retryStart !== null}
-                aria-invalid={invalidRetries ? true : undefined}
-                onChange={(event) => {
-                  setMaxStepRetriesText(event.currentTarget.value)
-                  if (retry?.kind === 'start') setRetry(null)
-                }} />
-              {invalidRetries && <p className="form-error" role="alert">
-                {en ? 'Max step retries must be an integer from 1 to 5.' : '单步失败重试上限须为 1 至 5 的整数。'}
-              </p>}
+            <WorkflowTemplateOptions
+              templateId={templateId}
+              draft={templateParamsDraft}
+              disabled={actionDisabled || retryStart !== null}
+              onChange={(next) => {
+                setTemplateParamsDraft(next)
+                if (retry?.kind === 'start') setRetry(null)
+              }}
+              onOpenMaterials={onNavigateTab ? () => onNavigateTab('materials') : undefined}
+              onOpenSurvey={onNavigateTab ? () => onNavigateTab('compute') : undefined}
+            />
+          )}
+          {canStart && orderedStartSteps.length > 0 && (
+            <div className="workflow-step-pills" aria-label={en ? 'Workflow step overview' : '本轮执行步骤总览'}>
+              {orderedStartSteps.map((step, index) => (
+                <span key={step.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  {index > 0 && <span className="workflow-step-arrow" aria-hidden="true">→</span>}
+                  <span className={`workflow-step-pill${step.optional ? ' optional' : ''}`}>
+                    {index + 1}. {workflowStepTitle(locale, step.title)}
+                    {step.optional ? (en ? ' (opt)' : '·可选') : ''}
+                  </span>
+                </span>
+              ))}
             </div>
+          )}
+          {canStart && (orderedStartSteps.length > 1 || optionalSteps.length > 0) && (
+            <details className="workflow-artifact-history">
+              <summary>
+                {en
+                  ? `Advanced: Step order, optional skips (${skippedSteps.length}), & retry budget (${maxStepRetriesText})`
+                  : `高级：自定义步骤顺序、可选跳过（已跳过 ${skippedSteps.length} 步）与重试上限（${maxStepRetriesText} 次）`}
+              </summary>
+              <div className="workflow-run-history-content" style={{ marginBlockStart: '0.6rem' }}>
+                {orderedStartSteps.length > 1 && (
+                  <div className="field workflow-step-order">
+                    <div className="workflow-step-order-header">
+                      <span>{en ? 'Step Execution Order (independent steps can be reordered)' : '执行步骤顺序（无前置依赖的步骤可调整）'}</span>
+                      {isCustomOrder && (
+                        <button className="button outline" type="button"
+                          disabled={actionDisabled || retryStart !== null}
+                          onClick={() => {
+                            setCustomStepOrder([])
+                            if (retry?.kind === 'start') setRetry(null)
+                          }}>{en ? 'Reset Order' : '恢复默认顺序'}</button>
+                      )}
+                    </div>
+                    <ol className="workflow-step-order-list" aria-label={en ? 'Custom step order' : '自定义步骤顺序'}>
+                      {orderedStartSteps.map((step, index) => {
+                        const canMoveUp = canSwapStartSteps(index - 1, index)
+                        const canMoveDown = canSwapStartSteps(index, index + 1)
+                        const localizedStep = workflowStepTitle(locale, step.title)
+                        return (
+                          <li key={step.key} className="workflow-step-order-item" data-step-order-key={step.key}>
+                            <span className="workflow-step-order-title">
+                              {index + 1}. {localizedStep}
+                              {step.optional ? (en ? ' (optional)' : '（可选）') : ''}
+                            </span>
+                            <div className="workflow-step-order-controls">
+                              <button className="button outline" type="button"
+                                aria-label={en ? `Move step up: ${localizedStep}` : `上移步骤：${localizedStep}`}
+                                disabled={actionDisabled || retryStart !== null || !canMoveUp}
+                                onClick={() => moveStartStep(index, -1)}>{en ? 'Up' : '上移'}</button>
+                              <button className="button outline" type="button"
+                                aria-label={en ? `Move step down: ${localizedStep}` : `下移步骤：${localizedStep}`}
+                                disabled={actionDisabled || retryStart !== null || !canMoveDown}
+                                onClick={() => moveStartStep(index, 1)}>{en ? 'Down' : '下移'}</button>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ol>
+                  </div>
+                )}
+                {optionalSteps.length > 0 && (
+                  <div className="field">
+                    <span>{en ? 'Optional Steps to Skip (configure before start)' : '可选跳过步骤（启动前自定义）'}</span>
+                    {optionalSteps.map((step) => {
+                      const localizedStep = workflowStepTitle(locale, step.title)
+                      return (
+                        <label className="workflow-checkpoint" key={step.key}>
+                          <input type="checkbox" checked={skippedSteps.includes(step.key)}
+                            disabled={actionDisabled || retryStart !== null}
+                            onChange={(event) => {
+                              const checked = event.currentTarget.checked
+                              setSkippedSteps((current) => checked
+                                ? (current.includes(step.key) ? current : [...current, step.key])
+                                : current.filter((item) => item !== step.key))
+                              if (retry?.kind === 'start') setRetry(null)
+                            }} />
+                          <span>{en ? `Skip "${localizedStep}" in this run` : `本轮跳过「${localizedStep}」`}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+                <div className="field">
+                  <label htmlFor={`${headingId}-max-retries`}>{en ? 'Max Retries per Failed Step (1–5, default 2)' : '单步失败重试上限（1–5 次，默认 2）'}</label>
+                  <input id={`${headingId}-max-retries`} type="number" min={1} max={5} step={1}
+                    value={maxStepRetriesText} disabled={actionDisabled || retryStart !== null}
+                    aria-invalid={invalidRetries ? true : undefined}
+                    onChange={(event) => {
+                      setMaxStepRetriesText(event.currentTarget.value)
+                      if (retry?.kind === 'start') setRetry(null)
+                    }} />
+                  {invalidRetries && <p className="form-error" role="alert">
+                    {en ? 'Max step retries must be an integer from 1 to 5.' : '单步失败重试上限须为 1 至 5 的整数。'}
+                  </p>}
+                </div>
+              </div>
+            </details>
           )}
           {canStart && isTopic && <div className="field workflow-topic-requirements">
             <label htmlFor={`${headingId}-topic-requirements`}>{en ? 'Topic Requirements' : '选题要求'}</label>
@@ -1104,7 +1163,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
                   : retryStart
                     ? (en ? 'Retry Start' : '重试启动')
                     : run
-                      ? (en ? 'Start New Run' : '开始新一轮')
+                      ? (en ? 'Start New Run With Settings Above' : '按上方配置开始新一轮')
                       : (en ? 'Start Workflow' : '启动工作流')}
               </button>
             )}

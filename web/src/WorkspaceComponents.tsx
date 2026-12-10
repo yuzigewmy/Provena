@@ -3,7 +3,9 @@ import { t, useLocale } from './i18n'
 import { errorMessage, request } from './projects'
 import './workspace-components.css'
 
-const componentIds = ['pdf.preview', 'docx.export', 'pdf.software.export', 'latex.compiler', 'script.python', 'docx.render.pages'] as const
+const legacyComponentIds = ['pdf.preview', 'docx.export', 'pdf.software.export', 'latex.compiler', 'script.python', 'docx.render.pages'] as const
+const runtimeComponentIds = ['runtime.node', 'runtime.claude_cli', 'runtime.codex_cli', 'runtime.cc_switch'] as const
+const componentIds = [...legacyComponentIds, ...runtimeComponentIds] as const
 type ComponentId = (typeof componentIds)[number]
 
 const componentLabels = {
@@ -13,6 +15,10 @@ const componentLabels = {
   'latex.compiler': { name: 'LaTeX 编译器', size: '组件大小' },
   'script.python': { name: '受限脚本 Python', size: '组件大小' },
   'docx.render.pages': { name: 'DOCX 真分页渲染', size: '组件大小' },
+  'runtime.node': { name: '内置运行时 · Node.js LTS', size: '组件大小' },
+  'runtime.claude_cli': { name: '内置执行器 · Claude CLI', size: '组件大小' },
+  'runtime.codex_cli': { name: '内置执行器 · Codex CLI', size: '组件大小' },
+  'runtime.cc_switch': { name: '内置控制面 · CC-Switch', size: '组件大小' },
 } satisfies Record<ComponentId, { name: string; size: string }>
 
 const statusLabels = { ready: '可用', unconfigured: '未配置', unavailable: '不可用' } as const
@@ -30,7 +36,8 @@ type CheckResponse = { components: ComponentCheck[] }
 function isCheckResponse(value: unknown): value is CheckResponse {
   const response = value as Partial<CheckResponse> | null
   const components = response?.components
-  return Array.isArray(components) && components.length === componentIds.length
+  return Array.isArray(components)
+    && (components.length === legacyComponentIds.length || components.length === componentIds.length)
     && components.every((component, index) => component != null && component.id === componentIds[index]
       && typeof component.status === 'string' && Object.hasOwn(statusLabels, component.status)
       && typeof component.message === 'string'
