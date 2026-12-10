@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -46,24 +45,24 @@ type Candidate struct {
 // QuorumResult captures the 3-source (Crossref + OpenAlex + Semantic Scholar / arXiv)
 // verification outcome and abstract-claim semantic alignment check.
 type QuorumResult struct {
-	Verified       bool     `json:"verified"`
-	Work           Work     `json:"work,omitempty"`
-	HitSources     []string `json:"hitSources,omitempty"`
-	MissedSources  []string `json:"missedSources,omitempty"`
-	TitleSim       float64  `json:"titleSimilarity"`
-	ClaimAligned   bool     `json:"claimAligned"`
-	ClaimMismatch  bool     `json:"claimMismatch"`
-	Reason         string   `json:"reason,omitempty"`
+	Verified      bool     `json:"verified"`
+	Work          Work     `json:"work,omitempty"`
+	HitSources    []string `json:"hitSources,omitempty"`
+	MissedSources []string `json:"missedSources,omitempty"`
+	TitleSim      float64  `json:"titleSimilarity"`
+	ClaimAligned  bool     `json:"claimAligned"`
+	ClaimMismatch bool     `json:"claimMismatch"`
+	Reason        string   `json:"reason,omitempty"`
 }
 
 // QuorumVerifier concurrently verifies bibliographic candidates across Crossref,
 // OpenAlex, Semantic Scholar, and arXiv (OpenDraft + PaperQA pattern, §5.3).
 type QuorumVerifier struct {
-	crossref        *Client
-	openAlexOrigin  string
-	s2Origin        string
-	arxivOrigin     string
-	httpClient      *http.Client
+	crossref       *Client
+	openAlexOrigin string
+	s2Origin       string
+	arxivOrigin    string
+	httpClient     *http.Client
 }
 
 // NewQuorumVerifier creates a production 3-source verifier using official public endpoints.
@@ -129,7 +128,7 @@ func NormalizeArXivID(raw string) (string, error) {
 //   - Pure arXiv preprint: requires arXiv official API + >= 1 of {OpenAlex, Semantic Scholar}
 //     and marks Work.IsPreprint = true with "[Preprint]" journal label.
 //   - Abstract-to-Claim alignment: flags ClaimMismatch when ClaimContext has zero domain overlap
-//     with verified Title + Abstract.
+//     with the verified abstract.
 func (v *QuorumVerifier) VerifyCandidate(ctx context.Context, cand Candidate) (QuorumResult, error) {
 	doi, doiErr := NormalizeDOI(cand.DOI)
 	arxivID, arxivErr := NormalizeArXivID(cand.ArXivID)
@@ -138,6 +137,13 @@ func (v *QuorumVerifier) VerifyCandidate(ctx context.Context, cand Candidate) (Q
 	}
 
 	if doiErr == nil {
+		if id, preprint := strings.CutPrefix(doi, "10.48550/arxiv."); preprint {
+			id, err := NormalizeArXivID(id)
+			if err != nil {
+				return QuorumResult{Reason: "arXiv DOI 中的标识符无效"}, ErrInvalidDOI
+			}
+			return v.verifyArXivQuorum(ctx, id, cand)
+		}
 		return v.verifyDOIQuorum(ctx, doi, cand)
 	}
 	return v.verifyArXivQuorum(ctx, arxivID, cand)
@@ -169,89 +175,7 @@ func (v *QuorumVerifier) verifyDOIQuorum(ctx context.Context, doi string, cand C
 		results[2] = sourceHit{source: "semantic_scholar", work: w, err: err}
 	}()
 	wg.Wait()
-
-	var (
-		hits   []sourceHit
-		missed []string
-	)
-	for _, r := range results {
-		if r.err == nil && strings.TrimSpace(r.work.Title) != "" {
-			hits = append(hits, r)
-		} else {
-			missed = append(missed, r.source)
-		}
-	}
-
-	hitNames := make([]string, 0, len(hits))
-	for _, h := range hits {
-		hitNames = append(hitNames, h.source)
-	}
-	if len(hits) < 2 {
-		return QuorumResult{
-			Verified:      false,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			Reason:        fmt.Sprintf("DOI %s 仅命中 %d/3 个文献库（%v），未达到 2/3 交叉验真门槛", doi, len(hits), hitNames),
-		}, ErrQuorumNotMet
-	}
-
-	// Merge richest verified metadata across agreeing sources.
-	merged := mergeVerifiedWorks(doi, hits[0].work, hits[1:]...)
-	merged.VerifiedSources = hitNames
-
-	// Cross-check agreement between sources and against candidate title/first-author if provided.
-	maxSim := pairwiseTitleSimilarity(hits[0].work.Title, hits[1].work.Title)
-	if len(hits) == 3 {
-		maxSim = math.Max(maxSim, pairwiseTitleSimilarity(hits[0].work.Title, hits[2].work.Title))
-		maxSim = math.Max(maxSim, pairwiseTitleSimilarity(hits[1].work.Title, hits[2].work.Title))
-	}
-	if maxSim < quorumMinSimilarity {
-		return QuorumResult{
-			Verified:      false,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      maxSim,
-			Reason:        fmt.Sprintf("三库返回标题不一致（相似度 %.2f < %.2f），疑似 DOI 碰撞或异常", maxSim, quorumMinSimilarity),
-		}, ErrQuorumNotMet
-	}
-
-	candSim := maxSim
-	if strings.TrimSpace(cand.Title) != "" {
-		candSim = titleOrAuthorMatchScore(cand.Title, cand.Authors, merged.Title, merged.Authors)
-		if candSim < quorumMinSimilarity {
-			return QuorumResult{
-				Verified:      false,
-				Work:          merged,
-				HitSources:    hitNames,
-				MissedSources: missed,
-				TitleSim:      candSim,
-				Reason:        fmt.Sprintf("候选文献题名/作者与三库真实元数据不匹配（相似度 %.2f < %.2f），拦截张冠李戴", candSim, quorumMinSimilarity),
-			}, ErrQuorumNotMet
-		}
-	}
-
-	aligned, alignReason := CheckAbstractClaimAlignment(merged.Title, merged.Abstract, cand.ClaimContext)
-	if !aligned {
-		return QuorumResult{
-			Verified:      false,
-			Work:          merged,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      candSim,
-			ClaimAligned:  false,
-			ClaimMismatch: true,
-			Reason:        alignReason,
-		}, ErrCitationClaimMismatch
-	}
-
-	return QuorumResult{
-		Verified:      true,
-		Work:          merged,
-		HitSources:    hitNames,
-		MissedSources: missed,
-		TitleSim:      candSim,
-		ClaimAligned:  true,
-	}, nil
+	return evaluateQuorum(doi, "", cand, results)
 }
 
 func (v *QuorumVerifier) verifyArXivQuorum(ctx context.Context, arxivID string, cand Candidate) (QuorumResult, error) {
@@ -274,104 +198,85 @@ func (v *QuorumVerifier) verifyArXivQuorum(ctx context.Context, arxivID string, 
 		results[2] = sourceHit{source: "openalex", work: w, err: err}
 	}()
 	wg.Wait()
-
-	arxivHit := results[0].err == nil && strings.TrimSpace(results[0].work.Title) != ""
-	var hits []sourceHit
-	var missed []string
-	for _, r := range results {
-		if r.err == nil && strings.TrimSpace(r.work.Title) != "" {
-			hits = append(hits, r)
-		} else {
-			missed = append(missed, r.source)
-		}
-	}
-	hitNames := make([]string, 0, len(hits))
-	for _, h := range hits {
-		hitNames = append(hitNames, h.source)
-	}
-	if !arxivHit || len(hits) < 2 {
-		return QuorumResult{
-			Verified:      false,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			Reason:        fmt.Sprintf("arXiv:%s 未同时命中 arXiv 官方源及 OpenAlex/Semantic Scholar（命中 %v）", arxivID, hitNames),
-		}, ErrQuorumNotMet
-	}
-
-	syntheticDOI := "10.48550/arxiv." + stripArXivVersion(arxivID)
-	merged := mergeVerifiedWorks(syntheticDOI, hits[0].work, hits[1:]...)
-	merged.ArXivID = arxivID
-	merged.IsPreprint = true
-	if merged.Journal == "" {
-		merged.Journal = "[Preprint] arXiv:" + arxivID
-	} else if !strings.Contains(merged.Journal, "[Preprint]") {
-		merged.Journal = "[Preprint] " + merged.Journal
-	}
-	merged.VerifiedSources = hitNames
-
-	sim := pairwiseTitleSimilarity(hits[0].work.Title, hits[1].work.Title)
-	if strings.TrimSpace(cand.Title) != "" {
-		sim = titleOrAuthorMatchScore(cand.Title, cand.Authors, merged.Title, merged.Authors)
-	}
-	if sim < quorumMinSimilarity {
-		return QuorumResult{
-			Verified:      false,
-			Work:          merged,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      sim,
-			Reason:        fmt.Sprintf("arXiv:%s 标题校验不通过（相似度 %.2f < %.2f）", arxivID, sim, quorumMinSimilarity),
-		}, ErrQuorumNotMet
-	}
-
-	aligned, alignReason := CheckAbstractClaimAlignment(merged.Title, merged.Abstract, cand.ClaimContext)
-	if !aligned {
-		return QuorumResult{
-			Verified:      false,
-			Work:          merged,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      sim,
-			ClaimAligned:  false,
-			ClaimMismatch: true,
-			Reason:        alignReason,
-		}, ErrCitationClaimMismatch
-	}
-	return QuorumResult{
-		Verified:      true,
-		Work:          merged,
-		HitSources:    hitNames,
-		MissedSources: missed,
-		TitleSim:      sim,
-		ClaimAligned:  true,
-	}, nil
+	return evaluateQuorum("10.48550/arxiv."+stripArXivVersion(arxivID), arxivID, cand, results)
 }
 
-// CheckAbstractClaimAlignment verifies that a paper's verified title+abstract
+// Use only metadata from agreeing sources. For a preprint, every accepted
+// corroborator must agree with the official arXiv entry (results[0]).
+func evaluateQuorum(doi, arxivID string, cand Candidate, results []sourceHit) (QuorumResult, error) {
+	var hits []sourceHit
+	var result QuorumResult
+	for _, hit := range results {
+		matchesID := hit.work.DOI == doi || (arxivID != "" && stripArXivVersion(hit.work.ArXivID) == stripArXivVersion(arxivID))
+		if hit.err != nil || strings.TrimSpace(hit.work.Title) == "" || !matchesID {
+			result.MissedSources = append(result.MissedSources, hit.source)
+			continue
+		}
+		hits = append(hits, hit)
+		result.HitSources = append(result.HitSources, hit.source)
+	}
+	if len(hits) < 2 || (arxivID != "" && hits[0].source != "arxiv") {
+		result.Reason = fmt.Sprintf("%s 未达到交叉验真门槛（命中 %v，预印本须包含 arXiv 官方源）", doi, result.HitSources)
+		return result, ErrQuorumNotMet
+	}
+
+	var agreeing []sourceHit
+	agreeingPairs := 0
+	for i, first := range hits {
+		for _, other := range hits[i+1:] {
+			score := titleOrAuthorMatchScore(first.work.Title, first.work.Authors, other.work.Title, other.work.Authors)
+			if score < quorumMinSimilarity {
+				continue
+			}
+			agreeingPairs++
+			if (arxivID == "" || first.source == "arxiv") && score > result.TitleSim {
+				agreeing = []sourceHit{first, other}
+				result.TitleSim = score
+			}
+		}
+	}
+	if agreeingPairs == 3 { // All three possible pairs agree.
+		agreeing = hits
+	}
+	if len(agreeing) < 2 {
+		result.Reason = fmt.Sprintf("%s 各库返回的题名和作者不一致（门槛 %.2f）", doi, quorumMinSimilarity)
+		return result, ErrQuorumNotMet
+	}
+
+	work := mergeVerifiedWorks(doi, agreeing[0].work, agreeing[1:]...)
+	work.DOI = doi
+	for _, hit := range agreeing {
+		work.VerifiedSources = append(work.VerifiedSources, hit.source)
+	}
+	result.Work = work
+	if strings.TrimSpace(cand.Title) != "" {
+		result.TitleSim = titleOrAuthorMatchScore(cand.Title, cand.Authors, work.Title, work.Authors)
+		if result.TitleSim < quorumMinSimilarity {
+			result.Reason = fmt.Sprintf("候选文献题名/作者与真实元数据不匹配（相似度 %.2f < %.2f）", result.TitleSim, quorumMinSimilarity)
+			return result, ErrQuorumNotMet
+		}
+	}
+	result.ClaimAligned, result.Reason = CheckAbstractClaimAlignment(work.Title, work.Abstract, cand.ClaimContext)
+	if !result.ClaimAligned {
+		result.ClaimMismatch = true
+		return result, ErrCitationClaimMismatch
+	}
+	result.Verified = true
+	return result, nil
+}
+
+// CheckAbstractClaimAlignment verifies that a paper's verified abstract
 // shares meaningful domain concepts with the manuscript sentence citing it (PaperQA defense).
 func CheckAbstractClaimAlignment(title, abstract, claimContext string) (bool, string) {
 	claim := strings.TrimSpace(claimContext)
-	source := strings.TrimSpace(title + " " + abstract)
-	if claim == "" || len(strings.TrimSpace(abstract)) < 30 {
-		// No claim context supplied or source provides no abstract to contradict.
-		return true, ""
-	}
 	claimTokens := extractDomainTokens(claim)
-	sourceTokens := extractDomainTokens(source)
-	if len(claimTokens) < 2 || len(sourceTokens) < 3 {
+	if len(claimTokens) == 0 {
 		return true, ""
 	}
-	// If claim and source are completely different scripts (e.g., Chinese claim citing English paper
-	// without shared Latin technical tokens), avoid false positives by only enforcing when both share
-	// the same script family or contain Latin technical terms.
-	claimLatin, claimCJK := splitScriptTokens(claimTokens)
-	srcLatin, srcCJK := splitScriptTokens(sourceTokens)
-	if len(claimLatin) == 0 && len(srcCJK) == 0 {
-		return true, ""
+	if strings.TrimSpace(abstract) == "" {
+		return false, fmt.Sprintf("citation_claim_unverified：文献「%s」缺少真实摘要，无法核对正文引用主张", excerptTitle(title, 80))
 	}
-	if len(claimCJK) == 0 && len(srcLatin) == 0 {
-		return true, ""
-	}
+	sourceTokens := extractDomainTokens(abstract)
 
 	overlap := 0
 	for tok := range claimTokens {
@@ -604,6 +509,10 @@ func (v *QuorumVerifier) fetchArXiv(ctx context.Context, arxivID string) (Work, 
 		return Work{}, ErrNotFound
 	}
 	e := feed.Entries[0]
+	returnedID, err := NormalizeArXivID(e.ID)
+	if err != nil || stripArXivVersion(returnedID) != stripArXivVersion(arxivID) {
+		return Work{}, ErrNotFound
+	}
 	title := plainText(e.Title, maxTitleRunes)
 	if title == "" {
 		return Work{}, ErrNotFound
@@ -670,6 +579,9 @@ func stripArXivVersion(id string) string {
 
 func titleOrAuthorMatchScore(candTitle string, candAuthors []string, refTitle string, refAuthors []string) float64 {
 	sim := pairwiseTitleSimilarity(candTitle, refTitle)
+	if len(candAuthors) > 0 && len(refAuthors) > 0 && firstAuthorLastName(candAuthors[0]) != firstAuthorLastName(refAuthors[0]) {
+		return 0
+	}
 	if sim >= quorumMinSimilarity {
 		return sim
 	}
@@ -681,6 +593,9 @@ func titleOrAuthorMatchScore(candTitle string, candAuthors []string, refTitle st
 }
 
 func firstAuthorLastName(author string) string {
+	if family, _, ok := strings.Cut(author, ","); ok {
+		return strings.ToLower(strings.TrimSpace(family))
+	}
 	fields := strings.Fields(strings.ToLower(strings.TrimSpace(author)))
 	if len(fields) == 0 {
 		return ""
@@ -818,17 +733,31 @@ func extractDomainTokens(text string) map[string]bool {
 	}
 	flushLatin()
 	flushCJK()
+	lower := strings.ToLower(text)
+	for term, translations := range translatedConcepts {
+		if strings.Contains(text, term) {
+			tokens[term] = true
+			continue
+		}
+		for _, stem := range translations {
+			if strings.Contains(lower, stem) {
+				tokens[term] = true
+				break
+			}
+		}
+	}
 	return tokens
 }
 
-func splitScriptTokens(tokens map[string]bool) (latin []string, cjk []string) {
-	for tok := range tokens {
-		r := []rune(tok)[0]
-		if r >= 0x4e00 && r <= 0x9fff {
-			cjk = append(cjk, tok)
-		} else {
-			latin = append(latin, tok)
-		}
-	}
-	return latin, cjk
+// Scientific terms shared between Chinese manuscripts and English abstracts.
+// Both languages map to the same concept without relying on a model's claimContext.
+var translatedConcepts = map[string][]string{
+	"同步": {"synchron"}, "渗流": {"percolat"}, "无标度": {"scale-free", "scalefree"},
+	"幂律": {"power-law", "power law"}, "社团": {"communit"}, "聚类": {"cluster"},
+	"高阶": {"higher-order", "higher order"}, "超图": {"hypergraph"}, "传播": {"spread", "diffus", "propagat"},
+	"网络": {"network"}, "相变": {"phase transition"}, "临界": {"critical"},
+	"零模型": {"null model"}, "特征值": {"eigenvalue"}, "拉普拉斯": {"laplac"},
+	"博弈": {"game"}, "优化": {"optim"}, "注意力": {"attention"},
+	"临床": {"clinical"}, "肿瘤": {"tumor", "cancer", "carcinoma"}, "基因": {"gene", "genom"},
+	"量子": {"quantum"}, "光谱": {"spectr"},
 }

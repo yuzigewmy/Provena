@@ -49,6 +49,11 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	input := researchTaskInput(project, task.Instruction)
 	stages := workflowStagesForRun(key, options)
 	stage := stages[task.workflowStep]
+	usesLiterature := key == reviewWorkflow || key == paperWorkflow || isProposalWorkflow(key)
+	if usesLiterature || expandedWorkflowUsesLiterature(key) || isCourseWorkflow(key) || key == topicWorkflow ||
+		(stage.key == "manuscript" && (key == mathModelingWorkflow || key == bigDataContestWorkflow)) {
+		ctx = context.WithValue(ctx, workflowStageKey{}, stage.key)
+	}
 	var stepModels workflowStepModels
 	if err := json.Unmarshal([]byte(stepModelsJSON), &stepModels); err != nil {
 		return taskResult{}, err
@@ -97,7 +102,6 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	}
 	var sources []reviewSource
 	first := 0
-	usesLiterature := key == reviewWorkflow || key == paperWorkflow || isProposalWorkflow(key)
 	if key == paperWorkflow {
 		if stage.key == "structure" {
 			_, manuscript, err := s.workflowArtifact(ctx, projectID, task.workflowRunID, "manuscript")
@@ -116,7 +120,9 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			return taskResult{markdown: reviewSourcesMarkdown(sources)}, nil
 		}
 		input += "\n\n本轮固定的文献元数据（JSON）：\n" + evidence
-		if len(sources) == 0 {
+		if len(sources) == 0 && useBridge {
+			input += "\n新增引用须在 out/discovered-citations.json 提交 DOI 或 arXiv ID 及与正文一致的引用键用于验真。"
+		} else if len(sources) == 0 {
 			input += "\n（注意：本轮已核验文献清单为空，严禁在正文中输出任何 [@...] 形式的引用键或占位符；缺失文献请直接写「待补」或 TODO。）"
 		}
 		if key != paperWorkflow {
@@ -146,6 +152,10 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 		if key == "math_modeling" || key == "big_data_contest" || strings.Contains(stage.key, "solve") || strings.Contains(stage.key, "model") {
 			complexity = executor.ComplexityDeepExecute
 		}
+		contract := stage.prompt
+		if usesLiterature {
+			contract += "\n本 CLI 工作流的可用文献清单还包括 out/discovered-citations.json 提交并通过宿主验真的条目。提交新文献时填写 DOI 或 arXiv ID、题名与引用键，正文主张须有摘要支持。"
+		}
 		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
 			RunID:          task.TaskID,
 			ProjectID:      projectID,
@@ -153,34 +163,15 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			ComplexityTier: complexity,
 			AllowWebSearch: true,
 			EnablePeerMCP:  true,
-			Skills:         executor.SkillsForWorkflowStep(key, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure")),
-			SystemContract: stage.prompt,
+			Skills:         executor.SkillsForWorkflowStep(project.TemplateID, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure")),
+			SystemContract: contract,
 			UserPrompt:     input + previous,
 			Sandbox:        executor.SandboxWorkspaceWrite,
 			MaxOutputBytes: planMaxSize,
-		}, func(_ context.Context, _ *executor.StagedSandbox, r *executor.ExecResult) (string, error) {
+		}, func(gateCtx context.Context, _ *executor.StagedSandbox, r *executor.ExecResult) (string, error) {
 			if usesLiterature {
-				// Re-read latest citations so newly verified 2/3 DOIs are allowed immediately.
-				if latest, lErr := s.listCitations(ctx, projectID, 0, 120); lErr == nil && len(latest) > 0 {
-					expanded := make([]reviewSource, 0, len(sources)+len(latest))
-					seen := map[string]bool{}
-					for _, src := range sources {
-						seen[src.Key] = true
-						expanded = append(expanded, src)
-					}
-					for _, c := range latest {
-						k := citationKey(c.DOI)
-						if !seen[k] {
-							seen[k] = true
-							expanded = append(expanded, reviewSource{Key: k, DOI: c.DOI, Title: c.Title})
-						}
-					}
-					if invalid := checkWorkflowCitations(r.Deliverable, expanded, key == reviewWorkflow); invalid != nil {
-						return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
-					}
-					return "", nil
-				}
-				if invalid := checkWorkflowCitations(r.Deliverable, sources, key == reviewWorkflow); invalid != nil {
+				allowed, _ := gateCtx.Value(gateSourcesKey{}).([]reviewSource)
+				if invalid := checkWorkflowCitations(r.Deliverable, append(allowed, sources...), key == reviewWorkflow); invalid != nil {
 					return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
 				}
 			}

@@ -58,7 +58,7 @@ func (s *Store) sectionedProposalResult(ctx context.Context, model *inference.Cl
 	if stage.key == "defense" {
 		markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input)
 		if err == nil {
-			if err := checkWorkflowCitations(markdown, sources, false); err != nil {
+			if err := checkTaskCitations(ctx, markdown, sources, false); err != nil {
 				return taskResult{}, workflowOutputError{err}
 			}
 		}
@@ -77,11 +77,11 @@ func (s *Store) sectionedProposalResult(ctx context.Context, model *inference.Cl
 	if err != nil {
 		return taskResult{}, err
 	}
-	return checkedWorkflowSection(markdown, section.title, sources)
+	return checkedWorkflowSection(ctx, markdown, section.title, sources)
 }
 
-func checkedWorkflowSection(markdown, title string, sources []reviewSource) (taskResult, error) {
-	if err := checkWorkflowCitations(markdown, sources, false); err != nil {
+func checkedWorkflowSection(ctx context.Context, markdown, title string, sources []reviewSource) (taskResult, error) {
+	if err := checkTaskCitations(ctx, markdown, sources, false); err != nil {
 		return taskResult{}, workflowOutputError{err}
 	}
 	body := strings.TrimSpace(markdown)

@@ -547,7 +547,7 @@ func (s *Store) generateExpandedWorkflowStep(ctx context.Context, model *inferen
 		return taskResult{}, err
 	}
 	if usesLiterature && len(sources) > 0 {
-		if invalid := checkWorkflowCitations(markdown, sources, false); invalid != nil {
+		if invalid := checkTaskCitations(ctx, markdown, sources, false); invalid != nil {
 			return taskResult{}, workflowOutputError{invalid}
 		}
 	}

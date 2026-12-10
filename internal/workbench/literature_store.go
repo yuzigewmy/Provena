@@ -50,16 +50,20 @@ func (s *Store) getCitation(ctx context.Context, projectID, doi string) (Citatio
 }
 
 func (s *Store) saveCitation(ctx context.Context, projectID string, work literature.Work) (Citation, bool, error) {
+	return saveCitationWith(ctx, s.db, projectID, work)
+}
+
+func saveCitationWith(ctx context.Context, db workspaceQuery, projectID string, work literature.Work) (Citation, bool, error) {
 	metadata, err := json.Marshal(work)
 	if err != nil {
 		return Citation{}, false, err
 	}
-	citation, err := scanCitation(s.db.QueryRowContext(ctx, `INSERT INTO literature_citations
+	citation, err := scanCitation(db.QueryRowContext(ctx, `INSERT INTO literature_citations
 		(project_id, doi, metadata_json, verified_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT (project_id, doi) DO NOTHING RETURNING `+citationColumns,
 		projectID, work.DOI, string(metadata), time.Now().UTC().Format(createdAtLayout)))
 	if errors.Is(err, sql.ErrNoRows) {
-		citation, err = s.getCitation(ctx, projectID, work.DOI)
+		citation, err = scanCitation(db.QueryRowContext(ctx, `SELECT `+citationColumns+` FROM literature_citations WHERE project_id = ? AND doi = ?`, projectID, work.DOI))
 		return citation, false, err
 	}
 	return citation, err == nil, err

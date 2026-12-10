@@ -212,6 +212,7 @@ type HarvestedArtifact struct {
 // DiscoveredCitation represents a new web-discovered reference written to out/discovered-citations.json.
 type DiscoveredCitation struct {
 	Key           string   `json:"key,omitempty"`
+	CiteKey       string   `json:"citeKey,omitempty"`
 	DOI           string   `json:"doi,omitempty"`
 	ArXivID       string   `json:"arxivId,omitempty"`
 	Title         string   `json:"title,omitempty"`

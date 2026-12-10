@@ -97,4 +97,51 @@ func TestQuorumVerifierTwoOfThreePassAndClaimMismatchCatch(t *testing.T) {
 	if err != nil || !preRes.Verified || !preRes.Work.IsPreprint || !strings.Contains(preRes.Work.Journal, "[Preprint]") {
 		t.Fatalf("expected verified arXiv preprint, got res=%+v err=%v", preRes, err)
 	}
+	preRes, err = v.VerifyCandidate(ctx, Candidate{DOI: "10.48550/arXiv.2501.09999"})
+	if err != nil || !preRes.Work.IsPreprint {
+		t.Fatalf("arXiv DOI did not use the preprint quorum: %+v, %v", preRes, err)
+	}
+}
+
+func TestQuorumMergesOnlyCorroboratedMetadata(t *testing.T) {
+	doi := "10.1000/spectra"
+	paper := Work{DOI: doi, Title: "Molecular spectra in thin films", Authors: []string{"A. Li"}}
+	unrelated := Work{DOI: doi, Title: "Geodesic networks on spheres", Abstract: "unrelated abstract"}
+	sources := []sourceHit{{source: "crossref", work: unrelated}, {source: "openalex", work: paper}, {source: "semantic_scholar", work: paper}}
+	result, err := evaluateQuorum(doi, "", Candidate{}, sources)
+	if err != nil || !result.Verified || result.Work.Title != paper.Title || result.Work.Abstract != "" || len(result.Work.VerifiedSources) != 2 {
+		t.Fatalf("conflicting registry contaminated verified work: %+v, %v", result, err)
+	}
+	sources[0].source = "arxiv"
+	result, err = evaluateQuorum(doi, "2501.09999", Candidate{Title: unrelated.Title}, sources)
+	if !errors.Is(err, ErrQuorumNotMet) || result.Verified {
+		t.Fatalf("candidate title or two unofficial records overrode arXiv disagreement: %+v", result)
+	}
+	sources[0].work = paper
+	sources[1].work = unrelated
+	result, err = evaluateQuorum(doi, "2501.09999", Candidate{}, sources)
+	if err != nil || len(result.Work.VerifiedSources) != 2 || result.Work.Abstract != "" {
+		t.Fatalf("arXiv and the second agreeing corroborator: %+v, %v", result, err)
+	}
+	sources[2].work.Authors = []string{"B. Jones"}
+	if _, err := evaluateQuorum(doi, "", Candidate{}, sources); !errors.Is(err, ErrQuorumNotMet) {
+		t.Fatalf("conflicting first-author metadata: %v", err)
+	}
+}
+
+func TestClaimAlignmentNeedsAbstractEvidence(t *testing.T) {
+	const abstract = "Explosive synchronization occurs in multilayer networks with higher-order coupling."
+	for _, tc := range []struct {
+		abstract, claim string
+		want            bool
+	}{
+		{abstract, "高阶网络发生同步。", true},
+		{abstract, "该药显著改善了肿瘤患者预后。", false},
+		{"", "高阶网络发生同步。", false},
+		{"", "", true},
+	} {
+		if got, reason := CheckAbstractClaimAlignment("肿瘤与网络", tc.abstract, tc.claim); got != tc.want {
+			t.Errorf("claim %q with abstract %q: aligned=%t, reason=%q", tc.claim, tc.abstract, got, reason)
+		}
+	}
 }

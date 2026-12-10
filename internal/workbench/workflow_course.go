@@ -213,7 +213,7 @@ func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client,
 		if err != nil {
 			return taskResult{}, err
 		}
-		if err := checkWorkflowCitations(markdown, sources, false); err != nil {
+		if err := checkTaskCitations(ctx, markdown, sources, false); err != nil {
 			return taskResult{}, workflowOutputError{err}
 		}
 		return taskResult{markdown: markdown}, nil
@@ -243,7 +243,7 @@ func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client,
 	if err != nil {
 		return taskResult{}, err
 	}
-	return checkedWorkflowSection(markdown, section.title, sources)
+	return checkedWorkflowSection(ctx, markdown, section.title, sources)
 }
 
 func courseDeliveryCheck(manuscript string, settings courseSettings, sections []courseSection) string {

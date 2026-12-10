@@ -418,86 +418,15 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		}
 	}
 
-	if b.MockRuntime != nil {
-		res, err := b.MockRuntime.Run(ctx, spec, onEvent)
-		gateStatus := "passed"
-		if err != nil {
-			gateStatus = "failed"
-		}
-		_ = b.Store.saveExecutorRun(ctx, ExecutorRunRecord{
-			RunID:             spec.RunID,
-			ProjectID:         spec.ProjectID,
-			TaskID:            spec.RunID,
-			Role:              spec.Role,
-			ComplexityTier:    spec.ComplexityTier,
-			Engine:            res.Engine,
-			ProfileID:         res.ProfileID,
-			ResolvedModel:     res.ResolvedModel,
-			AdversarialStatus: res.AdversarialStatus,
-			PeerMCPCalls:      res.PeerMCPCalls,
-			SessionID:         res.SessionID,
-			NumTurns:          res.Usage.NumTurns,
-			RepairAttempts:    res.RepairAttempts,
-			VerifiedNewDOIs:   verifiedNewDOIs,
-			InputTokens:       res.Usage.InputTokens,
-			CachedTokens:      res.Usage.CachedTokens,
-			OutputTokens:      res.Usage.OutputTokens,
-			DurationMs:        res.Usage.DurationMs,
-			GateStatus:        gateStatus,
-			Events:            collectedEvents,
-		})
-		return res, err
-	}
-
 	var repairReasons []string
+	var accepted acceptedSidecars
+	var allowedSources []reviewSource
 	combinedGate := func(gCtx context.Context, staged *executor.StagedSandbox, res *executor.ExecResult) (string, error) {
-		var issues []string
-
-		// Gate A: 3-source 2/3 Quorum verification + abstract-claim check for newly discovered citations (§5.3).
-		if b.Quorum != nil && len(res.DiscoveredCitations) > 0 {
-			for _, dc := range res.DiscoveredCitations {
-				qr, qErr := b.Quorum.VerifyCandidate(gCtx, literature.Candidate{
-					DOI:          dc.DOI,
-					ArXivID:      dc.ArXivID,
-					Title:        dc.Title,
-					Authors:      dc.Authors,
-					Year:         dc.Year,
-					ClaimContext: dc.ClaimContext,
-				})
-				if qErr != nil || !qr.Verified {
-					reason := qr.Reason
-					if reason == "" && qErr != nil {
-						reason = qErr.Error()
-					}
-					issues = append(issues, fmt.Sprintf("新发现文献验真未通过（%s / %s）：%s。请重新联网检索核实真实 DOI/arXiv 或删除该未核实引用改标「待补」。", dc.DOI, dc.ArXivID, reason))
-					continue
-				}
-				if _, created, saveErr := b.Store.saveCitation(gCtx, spec.ProjectID, qr.Work); saveErr == nil && created {
-					verifiedNewDOIs++
-				}
-			}
+		candidate, sources, issues, err := b.checkManuscriptAttempt(gCtx, spec, res)
+		if err != nil {
+			return "", err
 		}
-
-		// Gate B: Shared Manuscript Blackboard consistency check + patch merge (§5.6).
-		if spec.ProjectID != "" && res.Deliverable != "" {
-			bb, _, _, bbErr := b.Store.loadProjectBlackboard(gCtx, spec.ProjectID)
-			if bbErr == nil {
-				if len(res.BlackboardPatchJSON) > 0 {
-					merged, mergeErr := mergeBlackboardPatch(bb, res.BlackboardPatchJSON)
-					if mergeErr != nil {
-						issues = append(issues, mergeErr.Error())
-					} else {
-						bb = merged
-						_, _ = b.Store.saveProjectBlackboard(gCtx, spec.ProjectID, merged)
-					}
-				}
-				for _, d := range checkBlackboardDrift(res.Deliverable, bb, "draft") {
-					if d.Severity == "error" || d.Rule == "blackboard_notation_drift" || d.Rule == "blackboard_metric_drift" {
-						issues = append(issues, d.Message)
-					}
-				}
-			}
-		}
+		gCtx = context.WithValue(gCtx, gateSourcesKey{}, sources)
 
 		// Gate C: Caller-specific deterministic gate (e.g. workflow citation check, review JSON schema, FAROS prose-only guard).
 		if extraGate != nil {
@@ -516,10 +445,30 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 			repairReasons = append(repairReasons, strings.Join(issues, "; "))
 			return joined, errors.New(issues[0])
 		}
+		accepted = candidate
+		allowedSources = sources
 		return "", nil
 	}
 
-	res, err := b.Coordinator.RunWithGate(ctx, spec, onEvent, combinedGate)
+	var res executor.ExecResult
+	var err error
+	if b.MockRuntime != nil {
+		res, err = b.MockRuntime.Run(ctx, spec, onEvent)
+		if err == nil {
+			_, err = combinedGate(ctx, nil, &res)
+		}
+	} else {
+		res, err = b.Coordinator.RunWithGate(ctx, spec, onEvent, combinedGate)
+	}
+	if err == nil {
+		verifiedNewDOIs = len(accepted.works)
+		if pending, ok := ctx.Value(taskSidecarsKey{}).(*taskHarvest); ok {
+			pending.sources = allowedSources
+			if !accepted.empty() {
+				pending.items = append(pending.items, accepted)
+			}
+		}
+	}
 
 	saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
 	defer stopSave()
