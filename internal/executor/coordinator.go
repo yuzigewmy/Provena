@@ -15,6 +15,15 @@ const (
 	DefaultWarmRepairTurns  = 3
 )
 
+// RepairExhaustedError preserves the gate diagnostic after the final warm retry.
+type RepairExhaustedError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *RepairExhaustedError) Error() string { return e.Err.Error() }
+func (e *RepairExhaustedError) Unwrap() error { return e.Err }
+
 // DispatchConfig carries resolved provider routing and transient home projection
 // into Coordinator without creating a package import cycle with internal/ccswitch.
 type DispatchConfig struct {
@@ -216,7 +225,10 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 			return res, nil
 		}
 		finalRes = res
-		if attempt >= maxRepairs || strings.TrimSpace(repairPrompt) == "" || res.SessionID == "" {
+		if attempt >= maxRepairs {
+			return finalRes, &RepairExhaustedError{Attempts: attempt, Err: gateErr}
+		}
+		if strings.TrimSpace(repairPrompt) == "" || res.SessionID == "" {
 			return finalRes, gateErr
 		}
 

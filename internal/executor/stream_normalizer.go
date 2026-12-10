@@ -63,7 +63,10 @@ func NormalizeClaudeLine(line []byte) (events []ExecEvent, sessionID string, mod
 
 	case "assistant":
 		var msg struct {
-			Model   string `json:"model"`
+			Model string `json:"model"`
+			Usage *struct {
+				OutputTokens int64 `json:"output_tokens"`
+			} `json:"usage"`
 			Content []struct {
 				Type     string          `json:"type"`
 				Thinking string          `json:"thinking"`
@@ -73,6 +76,11 @@ func NormalizeClaudeLine(line []byte) (events []ExecEvent, sessionID string, mod
 			} `json:"content"`
 		}
 		if err := json.Unmarshal(env.Message, &msg); err == nil {
+			if msg.Usage != nil {
+				events = append(events, ExecEvent{Kind: EventUsageDone, Engine: EngineClaudeCLI, SessionID: sessionID,
+					Usage:   &UsageStats{NumTurns: 1, OutputTokens: msg.Usage.OutputTokens},
+					Summary: fmt.Sprintf("单轮输出 %d token", msg.Usage.OutputTokens)})
+			}
 			if model == "" && msg.Model != "" {
 				model = msg.Model
 			}

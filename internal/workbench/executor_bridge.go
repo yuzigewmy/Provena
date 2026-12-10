@@ -13,6 +13,7 @@ import (
 
 	"research-agent/internal/ccswitch"
 	"research-agent/internal/executor"
+	"research-agent/internal/inference"
 	"research-agent/internal/literature"
 	"research-agent/internal/runtimepkg"
 )
@@ -410,6 +411,9 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		verifiedNewDOIs int
 	)
 	onEvent := func(ev executor.ExecEvent) {
+		if observe := inference.OutputTokenObserver(ctx); observe != nil && ev.Usage != nil && ev.Usage.NumTurns == 1 {
+			observe(ev.Usage.OutputTokens)
+		}
 		mu.Lock()
 		collectedEvents = append(collectedEvents, ev)
 		mu.Unlock()
