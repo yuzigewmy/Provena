@@ -135,15 +135,32 @@ type chatTool struct {
 }
 
 type chatRequest struct {
-	Model               string     `json:"model"`
-	Messages            any        `json:"messages"`
-	Stream              bool       `json:"stream"`
-	ReasoningEffort     string     `json:"reasoning_effort,omitempty"`
-	MaxCompletionTokens int        `json:"max_completion_tokens,omitempty"`
-	MaxTokens           int        `json:"max_tokens,omitempty"`
-	Tools               []chatTool `json:"tools,omitempty"`
-	ToolChoice          string     `json:"tool_choice,omitempty"`
-	ParallelToolCalls   *bool      `json:"parallel_tool_calls,omitempty"`
+	Model               string         `json:"model"`
+	Messages            any            `json:"messages"`
+	Stream              bool           `json:"stream"`
+	StreamOptions       *streamOptions `json:"stream_options,omitempty"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
+	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
+	MaxTokens           int            `json:"max_tokens,omitempty"`
+	Tools               []chatTool     `json:"tools,omitempty"`
+	ToolChoice          string         `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool          `json:"parallel_tool_calls,omitempty"`
+}
+
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+type outputTokenObserverKey struct{}
+
+// WithOutputTokenObserver records provider-reported output usage for a workflow step.
+func WithOutputTokenObserver(ctx context.Context, observe func(int64)) context.Context {
+	return context.WithValue(ctx, outputTokenObserverKey{}, observe)
+}
+
+func OutputTokenObserver(ctx context.Context) func(int64) {
+	observe, _ := ctx.Value(outputTokenObserverKey{}).(func(int64))
+	return observe
 }
 
 // Stream forwards public text from the Chat Completions SSE response.
@@ -200,6 +217,10 @@ func (c *Client) sendStream(ctx context.Context, payload chatRequest, toolName s
 		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 	}
+	observe := OutputTokenObserver(ctx)
+	if observe != nil {
+		payload.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -227,16 +248,17 @@ func (c *Client) sendStream(ctx context.Context, payload chatRequest, toolName s
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 		return nil, errors.New("模型服务返回了网页内容，请检查接口地址是否缺少 /v1")
 	}
-	return readStream(resp.Body, toolName, emit)
+	return readStream(resp.Body, toolName, emit, observe)
 }
 
-func readStream(body io.Reader, toolName string, emit func(string) error) (json.RawMessage, error) {
+func readStream(body io.Reader, toolName string, emit func(string) error, observe func(int64)) (json.RawMessage, error) {
 	const maxEvent = 1 << 20
 	lines := bufio.NewScanner(body)
 	lines.Buffer(make([]byte, 8192), maxEvent)
 	var data strings.Builder
 	var call streamedToolCall
 	var finishReason string
+	var incomplete error
 	for lines.Scan() {
 		line := lines.Text()
 		if value, ok := strings.CutPrefix(line, "data:"); ok {
@@ -253,6 +275,9 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 		payload := strings.TrimSpace(data.String())
 		data.Reset()
 		if payload == "[DONE]" {
+			if incomplete != nil {
+				return nil, incomplete
+			}
 			if finishReason == "tool_calls" {
 				args := json.RawMessage(call.arguments.String())
 				if call.name != toolName || !isJSONObject(args) {
@@ -266,6 +291,9 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 			return nil, nil
 		}
 		var event struct {
+			Usage *struct {
+				OutputTokens int64 `json:"completion_tokens"`
+			} `json:"usage"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Index int `json:"index"`
@@ -279,7 +307,10 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 		if err := json.Unmarshal([]byte(payload), &event); err != nil || (len(event.Error) != 0 && string(event.Error) != "null") {
 			return nil, errors.New("模型服务返回了无法使用的事件")
 		}
-		if len(event.Choices) == 0 {
+		if observe != nil && event.Usage != nil {
+			observe(event.Usage.OutputTokens)
+		}
+		if incomplete != nil || len(event.Choices) == 0 {
 			continue
 		}
 		choice := event.Choices[0]
@@ -315,11 +346,18 @@ func readStream(body io.Reader, toolName string, emit func(string) error) (json.
 			if toolName != "" && choice.FinishReason != "length" && choice.FinishReason != "content_filter" {
 				return nil, errors.New("模型未完成本轮")
 			}
-			return nil, fmt.Errorf("模型未完成本轮: %s", choice.FinishReason)
+			incomplete = fmt.Errorf("模型未完成本轮: %s", choice.FinishReason)
+			if observe == nil || choice.FinishReason != "length" {
+				return nil, incomplete
+			}
+			// Streaming providers send the final usage record after the finish reason.
 		}
 	}
 	if err := lines.Err(); err != nil {
 		return nil, err
+	}
+	if incomplete != nil {
+		return nil, incomplete
 	}
 	if data.Len() > 0 && strings.TrimSpace(data.String()) == "[DONE]" {
 		if finishReason == "tool_calls" {
