@@ -197,17 +197,18 @@ func workflowRunStatus(status string) string {
 
 func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (WorkflowRun, error) {
 	var run WorkflowRun
-	var skipReason, mode, stepModelsJSON string
+	var skipReason, mode, hitlMode, stepModelsJSON string
 	err := tx.QueryRowContext(ctx, `SELECT w.run_id, w.workflow_key, w.revision, w.status, w.checkpoints, w.created_at, w.step_no,
 		w.target_paper_count, json_array_length(w.evidence_json), COALESCE(json_extract(w.options_json, '$.language'), ''),
 		w.range_start, w.range_end, COALESCE(r.skip_reason, ''), w.selected_topic_number, w.options_json, COALESCE(w.range_source_turn_id, ''),
-		COALESCE(t.mode, ''), w.model_id, w.model_name, w.reasoning_effort, w.model_connection, w.step_models_json, w.project_title
+		COALESCE(t.mode, ''), w.model_id, w.model_name, w.reasoning_effort, w.model_connection, w.step_models_json, w.project_title, p.hitl_mode
 		FROM workflow_runs w LEFT JOIN workflow_requests r ON r.project_id = w.project_id AND r.request_id = w.skipped_request_id
 		LEFT JOIN turns t ON t.turn_id = w.range_source_turn_id
+		JOIN projects p ON p.project_id = w.project_id
 		WHERE w.project_id = ? AND (? = '' OR w.run_id = ?) ORDER BY w.ordinal DESC LIMIT 1`, projectID, runID, runID).
 		Scan(&run.RunID, &run.WorkflowKey, &run.Revision, &run.Status, &run.templateCheckpoints, &run.CreatedAt, &run.step,
 			&run.TargetPaperCount, &run.SourceCount, &run.Language, &run.rangeStart, &run.rangeEnd, &skipReason, &run.selectedTopic,
-			&run.optionsJSON, &run.rangeSourceTurnID, &mode, &run.modelID, &run.Model, &run.ReasoningEffort, &run.modelConnection, &stepModelsJSON, &run.ProjectTitle)
+			&run.optionsJSON, &run.rangeSourceTurnID, &mode, &run.modelID, &run.Model, &run.ReasoningEffort, &run.modelConnection, &stepModelsJSON, &run.ProjectTitle, &hitlMode)
 	if err != nil {
 		return WorkflowRun{}, err
 	}
@@ -215,8 +216,7 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 	if err := json.Unmarshal([]byte(stepModelsJSON), &run.stepModels); err != nil {
 		return WorkflowRun{}, err
 	}
-	run.ConfirmEachStep = mode == turnModeConfirmAll
-	run.Checkpoints = workflowCheckpoints(run.templateCheckpoints, mode)
+	run.Checkpoints, run.ConfirmEachStep = workflowPauseSettings(hitlMode, run.templateCheckpoints, mode)
 	switch {
 	case run.Status == workflowImported:
 		// Archives carry artifacts, without the settings used to execute the run.
@@ -704,12 +704,32 @@ func enqueueWorkflowStep(ctx context.Context, tx *sql.Tx, projectID, runID strin
 	return err
 }
 
-func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string) error {
+func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string, result taskResult) error {
+	var hitlMode string
+	var budgetReached bool
+	if err := tx.QueryRowContext(ctx, `SELECT hitl_mode,
+		(max_model_runs > 0 AND model_runs_used >= max_model_runs) OR (max_output_tokens > 0 AND ? >= max_output_tokens)
+		FROM projects WHERE project_id = ?`, result.peakOutputTokens, projectID).Scan(&hitlMode, &budgetReached); err != nil {
+		return err
+	}
+	hitlMode = normalizeHITLModeOrDefault(hitlMode)
+	var pause SmartPauseDecision
 	stepStatus := status
 	// The task records interruption, while the run pauses at the same step.
 	pausedByBudget := status == workflowPaused
 	if pausedByBudget {
 		stepStatus = taskInterrupted
+	}
+	if hitlMode != hitlStepByStep {
+		switch {
+		case status == taskFailed && result.failedRepairs > 0:
+			pause = evaluateSmartPause(hitlMode, SmartPauseSignal{ConsecutiveRepairFailures: result.failedRepairs, RepairLimitReached: true})
+		case pausedByBudget || (status == taskFailed && budgetReached):
+			pause = evaluateSmartPause(hitlMode, SmartPauseSignal{BudgetCapReached: true})
+		}
+		if pause.ShouldPause {
+			status = workflowPaused
+		}
 	}
 	completedStep := task.workflowStep
 	step := task.workflowStep
@@ -724,7 +744,7 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			return err
 		}
 		runCfg := parseWorkflowRunConfig(optionsJSON)
-		checkpoints := workflowCheckpoints(templateCheckpoints, mode)
+		checkpoints, confirmEach := workflowPauseSettings(hitlMode, templateCheckpoints, mode)
 		stages = workflowStagesForRun(key, optionsJSON)
 		if key == topicWorkflow && step == topicShortlistStep && !checkpoints {
 			choice, err := readTopicStep[topicChoice](ctx, tx, task.workflowRunID, step)
@@ -749,10 +769,22 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 				status = workflowWaitingTopic
 			case end >= 0 && nextStep > end:
 				status = workflowRangeCompleted
-			case mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
+			case confirmEach || (checkpoints && stages[step].checkpoint):
 				status = workflowWaiting
 			default:
 				status = taskQueued
+			}
+			if hitlMode != hitlStepByStep {
+				var err error
+				pause, err = s.workflowSmartPause(ctx, tx, projectID, hitlMode, budgetReached)
+				if err != nil {
+					return err
+				}
+				// Range and topic checkpoints have their own continuation actions.
+				// Keep those actions available while recording the SmartPause reason.
+				if pause.ShouldPause && status == taskQueued {
+					status = workflowPaused
+				}
 			}
 			step = nextStep
 		}
@@ -802,7 +834,10 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			"nextStepKey": nextStepKey,
 		}
 		checkpointSummary := fmt.Sprintf("工作流到达检查点或暂停（%s）", finalRunStatus)
-		if pausedByBudget {
+		if pause.ShouldPause {
+			checkpointPayload["reason"] = pause.ReasonCode
+			checkpointSummary = pause.Message
+		} else if pausedByBudget {
 			checkpointPayload["reason"] = "MODEL_RUN_BUDGET_EXCEEDED"
 			checkpointSummary = "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤"
 		}

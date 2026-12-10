@@ -166,6 +166,10 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		workers.mu.Unlock()
 
 		result, err := s.generateTaskResult(ctx, model, projectID, task)
+		var exhausted *executor.RepairExhaustedError
+		if errors.As(err, &exhausted) {
+			result.failedRepairs = exhausted.Attempts
+		}
 		status, message := planOutcome(ctx.Err(), err, task.TaskID)
 		if status == taskInterrupted && task.Kind == experimentComparisonTask {
 			message = "服务关闭中断了指标对比。可按原数据继续。"
@@ -306,6 +310,8 @@ type taskResult struct {
 	topicData          string
 	reviewStopReason   string
 	modelBudgetBlocked bool
+	failedRepairs      int
+	peakOutputTokens   int64
 }
 
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
@@ -368,7 +374,20 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 		return taskResult{markdown: markdown}, err
 	}
 	if task.workflowRunID != "" {
-		return s.generateWorkflowResult(ctx, model, project, task)
+		var peak int64
+		var usageMu sync.Mutex
+		if project.MaxOutputTokens > 0 {
+			ctx = inference.WithOutputTokenObserver(ctx, func(used int64) {
+				usageMu.Lock()
+				peak = max(peak, used)
+				usageMu.Unlock()
+			})
+		}
+		result, err := s.generateWorkflowResult(ctx, model, project, task)
+		usageMu.Lock()
+		result.peakOutputTokens = peak
+		usageMu.Unlock()
+		return result, err
 	}
 	input := researchTaskInput(project, task.Instruction)
 	if task.SourceTurnID != "" {

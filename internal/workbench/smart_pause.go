@@ -2,6 +2,9 @@ package workbench
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -25,6 +28,43 @@ func parseHITLMode(raw string) (string, bool) {
 	}
 }
 
+func workflowPauseSettings(projectMode string, templateCheckpoints bool, turnMode string) (checkpoints, confirmEach bool) {
+	switch normalizeHITLModeOrDefault(projectMode) {
+	case hitlStepByStep:
+		return true, true
+	case hitlGateAuto:
+		return false, false
+	default:
+		return workflowCheckpoints(templateCheckpoints, turnMode), turnMode == turnModeConfirmAll
+	}
+}
+
+// workflowSmartPause uses the same snapshot as the step transition.
+func (s *Store) workflowSmartPause(ctx context.Context, tx *sql.Tx, projectID, mode string, budgetReached bool) (SmartPauseDecision, error) {
+	signal := SmartPauseSignal{BudgetCapReached: budgetReached}
+	ledger, err := s.readProjectClaimLedger(ctx, tx, projectID)
+	if err != nil {
+		return SmartPauseDecision{}, err
+	}
+	if ledger != nil {
+		signal.RefutedCoreClaims = ledger.Refuted
+	}
+	var roundsJSON string
+	err = tx.QueryRowContext(ctx, `SELECT rounds_json FROM automatic_reviews
+		WHERE project_id = ? ORDER BY rowid DESC LIMIT 1`, projectID).Scan(&roundsJSON)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return SmartPauseDecision{}, err
+	}
+	if err == nil {
+		var rounds []automaticReviewRound
+		if err := json.Unmarshal([]byte(roundsJSON), &rounds); err != nil {
+			return SmartPauseDecision{}, err
+		}
+		signal.StalledReviewRounds = countStalledReviewRounds(rounds)
+	}
+	return evaluateSmartPause(mode, signal), nil
+}
+
 func normalizeHITLModeOrDefault(raw string) string {
 	if norm, ok := parseHITLMode(raw); ok {
 		return norm
@@ -36,6 +76,7 @@ func normalizeHITLModeOrDefault(raw string) string {
 // triggers that safely suspend a gate-auto run and wake the human researcher (§5.6).
 type SmartPauseSignal struct {
 	ConsecutiveRepairFailures int
+	RepairLimitReached        bool
 	RefutedCoreClaims         int
 	StalledReviewRounds       int
 	BudgetCapReached          bool
@@ -63,7 +104,7 @@ func evaluateSmartPause(hitlMode string, sig SmartPauseSignal) SmartPauseDecisio
 	}
 
 	// Universal safety triggers (apply in BOTH co-pilot and gate-auto).
-	if sig.ConsecutiveRepairFailures >= 2 {
+	if sig.RepairLimitReached || sig.ConsecutiveRepairFailures >= 2 {
 		return SmartPauseDecision{
 			ShouldPause: true,
 			ReasonCode:  "SMART_PAUSE_REPAIR_FAILED",
