@@ -54,7 +54,11 @@ func emptyBlackboard() ManuscriptBlackboard {
 }
 
 func (s *Store) loadProjectBlackboard(ctx context.Context, projectID string) (ManuscriptBlackboard, []byte, string, error) {
-	file, err := s.workspaceFile(ctx, projectID, manuscriptBlackboardPath)
+	return s.loadBlackboardWith(ctx, s.db, projectID)
+}
+
+func (s *Store) loadBlackboardWith(ctx context.Context, db workspaceQuery, projectID string) (ManuscriptBlackboard, []byte, string, error) {
+	file, err := currentWorkspaceFile(ctx, db, projectID, manuscriptBlackboardPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		bb := emptyBlackboard()
 		raw, _ := json.MarshalIndent(bb, "", "  ")
@@ -69,7 +73,7 @@ func (s *Store) loadProjectBlackboard(ctx context.Context, projectID string) (Ma
 	}
 	bb := emptyBlackboard()
 	if err := json.Unmarshal([]byte(doc.Content), &bb); err != nil {
-		return emptyBlackboard(), []byte(doc.Content), file.SHA256, nil
+		return emptyBlackboard(), nil, "", fmt.Errorf("读取项目黑板: %w", err)
 	}
 	return bb, []byte(doc.Content), file.SHA256, nil
 }

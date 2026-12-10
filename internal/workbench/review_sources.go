@@ -128,7 +128,7 @@ func stripMarkdownCode(markdown string) string {
 					flushProse()
 					fenceChar = ch
 					fenceLen = n
-					out.WriteByte('\n')
+					maskCode(&out, line)
 					continue
 				}
 			}
@@ -142,7 +142,7 @@ func stripMarkdownCode(markdown string) string {
 				fenceLen = 0
 			}
 		}
-		out.WriteByte('\n')
+		maskCode(&out, line)
 	}
 	flushProse()
 	return out.String()
@@ -154,6 +154,17 @@ func countLeadingByte(s string, target byte) int {
 		n++
 	}
 	return n
+}
+
+// Preserve offsets so citation repairs can point into the original Markdown.
+func maskCode(out *strings.Builder, code string) {
+	for i := 0; i < len(code); i++ {
+		if code[i] == '\n' {
+			out.WriteByte('\n')
+		} else {
+			out.WriteByte(' ')
+		}
+	}
 }
 
 func stripInlineCodeSpans(s string) string {
@@ -193,7 +204,7 @@ func stripInlineCodeSpans(s string) string {
 			j += closeLen
 		}
 		if closed >= 0 {
-			out.WriteByte(' ')
+			maskCode(&out, s[i:closed])
 			i = closed
 		} else {
 			out.WriteString(s[i : i+tickLen])
@@ -207,6 +218,9 @@ func checkWorkflowCitations(markdown string, sources []reviewSource, requireCita
 	allowed := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		allowed[source.Key] = true
+		if source.DOI != "" {
+			allowed[strings.ToLower(source.DOI)] = true
+		}
 	}
 	cleaned := stripMarkdownCode(markdown)
 	keys, invalid := extractReviewCitationKeys(cleaned)
@@ -214,7 +228,13 @@ func checkWorkflowCitations(markdown string, sources []reviewSource, requireCita
 		return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
 	}
 	if requireCitation && len(keys) == 0 {
-		return errors.New("综述结果缺少文献引用。")
+		refs, _ := manuscriptReferences(cleaned)
+		if len(refs) == 0 {
+			return errors.New("综述结果缺少文献引用。")
+		}
+		for _, ref := range refs {
+			keys = append(keys, ref.key)
+		}
 	}
 	for _, key := range keys {
 		if !allowed[key] {

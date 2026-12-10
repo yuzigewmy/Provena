@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -242,10 +243,29 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 			})
 		}
 		currentSpec.ResumeSessionID = res.SessionID
-		currentSpec.UserPrompt = repairPrompt
+		// The manuscript stays available for editing, but rejected sidecars
+		// must be proposed again before the next attempt can accept them.
+		if err := clearRejectedSidecars(staged.WorkDir); err != nil {
+			return finalRes, err
+		}
+		currentSpec.UserPrompt = repairPrompt + "\n本次需保留的新文献和黑板变更请重新输出到 out/discovered-citations.json 与 out/blackboard-patch.json。"
 		currentSpec.MaxTurns = DefaultWarmRepairTurns
 	}
 	return finalRes, errors.New("warm self-repair attempts exhausted")
+}
+
+func clearRejectedSidecars(workDir string) error {
+	root, err := os.OpenRoot(workDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, name := range []string{"out/discovered-citations.json", "out/blackboard-patch.json"} {
+		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("prepare warm repair: %w", err)
+		}
+	}
+	return nil
 }
 
 func (c *Coordinator) invokeCLI(ctx context.Context, engine EngineKind, spec TaskSpec, workDir string, projEnv map[string]string, onEvent func(ExecEvent)) (ExecResult, error) {

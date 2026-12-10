@@ -131,7 +131,7 @@ func (s *Store) generateTopicStep(ctx context.Context, model *inference.Client, 
 		if err != nil {
 			return taskResult{}, err
 		}
-		if err := checkWorkflowCitations(output, sources, false); err != nil {
+		if err := checkTaskCitations(ctx, output, sources, false); err != nil {
 			return taskResult{}, workflowOutputError{err}
 		}
 		return taskResult{markdown: output}, nil

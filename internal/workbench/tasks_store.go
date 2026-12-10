@@ -493,6 +493,18 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 	if err != nil {
 		return err
 	}
+	if status == taskSucceeded {
+		for _, sidecars := range result.sidecars {
+			if err := s.commitSidecars(ctx, tx, projectID, sidecars); err != nil {
+				// Undo the artifact and any earlier inserts before recording the
+				// failed task. A conflicting concurrent board edit stays intact.
+				if rollbackErr := tx.Rollback(); rollbackErr != nil {
+					return errors.Join(err, rollbackErr)
+				}
+				return s.finishTask(ctx, projectID, task, taskFailed, "稿件验收入库失败："+err.Error(), taskResult{})
+			}
+		}
+	}
 	if task.Kind == experimentComparisonTask {
 		if err := finishExperimentAttempt(ctx, tx, projectID, task, status, message, result.jsonArtifact); err != nil {
 			return err
@@ -527,10 +539,10 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 	case task.reviewVersionID != "":
 		if err := appendProjectEvent(ctx, tx, projectID, projectEventReviewUpdated, task.TaskID,
 			fmt.Sprintf("模拟评审状态更新为 %s", status), map[string]any{
-				"reviewId":  task.TaskID,
+				"reviewId":   task.TaskID,
 				"reviewType": "manuscript_review",
-				"versionId": task.reviewVersionID,
-				"status":    status,
+				"versionId":  task.reviewVersionID,
+				"status":     status,
 			}); err != nil {
 			return err
 		}

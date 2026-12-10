@@ -303,6 +303,7 @@ func (workers *taskWorkers) close() {
 }
 
 type taskResult struct {
+	sidecars           []acceptedSidecars
 	markdown           string
 	jsonArtifact       string
 	imageMaterial      Material
@@ -315,6 +316,14 @@ type taskResult struct {
 }
 
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
+	var pending taskHarvest
+	ctx = context.WithValue(ctx, taskSidecarsKey{}, &pending)
+	result, err := s.generateTask(ctx, model, projectID, task)
+	result.sidecars = pending.items
+	return result, err
+}
+
+func (s *Store) generateTask(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
 	switch task.Kind {
 	case manuscriptCheckTask:
 		if len(task.Inputs) != 1 {
