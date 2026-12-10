@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -114,7 +115,7 @@ func (api researchTasks) list(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, "list tasks", err)
 		return
 	}
-	page := taskPage{Items: items, ModelConfigured: api.model != nil}
+	page := taskPage{Items: items, ModelConfigured: api.model != nil || api.store.AnyExecutorConfigured(ctx, projectID)}
 	if len(items) > limit {
 		page.NextCursor = strconv.FormatInt(items[limit-1].ordinal, 10)
 		page.Items = items[:limit]
@@ -189,7 +190,11 @@ func (api researchTasks) change(action string) http.HandlerFunc {
 
 func (api researchTasks) apply(w http.ResponseWriter, r *http.Request, req taskRequest) {
 	req.editModel = api.editModel
-	task, applied, err := api.store.applyTaskRequest(r.Context(), req, api.model != nil)
+	if execEditModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), req.ProjectID, executor.RoleSelectionEdit); execEditModel != "" {
+		req.editModel = modelSnapshot{Model: execEditModel}
+	}
+	modelConfigured := api.model != nil || api.store.AnyExecutorConfigured(r.Context(), req.ProjectID)
+	task, applied, err := api.store.applyTaskRequest(r.Context(), req, modelConfigured)
 	switch {
 	case errors.Is(err, errInvalidTaskSource):
 		writeError(w, http.StatusUnprocessableEntity, "INVALID_TASK_SOURCE", "请选择此项目中已完成的对话。")

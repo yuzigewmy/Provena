@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -30,13 +31,16 @@ var (
 var imageReviewPrompt string
 
 func (s *Store) runImageReview(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
-	if model == nil || task.model.Model == "" {
-		return taskResult{}, errModelUnavailable
+	execReady := s.IsExecutorRoleConfigured(ctx, projectID, executor.RoleMultimodal)
+	if !execReady {
+		if model == nil || task.model.Model == "" {
+			return taskResult{}, errModelUnavailable
+		}
+		if model.ConnectionFingerprint() != task.model.connection {
+			return taskResult{}, errImageReviewConnection
+		}
+		model = model.ForModel(task.model.Model, task.model.ReasoningEffort)
 	}
-	if model.ConnectionFingerprint() != task.model.connection {
-		return taskResult{}, errImageReviewConnection
-	}
-	model = model.ForModel(task.model.Model, task.model.ReasoningEffort)
 	var materialID, digest string
 	var rule int
 	if err := s.db.QueryRowContext(ctx, `SELECT material_id, source_sha256, rule_revision FROM image_reviews
@@ -57,17 +61,26 @@ func (s *Store) runImageReview(ctx context.Context, model *inference.Client, pro
 	if err != nil {
 		return taskResult{}, err
 	}
-	var output strings.Builder
-	if err := model.StreamImage(ctx, imageReviewPrompt, format, body, 2048, func(text string) error {
-		if len(text) > maxImageReviewResponse-output.Len() {
-			return errImageReviewOutput
+	var rawText string
+	if execReady {
+		rawText, err = s.runImageReviewViaExecutor(ctx, projectID, task.TaskID, format, body)
+		if err != nil {
+			return taskResult{}, err
 		}
-		output.WriteString(text)
-		return nil
-	}); err != nil {
-		return taskResult{}, err
+	} else {
+		var output strings.Builder
+		if err := model.StreamImage(ctx, imageReviewPrompt, format, body, 2048, func(text string) error {
+			if len(text) > maxImageReviewResponse-output.Len() {
+				return errImageReviewOutput
+			}
+			output.WriteString(text)
+			return nil
+		}); err != nil {
+			return taskResult{}, err
+		}
+		rawText = output.String()
 	}
-	result, err := parseImageReview(output.String())
+	result, err := parseImageReview(rawText)
 	if err != nil {
 		return taskResult{}, err
 	}

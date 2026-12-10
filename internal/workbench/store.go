@@ -17,11 +17,14 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"research-agent/internal/ccswitch"
+	"research-agent/internal/executor"
 )
 
 const (
 	workspaceDatabase      = "projects.sqlite3"
-	workspaceSchemaVersion = 72
+	workspaceSchemaVersion = 73
 	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
@@ -87,6 +90,14 @@ type Store struct {
 	softwarePDFCache softwarePDFCache
 	docxPagesMu      sync.Mutex
 	latexPDFMu       sync.Mutex
+	executorMu       sync.Mutex
+	ccswitch         *ccswitch.Manager
+	executorRT       *executor.DefaultRuntime
+	runtimeDir       string
+	agentsRootDir    string
+	ccswitchHostHome string
+	ccswitchHostDB   string
+	traceHub         executorTraceHub
 }
 
 // Open creates the data directory if necessary and opens and migrates its database.
@@ -137,6 +148,16 @@ func (s *Store) Close() error {
 	s.tasks.close()
 	s.scripts.close()
 	s.closeWebPush()
+	s.executorMu.Lock()
+	if s.executorRT != nil {
+		_ = s.executorRT.Close()
+		s.executorRT = nil
+	}
+	if s.ccswitch != nil {
+		_ = s.ccswitch.Close()
+		s.ccswitch = nil
+	}
+	s.executorMu.Unlock()
 	return s.db.Close()
 }
 
@@ -518,6 +539,11 @@ func migrate(db *sql.DB, target int) error {
 	}
 	if version < 72 && target >= 72 {
 		if _, err := tx.Exec(automaticReviewScoreAndDefaultsSchema); err != nil {
+			return err
+		}
+	}
+	if version < 73 && target >= 73 {
+		if _, err := tx.Exec(executorV73Schema); err != nil {
 			return err
 		}
 	}

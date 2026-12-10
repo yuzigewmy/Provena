@@ -88,6 +88,12 @@ func run(address, dataDir, webDir string) error {
 	if err != nil {
 		return fmt.Errorf("open Web assets: %w", err)
 	}
+	if _, err := store.CCSwitch(); err == nil {
+		if config.BaseURL != "" && config.Model != "" {
+			_ = store.SyncLegacyEnvToCCSwitch(context.Background(), config.BaseURL, config.APIKey, config.Model)
+		}
+		_, _ = store.ExecutorRuntime()
+	}
 	runScriptPath := resolveRunScriptPath()
 	handler := workbench.NewDynamicHandler(store, webFS, workbench.HandlerConfig{
 		ComputeNode:                 computeNode,
@@ -120,14 +126,17 @@ func run(address, dataDir, webDir string) error {
 	if err := store.ResumeQueuedTasks(context.Background(), model); err != nil {
 		return err
 	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return sigCtx
+		},
 	}
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	serveDone := make(chan struct{})
 	shutdownDone := make(chan struct{})
 	go func() {

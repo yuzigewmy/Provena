@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"research-agent/internal/executor"
 )
 
 func (api manuscriptReviews) registerAutomaticReviews(mux *http.ServeMux) {
@@ -48,17 +50,19 @@ func (api manuscriptReviews) listAutomaticReviews(w http.ResponseWriter, r *http
 		writeStoreError(w, "read automatic review defaults", err)
 		return
 	}
+	execReady := api.store.IsExecutorRoleConfigured(r.Context(), r.PathValue("id"), executor.RoleBlindReview)
 	writeJSON(w, http.StatusOK, struct {
 		Items           []automaticReview     `json:"items"`
 		NextCursor      string                `json:"nextCursor,omitempty"`
 		ModelConfigured bool                  `json:"modelConfigured"`
 		Defaults        projectReviewDefaults `json:"defaults"`
-	}{items, next, api.model != nil, defaults})
+	}{items, next, api.model != nil || execReady, defaults})
 }
 
 func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *http.Request) {
 	input := struct {
-		RequestID string `json:"requestId"`
+		RequestID        string `json:"requestId"`
+		WaiveAdversarial bool   `json:"waiveAdversarial"`
 		automaticReviewOptions
 	}{automaticReviewOptions: automaticReviewOptions{MaxRounds: defaultReviewRounds, TargetScore: defaultReviewScore}}
 	if !readJSON(w, r, &input, 32<<10) {
@@ -90,8 +94,20 @@ func (api manuscriptReviews) createAutomaticReview(w http.ResponseWriter, r *htt
 		return
 	}
 	projectID := r.PathValue("id")
-	review, created, err := api.store.startAutomaticReview(r.Context(), projectID, file.VersionID, input.RequestID, input.automaticReviewOptions, api.reviewModel)
-	api.respondAutomaticReview(w, projectID, review, created, err)
+	effectiveModel := api.reviewModel
+	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleBlindReview); execModel != "" {
+		if _, advErr := api.store.CheckBlindReviewAdversarial(r.Context(), projectID, file.VersionID, input.WaiveAdversarial); errors.Is(advErr, executor.ErrSameModelReviewWarning) {
+			writeError(w, http.StatusConflict, "SAME_MODEL_REVIEW_WARNING", "当前审稿角色与该稿件生成模型相同，无法形成跨模型对抗盲审。请为审稿角色绑定不同模型，或显式确认临时放行（waiveAdversarial）。")
+			return
+		}
+		api.store.SetReviewAdversarialWaiver(projectID, file.VersionID, input.WaiveAdversarial)
+		effectiveModel = modelSnapshot{Model: execModel}
+	}
+	review, created, err := api.store.startAutomaticReview(r.Context(), projectID, file.VersionID, input.RequestID, input.automaticReviewOptions, effectiveModel)
+	if err == nil && input.WaiveAdversarial {
+		api.store.SetReviewAdversarialWaiver(projectID, review.ReviewID, true)
+	}
+	api.respondAutomaticReview(w, r, projectID, review, created, err)
 }
 
 func (api manuscriptReviews) retryAutomaticReview(w http.ResponseWriter, r *http.Request) {
@@ -107,12 +123,16 @@ func (api manuscriptReviews) retryAutomaticReview(w http.ResponseWriter, r *http
 		return
 	}
 	projectID := r.PathValue("id")
+	effectiveModel := api.reviewModel
+	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleBlindReview); execModel != "" {
+		effectiveModel = modelSnapshot{Model: execModel}
+	}
 	review, applied, err := api.store.retryAutomaticReview(r.Context(), projectID, r.PathValue("versionId"), r.PathValue("reviewId"),
-		input.RequestID, input.ExpectedRevision, api.reviewModel)
-	api.respondAutomaticReview(w, projectID, review, applied, err)
+		input.RequestID, input.ExpectedRevision, effectiveModel)
+	api.respondAutomaticReview(w, r, projectID, review, applied, err)
 }
 
-func (api manuscriptReviews) respondAutomaticReview(w http.ResponseWriter, projectID string, review automaticReview, applied bool, err error) {
+func (api manuscriptReviews) respondAutomaticReview(w http.ResponseWriter, r *http.Request, projectID string, review automaticReview, applied bool, err error) {
 	if errors.Is(err, errManuscriptReviewState) {
 		writeError(w, http.StatusConflict, "REVIEW_STATE_CONFLICT", "请刷新并查看多轮审稿状态。")
 		return
@@ -121,7 +141,7 @@ func (api manuscriptReviews) respondAutomaticReview(w http.ResponseWriter, proje
 		writeTaskError(w, "queue automatic review", err)
 		return
 	}
-	if review.Status == taskQueued && api.model != nil {
+	if review.Status == taskQueued && (api.model != nil || api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleBlindReview)) {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK

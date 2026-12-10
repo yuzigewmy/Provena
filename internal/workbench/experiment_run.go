@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -48,6 +49,15 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	input := researchTaskInput(project, task.Instruction)
 	stages := workflowStagesForRun(key, options)
 	stage := stages[task.workflowStep]
+	if scope := execScopeFromContext(ctx); scope != nil {
+		scope.stepKey = stage.key
+		var langOpt struct {
+			Language string `json:"language"`
+		}
+		if json.Unmarshal([]byte(options), &langOpt) == nil && strings.TrimSpace(langOpt.Language) != "" {
+			scope.language = strings.TrimSpace(langOpt.Language)
+		}
+	}
 	var stepModels workflowStepModels
 	if err := json.Unmarshal([]byte(stepModelsJSON), &stepModels); err != nil {
 		return taskResult{}, err
@@ -55,14 +65,17 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	if selected, ok := stepModels[stage.key]; ok {
 		modelName, reasoningEffort = selected.Model, selected.ReasoningEffort
 	}
-	if modelName != "" {
-		if connection != model.ConnectionFingerprint() {
-			return taskResult{}, workflowOutputError{errWorkflowModelConnection}
+	execReady := s.IsExecutorRoleConfigured(ctx, projectID, executor.RoleWorkflowExecute)
+	if !execReady && model != nil {
+		if modelName != "" {
+			if connection != model.ConnectionFingerprint() {
+				return taskResult{}, workflowOutputError{errWorkflowModelConnection}
+			}
+			model = model.ForModel(modelName, reasoningEffort)
 		}
-		model = model.ForModel(modelName, reasoningEffort)
-	}
-	if project.MaxOutputTokens > 0 {
-		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+		if project.MaxOutputTokens > 0 {
+			model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+		}
 	}
 	if sourceTurnID != "" {
 		source, err := s.taskTurnContext(ctx, projectID, sourceTurnID)
@@ -145,7 +158,8 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 
 // ResumeQueuedTasks starts the persisted work that had not begun at shutdown.
 func (s *Store) ResumeQueuedTasks(ctx context.Context, model *inference.Client) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, model != nil)
+	anyReady := model != nil || s.AnyExecutorConfigured(ctx, "")
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, anyReady)
 	if err != nil {
 		return err
 	}

@@ -300,7 +300,7 @@ func (s *Store) retryAutomaticReview(ctx context.Context, projectID, versionID, 
 	return review, true, tx.Commit()
 }
 
-func (s *Store) saveAutomaticReviewProgress(ctx context.Context, projectID string, review *automaticReview, workPath string, revised *string) error {
+func (s *Store) saveAutomaticReviewProgress(ctx context.Context, projectID string, review *automaticReview, workPath string, revised *string, generatorModel string) error {
 	encoded, err := json.Marshal(review.Rounds)
 	if err != nil {
 		return err
@@ -326,6 +326,10 @@ func (s *Store) saveAutomaticReviewProgress(ctx context.Context, projectID strin
 		file, err := s.insertWorkspaceVersion(ctx, tx, projectID, workspaceTextFile(workPath, *revised), revised)
 		if err != nil {
 			return err
+		}
+		if strings.TrimSpace(generatorModel) != "" {
+			_, _ = tx.ExecContext(ctx, `UPDATE workspace_versions SET generator_model = ? WHERE project_id = ? AND version_id = ?`,
+				strings.TrimSpace(generatorModel), projectID, file.VersionID)
 		}
 		review.workVersion = file.VersionID
 	}

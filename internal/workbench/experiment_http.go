@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -58,6 +59,7 @@ func (api workflows) latest(w http.ResponseWriter, r *http.Request) {
 	key := projectWorkflowKey(project.TemplateID)
 	stages := workflowStages[key]
 	deps := workflowStepDeps(key)
+	execReady := api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleWorkflowExecute)
 	result := struct {
 		Run                   *WorkflowRun          `json:"run"`
 		Steps                 []stepInfo            `json:"steps"`
@@ -66,7 +68,7 @@ func (api workflows) latest(w http.ResponseWriter, r *http.Request) {
 		Contests              []mathModelingContest `json:"contests,omitempty"`
 		SoftwarePDFConfigured *bool                 `json:"softwarePdfConfigured,omitempty"`
 		PatentWordConfigured  *bool                 `json:"patentWordConfigured,omitempty"`
-	}{Steps: make([]stepInfo, len(stages)), ModelConfigured: api.model != nil, ModelOptions: api.models.optionsFor(project.TemplateID)}
+	}{Steps: make([]stepInfo, len(stages)), ModelConfigured: api.model != nil || execReady, ModelOptions: api.models.optionsFor(project.TemplateID)}
 	if key == mathModelingWorkflow {
 		result.Contests = allMathModelingContests()
 	}
@@ -133,7 +135,8 @@ func (api workflows) change(action string) http.HandlerFunc {
 		}
 		input.models = api.models
 		projectID := r.PathValue("id")
-		run, applied, err := api.store.applyWorkflow(r.Context(), projectID, action, input, api.model != nil)
+		execReady := api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleWorkflowExecute)
+		run, applied, err := api.store.applyWorkflow(r.Context(), projectID, action, input, api.model != nil || execReady)
 		if err != nil {
 			writeWorkflowError(w, "change workflow run", err)
 			return
@@ -141,7 +144,7 @@ func (api workflows) change(action string) http.HandlerFunc {
 		if (action == workflowPause && run.Status == workflowPausing) || (action == workflowCancel && run.Status == taskCancelling) {
 			api.store.stopTaskRun(projectID, run.stepTaskID)
 		}
-		if run.Status == taskQueued && api.model != nil {
+		if run.Status == taskQueued && (api.model != nil || execReady) {
 			switch action {
 			case workflowStart, workflowContinue, workflowRerun, workflowSelectTopic:
 				api.store.kickTaskQueue(projectID, api.model)

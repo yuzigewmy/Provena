@@ -146,7 +146,7 @@ func (s *Store) acceptWorkflowArtifact(ctx context.Context, projectID string, in
 	if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET range_start = step_no, range_end = step_no WHERE run_id = ?`, run.RunID); err != nil {
 		return workflowAcceptance{}, err
 	}
-	if err := finishWorkflowStep(ctx, tx, projectID, Task{workflowRunID: run.RunID, workflowStep: run.step}, taskSucceeded); err != nil {
+	if err := s.finishWorkflowStep(ctx, tx, projectID, Task{workflowRunID: run.RunID, workflowStep: run.step}, taskSucceeded, false); err != nil {
 		return workflowAcceptance{}, err
 	}
 	updated, err := readWorkflow(ctx, tx, projectID, run.RunID)

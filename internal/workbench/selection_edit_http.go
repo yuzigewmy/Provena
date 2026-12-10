@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -50,12 +51,17 @@ func (api selectionEdits) create(w http.ResponseWriter, r *http.Request) {
 		writeSelectionEditError(w, err)
 		return
 	}
-	edit, created, err := api.store.queueSelectionEdit(ctx, projectID, doc, input, api.editModel)
+	effectiveModel := api.editModel
+	execEditModel, _ := api.store.ExecutorRoleModelInfo(ctx, projectID, executor.RoleSelectionEdit)
+	if execEditModel != "" {
+		effectiveModel = modelSnapshot{Model: execEditModel}
+	}
+	edit, created, err := api.store.queueSelectionEdit(ctx, projectID, doc, input, effectiveModel)
 	if err != nil {
 		writeSelectionEditError(w, err)
 		return
 	}
-	if edit.Status == taskQueued && api.model != nil {
+	if edit.Status == taskQueued && (api.model != nil || execEditModel != "") {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK
@@ -81,7 +87,7 @@ func (api selectionEdits) apply(w http.ResponseWriter, r *http.Request) {
 		writeSelectionEditError(w, err)
 		return
 	}
-	if api.model != nil {
+	if api.model != nil || api.store.AnyExecutorConfigured(r.Context(), projectID) {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	writeJSON(w, http.StatusOK, doc)

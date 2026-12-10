@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { listMaterials } from './materials'
 import type { Material } from './materials'
+import { downloadDocxTrackChangesDiff } from './executorApi'
 import { errorMessage, request } from './projects'
 
 type WordPreset = 'default' | 'zh_paper' | 'thesis' | 'course_report'
@@ -61,6 +62,8 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
   const [metaAbstract, setMetaAbstract] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [diffBusy, setDiffBusy] = useState(false)
+  const [diffFeedback, setDiffFeedback] = useState('')
   const [revision, setRevision] = useState(0)
   const active = useRef<AbortController | null>(null)
 
@@ -113,6 +116,23 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
     }
   }
 
+  async function exportTrackChangesDiff() {
+    if (diffBusy || dirty) return
+    setDiffBusy(true)
+    setError('')
+    setDiffFeedback('')
+    try {
+      const filename = await downloadDocxTrackChangesDiff(projectId, {
+        afterVersionId: versionId,
+      })
+      setDiffFeedback(`已下载修订留痕对比文档 ${filename}（含原生 Word 增删红蓝线与审稿批注气泡）。`)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setDiffBusy(false)
+    }
+  }
+
   const file = status?.file?.sourceSha256 === sourceSha256 ? status.file : null
   const downloadHref = file?.downloadUrl || `${route}/download`
 
@@ -142,6 +162,11 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
         {busy ? '正在生成 Word…' : file ? '按当前选项导出 Word' : '导出 Word'}
       </button>}
       {file && <a className="button outline" href={downloadHref} download>下载 Word</a>}
+      <button className="button outline" type="button" disabled={busy || diffBusy || dirty}
+        title="无需安装 Python，自动对比当前版本与上一保存版本并生成原生 Word 修订留痕（Track Changes + 审稿批注）"
+        onClick={() => void exportTrackChangesDiff()}>
+        {diffBusy ? '正在生成留痕对比…' : '导出修订留痕对比 Word (.docx)'}
+      </button>
     </div>
     {templateMaterialId && (
       <div className="workspace-actions">
@@ -168,6 +193,7 @@ export function WordExport({ projectId, versionId, sourceSha256, dirty = false }
     </p>}
     {status?.configured === false && !file && <p className="workspace-note">Word 导出组件未启用。</p>}
     {dirty && status?.configured && <p className="workspace-note">{file ? '可下载上次保存版本的 Word。' : '请保存稿件后导出。'}</p>}
+    {diffFeedback && <p className="workspace-note" role="status">{diffFeedback}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {error && !status && <button className="button outline" type="button" onClick={() => {
       setError('')

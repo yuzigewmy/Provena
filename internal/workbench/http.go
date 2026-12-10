@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 	"research-agent/internal/literature"
 )
@@ -91,7 +92,10 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 				ImageQuality: generationRole.quality, modelSnapshot: generationRole.modelSnapshot})
 		}
 	}
-	registerModelConnection(mux, config, connectionOptions, flowModels)
+	registerModelConnection(mux, store, config, connectionOptions, flowModels)
+	if store != nil {
+		store.registerExecutorAndCCSwitch(mux)
+	}
 	registerComputeNode(mux, config.ComputeNode)
 	registerRemoteComparison(mux, store, config.ComputeNode)
 	conversation{store: store, model: config.Model, editModel: editModel, workflowModels: flowModels, modelOptions: conversationOptions}.register(mux)
@@ -135,7 +139,7 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	mux.HandleFunc("/api/v1/workspace-storage", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("POST /api/v1/workspace-cache/clear", store.handleWorkspaceCacheClear)
 	mux.HandleFunc("/api/v1/workspace-cache/clear", methodNotAllowed("POST"))
-	registerWorkspaceComponents(mux, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer)
+	registerWorkspaceComponents(mux, store, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer)
 	store.registerWord(mux, wordPython)
 	store.registerLatex(mux, latexBin)
 	store.registerPaperCheck(mux)
@@ -284,7 +288,8 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			input.ReviewOptions = &normalized
 		}
 
-		project, run, created, err := s.createProjectWithWorkflow(r.Context(), input, model != nil, models)
+		execReady := s.IsExecutorRoleConfigured(r.Context(), "", executor.RoleWorkflowExecute)
+		project, run, created, err := s.createProjectWithWorkflow(r.Context(), input, model != nil || execReady, models)
 		if errors.Is(err, errRequestConflict) {
 			writeError(w, http.StatusConflict, "REQUEST_ID_CONFLICT", errRequestConflict.Error())
 			return
@@ -298,8 +303,8 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			return
 		}
 		// A replay can return the stored run even when its original model connection is unavailable.
-		if run != nil && run.Status == taskQueued && model != nil &&
-			(run.modelConnection == "" || run.modelConnection == model.ConnectionFingerprint()) {
+		if run != nil && run.Status == taskQueued && (execReady || (model != nil &&
+			(run.modelConnection == "" || run.modelConnection == model.ConnectionFingerprint()))) {
 			s.kickTaskQueue(project.ProjectID, model)
 		}
 		resp := createProjectResponse{Project: project, WorkflowRun: run}

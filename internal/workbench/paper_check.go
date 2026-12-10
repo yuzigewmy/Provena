@@ -771,9 +771,76 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		_ = tx.Rollback()
 	}
 	report := paperCheckDetailedWithEvidenceAndLedger(doc.Content, stage, validCiteKeys, links, ledger)
+	if bb, _, bbErr := s.LoadProjectBlackboard(ctx, projectID); bbErr == nil && !bb.IsEmpty() {
+		if bbDiags := checkBlackboardDriftDiagnostics(doc.Content, bb); len(bbDiags) > 0 {
+			report.Diagnostics = append(report.Diagnostics, bbDiags...)
+		}
+	}
 	report.SourceVersionID = file.VersionID
 	report.SourcePath = file.Path
 	writeJSON(w, http.StatusOK, report)
+}
+
+func checkBlackboardDriftDiagnostics(content string, bb ManuscriptBlackboard) []paperCheckDiagnostic {
+	if bb.IsEmpty() {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	var diags []paperCheckDiagnostic
+	var fenceMarker byte
+	var fenceLen int
+	for idx, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if marker, length, rest, ok := fenceLine(trimmed); ok {
+			if fenceLen == 0 {
+				fenceMarker, fenceLen = marker, length
+			} else if marker == fenceMarker && length >= fenceLen && strings.TrimSpace(rest) == "" {
+				fenceMarker, fenceLen = 0, 0
+			}
+			continue
+		}
+		if fenceLen != 0 {
+			continue
+		}
+		lineNo := idx + 1
+		for _, sym := range bb.NotationTable {
+			for _, bad := range sym.ForbiddenAliases {
+				if bad != "" && strings.Contains(raw, bad) {
+					diags = append(diags, paperCheckDiagnostic{
+						Line:     lineNo,
+						Severity: "error",
+						Rule:     "blackboard_symbol_drift",
+						Message:  fmt.Sprintf("跨章节符号漂移：使用了已禁用别名 %q，稿件黑板锁定符号为 %q（%s）。", bad, sym.Symbol, sym.Meaning),
+					})
+				}
+			}
+		}
+		for _, term := range bb.LockedTerms {
+			for _, bad := range term.ForbiddenAliases {
+				if bad != "" && strings.Contains(strings.ToLower(raw), strings.ToLower(bad)) {
+					diags = append(diags, paperCheckDiagnostic{
+						Line:     lineNo,
+						Severity: "warning",
+						Rule:     "blackboard_term_drift",
+						Message:  fmt.Sprintf("跨章节术语不一致：检测到非规范译名/别名 %q，稿件黑板锁定术语为 %q。", bad, term.Canonical),
+					})
+				}
+			}
+		}
+		for _, metric := range bb.CanonicalMetrics {
+			for _, badVal := range metric.ForbiddenValues {
+				if badVal != "" && strings.Contains(raw, badVal) {
+					diags = append(diags, paperCheckDiagnostic{
+						Line:     lineNo,
+						Severity: "error",
+						Rule:     "blackboard_metric_drift",
+						Message:  fmt.Sprintf("跨章节指标数值不一致：检测到过期/冲突数值 %q，稿件黑板锁定 %s = %s。", badVal, metric.Label, metric.Value),
+					})
+				}
+			}
+		}
+	}
+	return diags
 }
 
 func (s *Store) listManuscriptComparisonLinks(ctx context.Context, projectID, versionID string) ([]manuscriptEvidenceLink, error) {

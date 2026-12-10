@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -128,7 +129,7 @@ func (api imageGenerations) read(w http.ResponseWriter, r *http.Request) {
 		writeImageGenerationError(w, err)
 		return
 	}
-	api.respond(w, http.StatusOK, generation)
+	api.respond(w, r, projectID, http.StatusOK, generation)
 }
 
 func (api imageGenerations) start(w http.ResponseWriter, r *http.Request) {
@@ -151,24 +152,33 @@ func (api imageGenerations) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
-	generation, created, err := api.store.queueImageGeneration(r.Context(), projectID, input, api.role)
+	effectiveRole := api.role
+	execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleMultimodal)
+	if execModel != "" {
+		effectiveRole.modelSnapshot = modelSnapshot{Model: execModel}
+	}
+	generation, created, err := api.store.queueImageGeneration(r.Context(), projectID, input, effectiveRole)
 	if err != nil {
 		writeImageGenerationError(w, err)
 		return
 	}
-	if generation.Status == taskQueued && api.model != nil {
+	if generation.Status == taskQueued && (api.model != nil || execModel != "") {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusAccepted
 	}
-	api.respond(w, status, generation)
+	api.respond(w, r, projectID, status, generation)
 }
 
-func (api imageGenerations) respond(w http.ResponseWriter, status int, generation *imageGeneration) {
+func (api imageGenerations) respond(w http.ResponseWriter, r *http.Request, projectID string, status int, generation *imageGeneration) {
+	modelName := api.role.Model
+	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleMultimodal); execModel != "" {
+		modelName = execModel
+	}
 	writeJSON(w, status, imageGenerationResponse{
-		Configured: api.role.Model != "", Model: api.role.Model, Quality: api.role.quality, Generation: generation,
+		Configured: modelName != "", Model: modelName, Quality: api.role.quality, Generation: generation,
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -98,13 +99,14 @@ func (api findingRechecks) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
+	execReady := api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleRevision)
 	recheck, created, err := api.store.queueFindingRecheck(r.Context(), projectID, r.PathValue("versionId"),
-		r.PathValue("editId"), input.RequestID, api.model != nil)
+		r.PathValue("editId"), input.RequestID, api.model != nil || execReady)
 	if err != nil {
 		writeFindingRecheckError(w, err)
 		return
 	}
-	if recheck.Status == taskQueued && api.model != nil {
+	if recheck.Status == taskQueued && (api.model != nil || execReady) {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK

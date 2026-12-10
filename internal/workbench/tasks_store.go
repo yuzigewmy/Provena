@@ -503,7 +503,7 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 		if status == taskInterrupted && result.modelBudgetBlocked {
 			workflowStatus = workflowPaused
 		}
-		if err := finishWorkflowStep(ctx, tx, projectID, task, workflowStatus); err != nil {
+		if err := s.finishWorkflowStep(ctx, tx, projectID, task, workflowStatus, result.repairExhausted); err != nil {
 			return err
 		}
 	}

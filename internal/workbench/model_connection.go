@@ -70,12 +70,30 @@ func buildModelConnectionInfo(config HandlerConfig) modelConnectionInfo {
 	return newModelConnectionInfo(config, connectionOptions, flowModels)
 }
 
-func registerModelConnection(mux *http.ServeMux, config HandlerConfig, options []modelOption, workflows workflowModels) {
+func registerModelConnection(mux *http.ServeMux, store *Store, config HandlerConfig, options []modelOption, workflows workflowModels) {
 	model := config.Model
 	info := newModelConnectionInfo(config, options, workflows)
-	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+modelConnectionPath, func(w http.ResponseWriter, r *http.Request) {
+		out := info
+		if !out.Configured && store != nil {
+			store.executorMu.Lock()
+			hasCC := store.ccswitch != nil
+			store.executorMu.Unlock()
+			if hasCC {
+				if bindings, err := store.ListExecutorRouting(r.Context(), ""); err == nil {
+					for _, b := range bindings {
+						if b.Role == "workflow_execute" && b.Configured {
+							out.Configured = true
+							out.Model = b.ResolvedModel
+							out.HasAPIKey = true
+							break
+						}
+					}
+				}
+			}
+		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, info)
+		writeJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST "+modelConnectionPath+"/test", func(w http.ResponseWriter, r *http.Request) {
 		testModelConnection(w, r, model, options)

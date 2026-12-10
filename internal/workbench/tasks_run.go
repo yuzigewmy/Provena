@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -72,7 +73,8 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		// Hold the lock through the claim so cancellation can always find
 		// the new context and a concurrent confirmation cannot lose its wakeup.
 		claimCtx, stopClaim := context.WithTimeout(context.Background(), taskDBLimit)
-		task, err := s.claimQueuedTask(claimCtx, projectID, model != nil)
+		modelConfigured := model != nil || s.AnyExecutorConfigured(claimCtx, projectID)
+		task, err := s.claimQueuedTask(claimCtx, projectID, modelConfigured)
 		stopClaim()
 		if err != nil {
 			delete(workers.active, projectID)
@@ -232,9 +234,27 @@ type taskResult struct {
 	topicData          string
 	reviewStopReason   string
 	modelBudgetBlocked bool
+	repairExhausted    bool
 }
 
-func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
+func inferTaskExecutorRole(task Task) executor.Role {
+	switch {
+	case task.Kind == imageReviewTask || task.Kind == imageGenerationTask:
+		return executor.RoleMultimodal
+	case task.reviewVersionID != "":
+		return executor.RoleBlindReview
+	case task.automaticReview:
+		return executor.RoleBlindReview
+	case task.findingRecheck:
+		return executor.RoleRevision
+	case task.selectionEdit:
+		return executor.RoleSelectionEdit
+	default:
+		return executor.RoleWorkflowExecute
+	}
+}
+
+func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (res taskResult, err error) {
 	switch task.Kind {
 	case manuscriptCheckTask:
 		return s.runManuscriptCheck(ctx, projectID, task.Inputs[0])
@@ -248,11 +268,30 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	if err != nil {
 		return taskResult{}, err
 	}
-	model = model.WithBeforeDispatch(func(ctx context.Context) error {
-		return s.recordModelDispatch(ctx, projectID, task.TaskID, "")
-	})
-	if project.MaxOutputTokens > 0 {
-		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+	role := inferTaskExecutorRole(task)
+	execRoleReady := s.IsExecutorRoleConfigured(ctx, projectID, role)
+	scope := &taskExecScope{
+		store:            s,
+		project:          project,
+		taskID:           task.TaskID,
+		role:             role,
+		waiveAdversarial: s.HasReviewAdversarialWaiver(projectID, task.reviewVersionID) || s.HasReviewAdversarialWaiver(projectID, task.TaskID),
+	}
+	ctx = withTaskExecScope(ctx, scope)
+	defer func() {
+		s.EndTaskTrace(projectID, task.TaskID)
+		if scope.repairExhausted.Load() {
+			res.repairExhausted = true
+		}
+	}()
+
+	if model != nil {
+		model = model.WithBeforeDispatch(func(ctx context.Context) error {
+			return s.recordModelDispatch(ctx, projectID, task.TaskID, "")
+		})
+		if project.MaxOutputTokens > 0 {
+			model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+		}
 	}
 	switch task.Kind {
 	case imageReviewTask:
@@ -260,14 +299,19 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	case imageGenerationTask:
 		return s.runImageGeneration(ctx, model, projectID, task)
 	}
-	if task.model.Model != "" {
-		if task.model.connection != model.ConnectionFingerprint() {
-			if task.selectionEdit {
-				return taskResult{}, errEditModelConnection
-			}
-			return taskResult{}, errReviewModelConnection
+	if !execRoleReady {
+		if model == nil {
+			return taskResult{}, errModelUnavailable
 		}
-		model = model.ForModel(task.model.Model, task.model.ReasoningEffort)
+		if task.model.Model != "" {
+			if task.model.connection != model.ConnectionFingerprint() {
+				if task.selectionEdit {
+					return taskResult{}, errEditModelConnection
+				}
+				return taskResult{}, errReviewModelConnection
+			}
+			model = model.ForModel(task.model.Model, task.model.ReasoningEffort)
+		}
 	}
 	switch {
 	case task.automaticReview:
@@ -333,6 +377,12 @@ func streamTaskMarkdownWithBudget(ctx context.Context, model *inference.Client, 
 }
 
 func streamTaskText(ctx context.Context, model *inference.Client, prompt, input string, tokens, outputLimit int) (string, error) {
+	if scope := execScopeFromContext(ctx); scope != nil && scope.store.IsExecutorRoleConfigured(ctx, scope.project.ProjectID, scope.role) {
+		return scope.store.dispatchScopedExecutorTask(ctx, scope, prompt, input, tokens, outputLimit)
+	}
+	if model == nil {
+		return "", errModelUnavailable
+	}
 	messages := []inference.Message{
 		{Role: "system", Content: strings.TrimSpace(prompt)},
 		{Role: "user", Content: input},

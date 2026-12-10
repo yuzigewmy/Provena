@@ -34,9 +34,10 @@ type workspaceComponent struct {
 
 type workspaceComponentReport struct {
 	Components []workspaceComponent `json:"components"`
+	Runtime    []publicEngineStatus `json:"runtime,omitempty"`
 }
 
-func registerWorkspaceComponents(mux *http.ServeMux, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string) {
+func registerWorkspaceComponents(mux *http.ServeMux, store *Store, assets fs.FS, python, font, latexBin, scriptPython, docxRenderer string) {
 	var checks sync.Mutex
 	mux.HandleFunc("POST "+workspaceComponentCheckPath, func(w http.ResponseWriter, r *http.Request) {
 		if !checks.TryLock() {
@@ -53,6 +54,14 @@ func registerWorkspaceComponents(mux *http.ServeMux, assets fs.FS, python, font,
 		latex := probeLatexCompiler(ctx, latexBin)
 		script := probeScriptPython(ctx, scriptPython)
 		docxPages := probeDocxRenderer(ctx, docxRenderer)
+		var runtimeComponents []publicEngineStatus
+		if store != nil {
+			if rt, err := store.ExecutorRuntime(); err == nil {
+				if engines, probeErr := rt.ProbeEngines(ctx); probeErr == nil {
+					runtimeComponents, _ = sanitizeEngineStatuses(engines)
+				}
+			}
+		}
 		if r.Context().Err() != nil {
 			return
 		}
@@ -61,6 +70,7 @@ func registerWorkspaceComponents(mux *http.ServeMux, assets fs.FS, python, font,
 			"latex_compiler", latex.Status, "script_python", script.Status, "docx_render_pages", docxPages.Status)
 		writeJSON(w, http.StatusOK, workspaceComponentReport{
 			Components: []workspaceComponent{pdf, word, softwarePDF, latex, script, docxPages},
+			Runtime:    runtimeComponents,
 		})
 	})
 	mux.HandleFunc(workspaceComponentCheckPath, methodNotAllowed("POST"))

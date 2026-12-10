@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"research-agent/internal/executor"
 )
 
 const turnWorkflowSchema = `
@@ -130,6 +132,7 @@ func (c conversation) changeWorkflowProposal(confirm bool) http.HandlerFunc {
 }
 
 func (s *Store) applyWorkflowProposal(ctx context.Context, projectID, turnID string, confirm bool, models workflowModels) (turnWorkflowProposal, bool, error) {
+	execReady := s.IsExecutorRoleConfigured(ctx, projectID, executor.RoleWorkflowExecute)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return turnWorkflowProposal{}, false, err
@@ -152,7 +155,7 @@ func (s *Store) applyWorkflowProposal(ctx context.Context, projectID, turnID str
 	}
 	queued := false
 	if confirm {
-		queued, err = confirmWorkflowInTx(ctx, tx, projectID, turnID, record, models, false)
+		queued, err = confirmWorkflowInTx(ctx, tx, projectID, turnID, record, models, false, execReady)
 		if err != nil {
 			return turnWorkflowProposal{}, false, err
 		}
@@ -169,7 +172,7 @@ func (s *Store) applyWorkflowProposal(ctx context.Context, projectID, turnID str
 	return record.turnWorkflowProposal, queued, tx.Commit()
 }
 
-func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID string, record *workflowProposalRecord, models workflowModels, automatic bool) (bool, error) {
+func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID string, record *workflowProposalRecord, models workflowModels, automatic, execReady bool) (bool, error) {
 	latest, err := readWorkflow(ctx, tx, projectID, "")
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -186,7 +189,7 @@ func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID stri
 	if record.Action == workflowContinue {
 		req.RunID, req.ExpectedRevision = record.BaseRunID, record.BaseRevision
 	}
-	run, applied, err := applyWorkflowInTx(ctx, tx, projectID, record.Action, req, len(models.options) != 0)
+	run, applied, err := applyWorkflowInTxWithExecutor(ctx, tx, projectID, record.Action, req, len(models.options) != 0 || execReady, execReady)
 	if err != nil {
 		return false, err
 	}
@@ -194,7 +197,7 @@ func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID stri
 	return applied && run.Status == taskQueued, nil
 }
 
-func dispatchTurnWorkflow(ctx context.Context, tx *sql.Tx, turnID string, record *workflowProposalRecord, models workflowModels) (bool, error) {
+func dispatchTurnWorkflow(ctx context.Context, tx *sql.Tx, turnID string, record *workflowProposalRecord, models workflowModels, execReady bool) (bool, error) {
 	var projectID, mode string
 	if err := tx.QueryRowContext(ctx, `SELECT project_id, mode FROM turns
 		WHERE turn_id = ? AND status = 'RUNNING' AND mode <> 'CHAT'`, turnID).Scan(&projectID, &mode); err != nil {
@@ -203,7 +206,7 @@ func dispatchTurnWorkflow(ctx context.Context, tx *sql.Tx, turnID string, record
 	if mode != turnModeAuto {
 		return false, nil
 	}
-	queued, err := confirmWorkflowInTx(ctx, tx, projectID, turnID, record, models, true)
+	queued, err := confirmWorkflowInTx(ctx, tx, projectID, turnID, record, models, true, execReady)
 	// These conditions are checked before the workflow writes its run and queue receipt.
 	switch {
 	case errors.Is(err, errReviewSources):

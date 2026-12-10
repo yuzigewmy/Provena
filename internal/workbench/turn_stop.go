@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"research-agent/internal/executor"
 )
 
 const turnStopped = "STOPPED"
@@ -31,15 +33,18 @@ func (c conversation) startReply(ctx context.Context, projectID string, input se
 	model := c.model
 	if input.ModelID == alternateConversationModelID {
 		model = nil
-		for _, option := range c.modelOptions {
-			if option.ID == input.ModelID {
-				model = c.model.ForModel(option.Model, option.ReasoningEffort)
-				break
+		if c.model != nil {
+			for _, option := range c.modelOptions {
+				if option.ID == input.ModelID {
+					model = c.model.ForModel(option.Model, option.ReasoningEffort)
+					break
+				}
 			}
 		}
 	}
+	execConvModel, _ := c.store.ExecutorRoleModelInfo(ctx, projectID, executor.RoleConversation)
 	// Stop and start share this lock so a saved turn always has a cancel function.
-	turn, project, created, err := c.store.beginTurn(ctx, projectID, input, model)
+	turn, project, created, err := c.store.beginTurnWithExecutor(ctx, projectID, input, model, execConvModel)
 	if err != nil || !created {
 		return turn, false, err
 	}

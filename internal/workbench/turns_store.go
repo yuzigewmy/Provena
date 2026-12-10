@@ -62,10 +62,11 @@ type TurnEvent struct {
 	Message          string                `json:"message,omitempty"`
 	ProposedTaskID   string                `json:"proposedTaskId,omitempty"`
 	WorkflowProposal *turnWorkflowProposal `json:"workflowProposal,omitempty"`
-	proposal         turnProposal
-	workflowModels   workflowModels
-	editModel        modelSnapshot
-	queued           bool
+	proposal          turnProposal
+	workflowModels    workflowModels
+	editModel         modelSnapshot
+	execWorkflowReady bool
+	queued            bool
 }
 
 const turnsSchema = `
@@ -170,6 +171,10 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 }
 
 func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnInput, model *inference.Client) (Turn, Project, bool, error) {
+	return s.beginTurnWithExecutor(ctx, projectID, input, model, "")
+}
+
+func (s *Store) beginTurnWithExecutor(ctx context.Context, projectID string, input sendTurnInput, model *inference.Client, execConvModel string) (Turn, Project, bool, error) {
 	if input.ManuscriptSelections != nil && (input.ManuscriptSelection != nil ||
 		len(input.ManuscriptSelections) == 0 || len(input.ManuscriptSelections) > maxManuscriptSelections) {
 		return Turn{}, Project{}, false, errInvalidManuscriptSelection
@@ -214,11 +219,14 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 	if err != nil {
 		return Turn{}, Project{}, false, err
 	}
-	if model == nil {
+	if execConvModel == "" && model == nil {
 		if modelID == alternateConversationModelID {
 			return Turn{}, Project{}, false, errConversationModelUnavailable
 		}
 		return Turn{}, Project{}, false, errModelUnavailable
+	}
+	if execConvModel != "" && modelID == alternateConversationModelID && model == nil {
+		return Turn{}, Project{}, false, errConversationModelUnavailable
 	}
 	if err := checkProjectModelRunBudget(ctx, tx, projectID); err != nil {
 		return Turn{}, Project{}, false, err
@@ -275,7 +283,11 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 	turn = Turn{TurnID: rand.Text(), RequestID: input.RequestID, Text: input.Text, References: references, TaskResults: results,
 		ManuscriptSelection: selection, ManuscriptSelections: selections, Mode: mode, Status: "RUNNING",
 		CreatedAt: time.Now().UTC().Format(createdAtLayout), ModelID: modelID}
-	turn.Model, turn.ReasoningEffort = model.ModelInfo()
+	if execConvModel != "" {
+		turn.Model = execConvModel
+	} else {
+		turn.Model, turn.ReasoningEffort = model.ModelInfo()
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO turns(turn_id, project_id, request_id, user_text, status, created_at,
 		references_json, task_results_json, mode, manuscript_selection_json, manuscript_selections_json, model_name, reasoning_effort, model_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ordinal`, turn.TurnID, projectID, input.RequestID, turn.Text,
@@ -332,7 +344,7 @@ func recordTurnEvent(ctx context.Context, tx *sql.Tx, turnID string, e *TurnEven
 	if completed {
 		switch {
 		case e.proposal.workflow != nil:
-			queued, err := dispatchTurnWorkflow(ctx, tx, turnID, e.proposal.workflow, e.workflowModels)
+			queued, err := dispatchTurnWorkflow(ctx, tx, turnID, e.proposal.workflow, e.workflowModels, e.execWorkflowReady)
 			if err != nil {
 				return 0, err
 			}

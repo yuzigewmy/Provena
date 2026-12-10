@@ -1,9 +1,12 @@
 /.local/
 /data/
 /dist/
+/runtime/
 /web/dist/
 /web/node_modules/
 /research-agent
 /research-agent.exe
 .env
 .env.*.local
+
+__pycache__/

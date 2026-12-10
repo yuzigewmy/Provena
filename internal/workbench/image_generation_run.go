@@ -6,19 +6,31 @@ import (
 	"image/png"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
 func (s *Store) runImageGeneration(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
-	if task.model.connection != model.ConnectionFingerprint() {
-		return taskResult{}, errImageGenerationConnection
+	execReady := s.IsExecutorRoleConfigured(ctx, projectID, executor.RoleMultimodal)
+	if !execReady {
+		if model == nil {
+			return taskResult{}, errModelUnavailable
+		}
+		if task.model.connection != model.ConnectionFingerprint() {
+			return taskResult{}, errImageGenerationConnection
+		}
 	}
 	generation, err := lookupImageGeneration(ctx, s.db, projectID, task.TaskID)
 	if err != nil {
 		return taskResult{}, err
 	}
-	model = model.ForModel(task.model.Model, "")
-	body, err := model.GeneratePNG(ctx, generation.Prompt, generation.Size, generation.Quality)
+	var body []byte
+	if execReady {
+		body, err = s.runImageGenerationViaExecutor(ctx, projectID, task.TaskID, generation.Prompt, generation.Size, generation.Quality)
+	} else {
+		model = model.ForModel(task.model.Model, "")
+		body, err = model.GeneratePNG(ctx, generation.Prompt, generation.Size, generation.Quality)
+	}
 	if err != nil {
 		return taskResult{}, err
 	}

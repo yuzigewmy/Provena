@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -87,7 +88,8 @@ func (api imageReviews) read(w http.ResponseWriter, r *http.Request) {
 		writeImageReviewError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, imageReviewResponse{Configured: api.role.Model != "", Review: review})
+	execModel, _ := api.store.ExecutorRoleModelInfo(ctx, projectID, executor.RoleMultimodal)
+	writeJSON(w, http.StatusOK, imageReviewResponse{Configured: api.role.Model != "" || execModel != "", Review: review})
 }
 
 func (api imageReviews) start(w http.ResponseWriter, r *http.Request) {
@@ -102,19 +104,24 @@ func (api imageReviews) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID, materialID := r.PathValue("id"), r.PathValue("materialId")
-	review, created, err := api.store.queueImageReview(r.Context(), projectID, materialID, input.RequestID, api.role)
+	effectiveRole := api.role
+	execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleMultimodal)
+	if execModel != "" {
+		effectiveRole = modelSnapshot{Model: execModel}
+	}
+	review, created, err := api.store.queueImageReview(r.Context(), projectID, materialID, input.RequestID, effectiveRole)
 	if err != nil {
 		writeImageReviewError(w, err)
 		return
 	}
-	if review.Status == taskQueued && api.model != nil {
+	if review.Status == taskQueued && (api.model != nil || execModel != "") {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, imageReviewResponse{Configured: api.role.Model != "", Review: review})
+	writeJSON(w, status, imageReviewResponse{Configured: effectiveRole.Model != "", Review: review})
 }
 
 func writeImageReviewError(w http.ResponseWriter, err error) {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -100,7 +101,17 @@ func (c conversation) send(w http.ResponseWriter, r *http.Request) {
 
 func (c conversation) reply(ctx context.Context, model *inference.Client, project Project, turn Turn) {
 	proposal, generateErr := c.generate(ctx, model, project, turn)
-	event := TurnEvent{Kind: "done", Status: "COMPLETED", proposal: proposal, editModel: c.editModel}
+	editModel := c.editModel
+	if execEdit, _ := c.store.ExecutorRoleModelInfo(ctx, project.ProjectID, executor.RoleSelectionEdit); execEdit != "" {
+		editModel = modelSnapshot{Model: execEdit}
+	}
+	event := TurnEvent{
+		Kind:              "done",
+		Status:            "COMPLETED",
+		proposal:          proposal,
+		editModel:         editModel,
+		execWorkflowReady: c.store.IsExecutorRoleConfigured(ctx, project.ProjectID, executor.RoleWorkflowExecute),
+	}
 	if proposal.workflow != nil {
 		event.workflowModels = c.workflowModels
 	}
@@ -139,11 +150,13 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 }
 
 func (c conversation) generate(ctx context.Context, model *inference.Client, project Project, turn Turn) (turnProposal, error) {
-	model = model.WithBeforeDispatch(func(ctx context.Context) error {
-		return c.store.recordModelDispatch(ctx, project.ProjectID, "", turn.TurnID)
-	})
-	if project.MaxOutputTokens > 0 {
-		model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+	if model != nil {
+		model = model.WithBeforeDispatch(func(ctx context.Context) error {
+			return c.store.recordModelDispatch(ctx, project.ProjectID, "", turn.TurnID)
+		})
+		if project.MaxOutputTokens > 0 {
+			model = model.WithMaxOutputTokens(project.MaxOutputTokens)
+		}
 	}
 	previous, err := c.store.listTurns(ctx, project.ProjectID, turn.ordinal, 6)
 	if err != nil {
@@ -204,17 +217,36 @@ func (c conversation) generate(ctx context.Context, model *inference.Client, pro
 		selections = []manuscriptSelection{*turn.ManuscriptSelection}
 	}
 	var arguments json.RawMessage
-	if turn.Mode != turnModeChat {
-		tool, err := proposalTool(workflow, manuscripts, len(selections) != 0)
-		if err != nil {
+	if c.store.IsExecutorRoleConfigured(ctx, project.ProjectID, executor.RoleConversation) {
+		var toolPtr *inference.Tool
+		if turn.Mode != turnModeChat {
+			tool, err := proposalTool(workflow, manuscripts, len(selections) != 0)
+			if err != nil {
+				return turnProposal{}, err
+			}
+			toolPtr = &tool
+		}
+		var execErr error
+		arguments, _, execErr = c.store.generateCopilotTurnViaExecutor(ctx, project, turn, messages, toolPtr, emit)
+		if execErr != nil {
+			return turnProposal{}, execErr
+		}
+	} else {
+		if model == nil {
+			return turnProposal{}, errModelUnavailable
+		}
+		if turn.Mode != turnModeChat {
+			tool, err := proposalTool(workflow, manuscripts, len(selections) != 0)
+			if err != nil {
+				return turnProposal{}, err
+			}
+			arguments, err = model.StreamWithTool(ctx, messages, tool, emit)
+			if err != nil {
+				return turnProposal{}, err
+			}
+		} else if err := model.Stream(ctx, messages, emit); err != nil {
 			return turnProposal{}, err
 		}
-		arguments, err = model.StreamWithTool(ctx, messages, tool, emit)
-		if err != nil {
-			return turnProposal{}, err
-		}
-	} else if err := model.Stream(ctx, messages, emit); err != nil {
-		return turnProposal{}, err
 	}
 	if len(arguments) == 0 {
 		if bytesWritten == 0 {
@@ -279,7 +311,7 @@ func (c conversation) list(w http.ResponseWriter, r *http.Request) {
 		NextCursor      string        `json:"nextCursor,omitempty"`
 		ModelConfigured bool          `json:"modelConfigured"`
 		ModelOptions    []modelOption `json:"modelOptions,omitempty"`
-	}{items, next, c.model != nil, c.modelOptions})
+	}{items, next, c.model != nil || c.store.IsExecutorRoleConfigured(ctx, projectID, executor.RoleConversation), c.modelOptions})
 }
 
 func eventCursor(raw string) (int64, error) {

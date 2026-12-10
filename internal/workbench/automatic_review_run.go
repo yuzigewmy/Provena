@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -40,17 +41,44 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 			return taskResult{}, err
 		}
 		lines := strings.Split(doc.Content, "\n")
+		parentScope := execScopeFromContext(ctx)
 		if len(review.Rounds) == 0 || review.Rounds[len(review.Rounds)-1].VersionID != doc.VersionID {
-			round, err := reviewManuscriptRound(ctx, model, review, doc.WorkspaceFile, lines)
-			if err != nil {
-				return taskResult{}, err
+			reviewCtx := ctx
+			if parentScope != nil {
+				genModel, _ := s.WorkspaceVersionGeneratorModel(ctx, projectID, doc.VersionID)
+				reviewScope := &taskExecScope{
+					store:            s,
+					project:          parentScope.project,
+					taskID:           reviewID,
+					role:             executor.RoleBlindReview,
+					forbidModelID:    genModel,
+					waiveAdversarial: s.HasReviewAdversarialWaiver(projectID, review.sourceVersion) || s.HasReviewAdversarialWaiver(projectID, reviewID),
+				}
+				reviewScope.subCallSeq.Store(parentScope.subCallSeq.Load())
+				reviewCtx = withTaskExecScope(ctx, reviewScope)
+				round, err := reviewManuscriptRound(reviewCtx, model, review, doc.WorkspaceFile, lines)
+				parentScope.subCallSeq.Store(reviewScope.subCallSeq.Load())
+				if reviewScope.repairExhausted.Load() {
+					parentScope.repairExhausted.Store(true)
+				}
+				if err != nil {
+					return taskResult{}, err
+				}
+				review.Rounds = append(review.Rounds, round)
+			} else {
+				round, err := reviewManuscriptRound(reviewCtx, model, review, doc.WorkspaceFile, lines)
+				if err != nil {
+					return taskResult{}, err
+				}
+				review.Rounds = append(review.Rounds, round)
 			}
-			review.Rounds = append(review.Rounds, round)
-			if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, "", nil); err != nil {
+			if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, "", nil, ""); err != nil {
 				return taskResult{}, err
 			}
 		}
 		round := review.Rounds[len(review.Rounds)-1]
+		tickets := CompileRevisionTickets(reviewID, round.Findings)
+		_ = s.SaveRevisionTickets(projectID, reviewID, tickets)
 		switch {
 		case round.Score >= float64(review.TargetScore):
 			return automaticReviewResult(review, automaticReviewTargetMet), nil
@@ -59,7 +87,38 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		case len(round.Findings) == 0 || repeatedReviewFindings(review.Rounds):
 			return automaticReviewResult(review, automaticReviewNoProgress), nil
 		}
-		revised, err := reviseReviewedLines(ctx, model, round, review.Criteria, lines)
+		revCtx := ctx
+		var revResolvedModel string
+		if parentScope != nil {
+			revScope := &taskExecScope{
+				store:            s,
+				project:          parentScope.project,
+				taskID:           reviewID,
+				role:             executor.RoleRevision,
+				beforeRevisionMD: doc.Content,
+				revisionTickets:  tickets,
+			}
+			revScope.subCallSeq.Store(parentScope.subCallSeq.Load())
+			revCtx = withTaskExecScope(ctx, revScope)
+			revised, err := reviseReviewedLines(revCtx, model, round, review.Criteria, lines)
+			parentScope.subCallSeq.Store(revScope.subCallSeq.Load())
+			if revScope.repairExhausted.Load() {
+				parentScope.repairExhausted.Store(true)
+			}
+			revResolvedModel = revScope.lastResolvedModel
+			if err != nil {
+				return taskResult{}, err
+			}
+			if revised == doc.Content {
+				return automaticReviewResult(review, automaticReviewNoProgress), nil
+			}
+			workPath := fmt.Sprintf("reviews/%s/round-%02d.md", review.ReviewID, round.Number+1)
+			if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, workPath, &revised, revResolvedModel); err != nil {
+				return taskResult{}, err
+			}
+			continue
+		}
+		revised, err := reviseReviewedLines(revCtx, model, round, review.Criteria, lines)
 		if err != nil {
 			return taskResult{}, err
 		}
@@ -67,7 +126,7 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 			return automaticReviewResult(review, automaticReviewNoProgress), nil
 		}
 		workPath := fmt.Sprintf("reviews/%s/round-%02d.md", review.ReviewID, round.Number+1)
-		if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, workPath, &revised); err != nil {
+		if err := s.saveAutomaticReviewProgress(ctx, projectID, &review, workPath, &revised, ""); err != nil {
 			return taskResult{}, err
 		}
 	}

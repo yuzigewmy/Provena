@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"research-agent/internal/executor"
 )
 
 const reviewFindingSchema = `
@@ -43,7 +45,12 @@ func (api manuscriptReviews) createFindingEdit(w http.ResponseWriter, r *http.Re
 	}
 	projectID := r.PathValue("id")
 	ref := reviewFindingRef{reviewID: r.PathValue("reviewId"), number: number}
-	edit, created, err := api.store.queueReviewFindingEdit(r.Context(), projectID, source, input.BaseVersionID, input.RequestID, ref, api.editModel)
+	effectiveModel := api.editModel
+	execEditModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleSelectionEdit)
+	if execEditModel != "" {
+		effectiveModel = modelSnapshot{Model: execEditModel}
+	}
+	edit, created, err := api.store.queueReviewFindingEdit(r.Context(), projectID, source, input.BaseVersionID, input.RequestID, ref, effectiveModel)
 	if errors.Is(err, errFindingAnchor) {
 		writeError(w, http.StatusUnprocessableEntity, "FINDING_LOCATION_AMBIGUOUS", "当前稿件中无法唯一定位意见摘录。请在编辑器手动选中要修改的文字。")
 		return
@@ -52,7 +59,7 @@ func (api manuscriptReviews) createFindingEdit(w http.ResponseWriter, r *http.Re
 		writeSelectionEditError(w, err)
 		return
 	}
-	if edit.Status == taskQueued && api.model != nil {
+	if edit.Status == taskQueued && (api.model != nil || execEditModel != "") {
 		api.store.kickTaskQueue(projectID, api.model)
 	}
 	status := http.StatusOK

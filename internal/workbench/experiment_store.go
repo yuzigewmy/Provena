@@ -343,12 +343,13 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 }
 
 func (s *Store) applyWorkflow(ctx context.Context, projectID, action string, req workflowRequest, modelReady bool) (WorkflowRun, bool, error) {
+	execReady := s.IsExecutorRoleConfigured(ctx, projectID, "workflow_execute")
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return WorkflowRun{}, false, err
 	}
 	defer tx.Rollback()
-	run, applied, err := applyWorkflowInTx(ctx, tx, projectID, action, req, modelReady)
+	run, applied, err := applyWorkflowInTxWithExecutor(ctx, tx, projectID, action, req, modelReady || execReady, execReady)
 	if err != nil || !applied {
 		return run, false, err
 	}
@@ -356,6 +357,10 @@ func (s *Store) applyWorkflow(ctx context.Context, projectID, action string, req
 }
 
 func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string, req workflowRequest, modelReady bool) (WorkflowRun, bool, error) {
+	return applyWorkflowInTxWithExecutor(ctx, tx, projectID, action, req, modelReady, false)
+}
+
+func applyWorkflowInTxWithExecutor(ctx context.Context, tx *sql.Tx, projectID, action string, req workflowRequest, modelReady, execReady bool) (WorkflowRun, bool, error) {
 	var template, title string
 	if err := tx.QueryRowContext(ctx, `SELECT template_id, title FROM projects WHERE project_id = ?`, projectID).Scan(&template, &title); err != nil {
 		return WorkflowRun{}, false, err
@@ -503,7 +508,7 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 	if queuesWork && !modelReady {
 		return WorkflowRun{}, false, errModelUnavailable
 	}
-	if queuesWork && current.modelConnection != "" && current.modelConnection != req.models.option(defaultModelID).connection {
+	if !execReady && queuesWork && current.modelConnection != "" && current.modelConnection != req.models.option(defaultModelID).connection {
 		return WorkflowRun{}, false, errWorkflowModelConnection
 	}
 	if queuesWork {
@@ -693,13 +698,27 @@ func enqueueWorkflowStep(ctx context.Context, tx *sql.Tx, projectID, runID strin
 	return err
 }
 
-func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string) error {
+func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string, repairExhausted bool) error {
 	stepStatus := status
 	// The task records interruption, while the run pauses at the same step.
 	pausedByBudget := status == workflowPaused
+	var smartPauseReason, smartPauseMsg string
 	if pausedByBudget {
 		stepStatus = taskInterrupted
 	}
+	hitlState := s.readProjectHITLStateDisk(projectID)
+
+	// In gate-auto mode, if a step failed after exhausting warm self-repair attempts, trip SmartPause and pause the workflow cleanly.
+	if status == taskFailed && hitlState.Mode == HITLModeGateAuto && repairExhausted {
+		tripped, reason, msg := s.EvaluateSmartPause(ctx, tx, projectID, true)
+		if tripped {
+			status = workflowPaused
+			smartPauseReason = reason
+			smartPauseMsg = msg
+			s.recordSmartPauseTrip(projectID, reason, msg)
+		}
+	}
+
 	completedStep := task.workflowStep
 	step := task.workflowStep
 	var stages []workflowStage
@@ -714,6 +733,14 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 		}
 		runCfg := parseWorkflowRunConfig(optionsJSON)
 		checkpoints := workflowCheckpoints(templateCheckpoints, mode)
+		switch hitlState.Mode {
+		case HITLModeGateAuto:
+			// Overnight autonomous mode auto-advances intermediate checkpoints unless SmartPause trips.
+			checkpoints = false
+		case HITLModeStepByStep:
+			checkpoints = true
+		}
+
 		stages = workflowStagesForRun(key, optionsJSON)
 		if key == topicWorkflow && step == topicShortlistStep && !checkpoints {
 			choice, err := readTopicStep[topicChoice](ctx, tx, task.workflowRunID, step)
@@ -733,17 +760,28 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			status = workflowDone
 			step = len(stages) - 1
 		} else {
-			switch {
-			case checkpoints && key == topicWorkflow && step == topicShortlistStep:
-				status = workflowWaitingTopic
-			case end >= 0 && nextStep > end:
-				status = workflowRangeCompleted
-			case mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
-				status = workflowWaiting
-			default:
-				status = taskQueued
+			if hitlState.Mode == HITLModeGateAuto {
+				if tripped, reason, msg := s.EvaluateSmartPause(ctx, tx, projectID, false); tripped {
+					status = workflowPaused
+					smartPauseReason = reason
+					smartPauseMsg = msg
+					s.recordSmartPauseTrip(projectID, reason, msg)
+					step = nextStep
+				}
 			}
-			step = nextStep
+			if smartPauseReason == "" {
+				switch {
+				case checkpoints && key == topicWorkflow && step == topicShortlistStep:
+					status = workflowWaitingTopic
+				case end >= 0 && nextStep > end:
+					status = workflowRangeCompleted
+				case hitlState.Mode == HITLModeStepByStep || mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
+					status = workflowWaiting
+				default:
+					status = taskQueued
+				}
+				step = nextStep
+			}
 		}
 	}
 	if status == taskQueued && stages[step].prompt != "" {
@@ -791,7 +829,11 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			"nextStepKey": nextStepKey,
 		}
 		checkpointSummary := fmt.Sprintf("工作流到达检查点或暂停（%s）", finalRunStatus)
-		if pausedByBudget {
+		if smartPauseReason != "" {
+			checkpointPayload["reason"] = "SMART_PAUSE"
+			checkpointPayload["smartPauseReason"] = smartPauseReason
+			checkpointSummary = smartPauseMsg
+		} else if pausedByBudget {
 			checkpointPayload["reason"] = "MODEL_RUN_BUDGET_EXCEEDED"
 			checkpointSummary = "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤"
 		}

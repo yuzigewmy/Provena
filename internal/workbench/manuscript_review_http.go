@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -67,16 +68,18 @@ func (api manuscriptReviews) list(w http.ResponseWriter, r *http.Request) {
 		next = strconv.FormatInt(items[limit-1].ordinal, 10)
 		items = items[:limit]
 	}
+	execReady := api.store.IsExecutorRoleConfigured(r.Context(), r.PathValue("id"), executor.RoleBlindReview)
 	writeJSON(w, http.StatusOK, struct {
 		Items           []manuscriptReview `json:"items"`
 		NextCursor      string             `json:"nextCursor,omitempty"`
 		ModelConfigured bool               `json:"modelConfigured"`
-	}{items, next, api.model != nil})
+	}{items, next, api.model != nil || execReady})
 }
 
 func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Target string `json:"target"`
+		Target           string `json:"target"`
+		WaiveAdversarial bool   `json:"waiveAdversarial"`
 	}
 	if !readJSON(w, r, &input, 8<<10) {
 		return
@@ -104,8 +107,17 @@ func (api manuscriptReviews) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
-	review, created, err := api.store.startManuscriptReview(r.Context(), projectID, file, target, api.reviewModel)
-	api.respond(w, projectID, review, created, err)
+	effectiveModel := api.reviewModel
+	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleBlindReview); execModel != "" {
+		if _, advErr := api.store.CheckBlindReviewAdversarial(r.Context(), projectID, file.VersionID, input.WaiveAdversarial); errors.Is(advErr, executor.ErrSameModelReviewWarning) {
+			writeError(w, http.StatusConflict, "SAME_MODEL_REVIEW_WARNING", "当前审稿角色与该稿件生成模型相同，无法形成跨模型对抗盲审。请为审稿角色绑定不同模型，或显式确认临时放行（waiveAdversarial）。")
+			return
+		}
+		api.store.SetReviewAdversarialWaiver(projectID, file.VersionID, input.WaiveAdversarial)
+		effectiveModel = modelSnapshot{Model: execModel}
+	}
+	review, created, err := api.store.startManuscriptReview(r.Context(), projectID, file, target, effectiveModel)
+	api.respond(w, r, projectID, review, created, err)
 }
 
 func (api manuscriptReviews) read(download bool) http.HandlerFunc {
@@ -154,11 +166,15 @@ func (api manuscriptReviews) retry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := r.PathValue("id")
-	review, saved, err := api.store.retryManuscriptReview(r.Context(), projectID, file, r.PathValue("reviewId"), input.RequestID, input.ExpectedRevision, api.reviewModel)
-	api.respond(w, projectID, review, saved, err)
+	effectiveModel := api.reviewModel
+	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleBlindReview); execModel != "" {
+		effectiveModel = modelSnapshot{Model: execModel}
+	}
+	review, saved, err := api.store.retryManuscriptReview(r.Context(), projectID, file, r.PathValue("reviewId"), input.RequestID, input.ExpectedRevision, effectiveModel)
+	api.respond(w, r, projectID, review, saved, err)
 }
 
-func (api manuscriptReviews) respond(w http.ResponseWriter, projectID string, review manuscriptReview, applied bool, err error) {
+func (api manuscriptReviews) respond(w http.ResponseWriter, r *http.Request, projectID string, review manuscriptReview, applied bool, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "稿件版本或评审记录不存在。")
@@ -167,7 +183,7 @@ func (api manuscriptReviews) respond(w http.ResponseWriter, projectID string, re
 	case err != nil:
 		writeTaskError(w, "queue manuscript review", err)
 	default:
-		if review.Status == taskQueued && api.model != nil {
+		if review.Status == taskQueued && (api.model != nil || api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleBlindReview)) {
 			api.store.kickTaskQueue(projectID, api.model)
 		}
 		status := http.StatusOK

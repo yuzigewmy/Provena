@@ -95,6 +95,11 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 	if perspectiveGuidance != "" {
 		prompt = manuscriptReviewPrompt + "\n\n" + perspectiveGuidance
 	}
+	if scope := execScopeFromContext(ctx); scope != nil {
+		genModel, _ := s.WorkspaceVersionGeneratorModel(ctx, projectID, file.VersionID)
+		scope.forbidModelID = genModel
+		scope.waiveAdversarial = s.HasReviewAdversarialWaiver(projectID, file.VersionID)
+	}
 	input := fmt.Sprintf("投稿目标：%q\n\n以下是本轮固定版本的稿件正文，每行开头为稿件行号。\n%s", task.Instruction, numberedManuscript(lines))
 	output, err := streamTaskMarkdown(ctx, model, prompt, input)
 	if err != nil {
@@ -110,10 +115,16 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 			review.Recommendation = "REVISE"
 		}
 	}
+	tickets := CompileRevisionTickets(task.TaskID, review.Findings)
+	_ = s.SaveRevisionTickets(projectID, task.TaskID, tickets)
+
 	var report strings.Builder
 	perspectiveLine := ""
 	if perspectiveLabel != "" {
 		perspectiveLine = fmt.Sprintf("- 审稿视角：%s\n", perspectiveLabel)
+	}
+	if scope := execScopeFromContext(ctx); scope != nil && scope.lastAdversarialStatus == "same_model_waived" {
+		perspectiveLine += "- 对抗审计：same_model_waived（已显式豁免同模型盲审限制）\n"
 	}
 	fmt.Fprintf(&report, "# 投稿模拟评审\n\n- 投稿目标：%s\n%s- 稿件 SHA-256：`%s`\n- 模拟评分：%d / 100\n- 模拟结论：%s\n\n## 总体判断\n\n%s\n\n## 修改建议\n\n",
 		task.Instruction, perspectiveLine, file.SHA256, *review.Score, reviewRecommendations[review.Recommendation], review.Summary)

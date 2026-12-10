@@ -16,6 +16,7 @@ import type {
   ModelDiscoverResult,
 } from './modelConnectionApi'
 import { errorMessage } from './projects'
+import { ExecutorRoutingConsole } from './ExecutorRoutingConsole'
 import './model-connection.css'
 
 type ConfigState = { kind: 'loading' } | { kind: 'ready'; status: ModelConnectionStatus } | { kind: 'error'; message: string }
@@ -270,6 +271,10 @@ function ConnectionDetails() {
   const visibleModels = onlyAvailable && availableModels.length > 0 ? availableModels : discoveredModels
 
   return <div className="model-connection-body">
+    <ExecutorRoutingConsole />
+    <details className="model-capability-catalog">
+      <summary>兼容单网关快速配置（自动同步至 CC-Switch 默认档案）</summary>
+      <div className="model-catalog-body">
     <p className="model-connection-note">
       填写接口地址与 API 密钥后，点击「仅拉取模型列表」或「拉取并测活（前 20 个）」即可获取可用模型，直接点选即可使用。
     </p>
@@ -438,6 +443,8 @@ function ConnectionDetails() {
       {result?.kind === 'error' && <p className="form-error" id={testErrorId} role="alert">{result.message}</p>}
     </> : <p className="model-connection-note" role="status">{t(locale, 'section.modelUnconfigured')}</p>)}
     {config.kind === 'ready' && config.status.catalog && <CapabilityCatalog catalog={config.status.catalog} />}
+      </div>
+    </details>
   </div>
 }
 

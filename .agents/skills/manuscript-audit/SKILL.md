@@ -2,38 +2,34 @@
 name: manuscript-audit
 description: >-
   Runs dual-track manuscript verification combining deterministic Python checks
-  with multi-perspective isolated blind reviews (methodology/stats,
-  literature/novelty, logic/narrative, red-team falsification) and closed-loop
-  finding rechecks. Use before submission or after major manuscript revisions.
+  (structure, citations, claim ledger, manuscript blackboard symbol/term/metric
+  drift, and unproved epistemic verbs) with four-perspective isolated blind
+  reviews and closed-loop finding rechecks.
 ---
 
 # 双轨稿件核验与多视角盲审工作流（Manuscript Audit）
 
-本 Skill 融合 Provena 的确定性检查（[paper_check.go](../../../internal/workbench/paper_check.go)）、独立模拟评审（[manuscript_review.md](../../../internal/workbench/prompts/manuscript_review.md)）与修订闭环复查（[finding_recheck.md](../../../internal/workbench/prompts/finding_recheck.md)），并升级为防刷分（Anti-Goodhart）的多视角隔离盲审。
+本 Skill 融合确定性封印校验脚本与多视角异构盲审，杜绝跨章节符号漂移、幻觉引文、虚高无证动词与刷分式空话。
 
-## 阶段一：确定性自动核验（先跑脚本，零模型幻觉）
-先执行本 Skill 内置的零依赖校验脚本：
+## 阶段一：确定性封印脚本核验（零模型幻觉）
+优先执行本 Skill 内置的零依赖 Python 校验脚本（出沙箱时宿主还将使用原版干净脚本二次独立重验）：
 ```bash
-python .agents/skills/manuscript-audit/scripts/check_manuscript.py <manuscript.md> --stage final [--ledger research/claim-ledger.md] [--bib references.bib]
+python .agents/skills/manuscript-audit/scripts/check_manuscript.py <manuscript.md> --stage final [--blackboard .provena/MANUSCRIPT_BLACKBOARD.json] [--ledger research/claim-ledger.md] [--bib references.bib]
 ```
 核查范围：
-- 必备章节识别（摘要 / 引言 / 方法或证据 / 结论 / 局限 / AI 使用披露）
-- 标题层级跳跃（`heading_level_jump`）
-- `待补` / `TODO` 残留定位
-- 图表题注重复编号（`duplicate_caption`）、编号跳号（`caption_sequence_gap`）与孤儿图表（`caption_unreferenced`）
-- 引用键匹配与未登记检测（支持 `[@key]`、`[cite:key]`、`\cite{key}`）
-- 绝对化过强断言提示（`overclaim_warning`）
-- 主张-证据账本状态统计与无证据 `已证` 项拦截
+- **章节与层级**：必备章节识别（摘要 / 引言 / 方法或证据 / 结论 / 局限 / AI 使用披露）、标题层级跳跃（`heading_level_jump`）与 `待补` / `TODO` 残留（`placeholder`）；
+- **图表闭环**：图表题注重复（`duplicate_caption`）、跳号（`caption_sequence_gap`）与正文未引用孤儿图表（`caption_unreferenced`）；
+- **引用键白名单**：核查 `[@key]`、`[cite:key]`、`\cite{key}` 是否全部在已核验清单登记（`citation_missing`）；
+- **全稿共享黑板一致性**：核查跨章节数学元组/符号混用（`blackboard_symbol_drift`，如前文锁 $G=(V,E)$ 后文写成 $G=(\mathcal{N},\mathcal{L})$）、锁定术语漂移（`blackboard_term_drift`）及核心实测数值漂移（`blackboard_metric_drift`）；
+- **证据等级动词与绝对化断言**：拦截无定理证明却对实证/实验使用 `prove / 证明了` 的虚高无证动词（`unproved_epistemic_verb`）及绝对化过强表述（`overclaim_warning`）；
+- **主张-证据账本**：拦截标记为 `已证 / verified` 却缺失支撑证据的条目（`claim_ledger_unverified`）。
 
-## 阶段二：多视角隔离盲审（防止单视角泛泛而谈与刷分）
-当需要深度同行评审时，按以下 4 个互不污染的视角分别独立审查（在 Provena 界面中可直接一键发起对应视角盲审，或在 Agent 中派发独立只读子代理）：
-1. **方法与统计视角**：检查对照公平性、样本量与偏差、数据泄露、指标口径与正文数字一致性。
-2. **文献与贡献视角**：检查关键流派遗漏、基线时效性、创新边界是否超出证据范围。
-3. **逻辑与叙事视角**：检查“问题 → 方法 → 证据 → 结论”断层、摘要与正文结论一致性、段落冗余。
-4. **红队证伪视角**：刻意寻找 3 个最可能导致拒稿的替代解释或反例，给出最小补救实验。
+## 阶段二：四视角隔离异构盲审（防同源盲区与防刷分）
+1. **方法与统计视角**：对照公平性、零模型基线、样本偏差、数据泄露与正文-表格数值一致性。
+2. **文献与贡献视角**：流派覆盖完整度、基线时效性、主张是否越出真实文献摘要与实验边界。
+3. **逻辑与反防御叙事视角**：“问题→机制→证据→结论”闭环、首段直击度、AI 套话残留。
+4. **红队证伪视角**：刻意寻找 3 个最可能导致拒稿的替代解释或反例，给出最小可复现补救实验。
 
-> **反刷分护栏（Anti-Goodhart）**：评审必须区分「证据硬伤（major）」与「表达润色（minor）」，严禁为了拉高模拟评分而把锋利、可检验的学术主张改写为四平八稳的空洞套话。
-
-## 阶段三：人类取舍与闭环复查（检查点）
-1. **汇总冲突由研究者拍板**：仅将 `major` 级问题和跨视角冲突呈现给研究者决定保留或修改。
-2. **逐条闭环复查**：修订保存新版后，按 `originalFinding` + 新版带行号摘录逐条复验，仅输出 `RESOLVED`（必含定位行号与原文摘录）、`OPEN` 或 `UNVERIFIABLE`。
+## 阶段三：强类型修订工单（RevisionTicket）与逐条闭环复查
+- 审稿意见按 `prose_only`（仅改文字，锁死主表数值）、`rerun_experiment`（须跑真实脚本补实验证据，严禁口头编数字）、`update_contract_ledger`（收缩主张边界并同步账本）分流处理；
+- 修订后按行号与原文摘录逐条复验，仅输出 `RESOLVED`、`OPEN` 或 `UNVERIFIABLE`。

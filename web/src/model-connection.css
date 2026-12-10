@@ -212,3 +212,122 @@
 .model-catalog-settings { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin-block-start: 0.375rem; font-size: 0.8125rem; }
 .model-catalog-settings > div { min-inline-size: 0; }
 .model-catalog-role-heading span, .model-catalog-body dt { color: var(--muted); font-size: 0.75rem; }
+
+/* ==========================================================================
+   CLI Executor & CC-Switch Role Routing Console
+   ========================================================================== */
+
+.executor-routing-console {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.executor-console-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.executor-runtime-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.executor-runtime-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-elevated);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.executor-lamp-dot {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 999px;
+  background: var(--warning);
+}
+
+.executor-runtime-lamp.is-ready .executor-lamp-dot {
+  background: var(--success);
+}
+
+.executor-source-tag {
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.executor-card-block {
+  display: grid;
+  gap: 0.6875rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+}
+
+.executor-profile-form {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.executor-mono-tag {
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 0.75rem;
+}
+
+.executor-routing-table {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.executor-routing-row {
+  display: grid;
+  grid-template-columns: minmax(min(100%, 15rem), 1.15fr) minmax(min(100%, 20rem), 2fr);
+  gap: 0.5rem 0.875rem;
+  align-items: center;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+@media (max-width: 760px) {
+  .executor-routing-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.executor-role-meta {
+  display: grid;
+  gap: 0.1875rem;
+  min-inline-size: 0;
+}
+
+.executor-role-meta strong {
+  font-size: 0.84375rem;
+  color: var(--ink);
+}
+
+.executor-role-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.4375rem;
+}
+

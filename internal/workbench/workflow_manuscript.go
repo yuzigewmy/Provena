@@ -51,6 +51,10 @@ func (s *Store) saveWorkflowManuscript(ctx context.Context, projectID, runID, ex
 		if err != nil {
 			return WorkspaceFile{}, err
 		}
+		if genModel := lookupExecutorRunModelQuery(ctx, tx, projectID, artifact.ArtifactID); genModel != "" {
+			_, _ = tx.ExecContext(ctx, `UPDATE workspace_versions SET generator_model = ? WHERE project_id = ? AND version_id = ?`,
+				genModel, projectID, file.VersionID)
+		}
 		return file, tx.Commit()
 	}
 	if err != nil {

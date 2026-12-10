@@ -152,6 +152,10 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
   const [perspectiveId, setPerspectiveId] = useState('general')
   const [pending, setPending] = useState<ReviewAction>()
   const [actionError, setActionError] = useState<{ action: ReviewAction; message: string }>()
+  const [sameModelPrompt, setSameModelPrompt] = useState<
+    | { kind: 'single'; target: string; message: string }
+    | { kind: 'batch'; rawTarget: string; message: string }
+  >()
   const [retryConflict, setRetryConflict] = useState<string>()
   const [applyingFinding, setApplyingFinding] = useState(false)
   const activePerspective = reviewPerspectives.find((item) => item.id === perspectiveId) ?? reviewPerspectives[0]
@@ -263,7 +267,7 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     setSelection({ id: reviewId, active })
   }
 
-  async function submitReview(input: { target: string } | { review: Review }) {
+  async function submitReview(input: { target: string; waiveAdversarial?: boolean } | { review: Review }) {
     if (mutation.current || !configured || applyingFinding || ('target' in input && dirty)) return
     const retry = 'review' in input ? input.review : undefined
     if (retry && (!canRetry(retry) || loadingDetail || detailError || retryConflict === retry.reviewId)) return
@@ -272,9 +276,10 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     mutation.current = controller
     setPending(action)
     setActionError(undefined)
+    setSameModelPrompt(undefined)
     try {
       let path = route
-      let body: { target: string } | { requestId: string; expectedRevision: number }
+      let body: { target: string; waiveAdversarial?: boolean } | { requestId: string; expectedRevision: number }
       if ('review' in input) {
         const { reviewId, revision } = input.review
         const previous = retryAttempt.current
@@ -296,6 +301,10 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       showReview(review.reviewId, isActive(review))
     } catch (error) {
       if (controller.signal.aborted) return
+      if (!retry && 'target' in input && error instanceof ProjectApiError && error.code === 'SAME_MODEL_REVIEW_WARNING') {
+        setSameModelPrompt({ kind: 'single', target: input.target, message: error.message })
+        return
+      }
       let message = errorMessage(error)
       if (retry && error instanceof ProjectApiError && error.status === 409) {
         retryAttempt.current = undefined
@@ -328,9 +337,9 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     void submitReview({ target: fullTarget })
   }
 
-  async function submitTriPerspectiveBlindReview() {
+  async function submitTriPerspectiveBlindReview(waiveAdversarial = false, overrideRawTarget?: string) {
     if (mutation.current || !configured || applyingFinding || dirty) return
-    const cleaned = target.trim().replace(/^\[(?:视角|Perspective):[^\]]+\]\s*/u, '')
+    const cleaned = (overrideRawTarget ?? target).trim().replace(/^\[(?:视角|Perspective):[^\]]+\]\s*/u, '')
     if (!cleaned || /\p{Cc}/u.test(cleaned)) {
       setActionError({ action: 'create', message: '请先输入投稿目标，再一键发起三视角独立盲审。' })
       return
@@ -344,13 +353,14 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     mutation.current = controller
     setPending('batch')
     setActionError(undefined)
+    setSameModelPrompt(undefined)
     try {
       const created: Review[] = []
       for (const itemTarget of targets) {
         const review = await request(route, (value): value is Review => isReview(value, sourceSha256), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target: itemTarget }),
+          body: JSON.stringify({ target: itemTarget, waiveAdversarial: waiveAdversarial || undefined }),
           signal: requestSignal(controller),
         })
         if (controller.signal.aborted) return
@@ -361,6 +371,10 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       if (created.length > 0) showReview(created[0].reviewId, isActive(created[0]))
     } catch (error) {
       if (controller.signal.aborted) return
+      if (error instanceof ProjectApiError && error.code === 'SAME_MODEL_REVIEW_WARNING') {
+        setSameModelPrompt({ kind: 'batch', rawTarget: cleaned, message: error.message })
+        return
+      }
       setActionError({ action: 'create', message: errorMessage(error) })
       if (error instanceof ProjectApiError && error.code === 'MODEL_UNAVAILABLE') setConfigured(false)
     } finally {
@@ -419,6 +433,32 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       {dirty && <p className="workspace-note">请先保存稿件修改，再提交评审。</p>}
       {configured === false && <p className="workspace-note">配置模型后可提交评审。</p>}
       {actionError?.action === 'create' && <p className="form-error" role="alert">{actionError.message}</p>}
+      {sameModelPrompt && (
+        <div className="workspace-cross-review" role="alert">
+          <p className="workspace-note">
+            <strong>同模型自我博弈盲区预警：</strong>{sameModelPrompt.message}
+          </p>
+          <div className="workspace-actions">
+            <button
+              type="button"
+              className="button outline"
+              disabled={!!pending}
+              onClick={() => {
+                if (sameModelPrompt.kind === 'single') {
+                  void submitReview({ target: sameModelPrompt.target, waiveAdversarial: true })
+                } else {
+                  void submitTriPerspectiveBlindReview(true, sameModelPrompt.rawTarget)
+                }
+              }}
+            >
+              确认临时放行本次同模型审稿（报告记录 same_model_waived）
+            </button>
+            <button type="button" className="button outline" onClick={() => setSameModelPrompt(undefined)}>
+              取消（前往模型连接切换异构审稿卡）
+            </button>
+          </div>
+        </div>
+      )}
     </form>
     {completedWithMajor.length >= 2 && (
       <div className="workspace-cross-review" aria-label="多视角 Major 问题汇总">

@@ -32,6 +32,7 @@ import type {
 import { WorkspaceArtifactBundleAdd } from './WorkspaceBundle'
 import type { BundleSelection } from './WorkspaceBundle'
 import type { FileRecord } from './workspace'
+import { WorkflowExecutionConsole } from './WorkflowExecutionConsole'
 import './workflow.css'
 
 const pollInterval = 1_000
@@ -766,6 +767,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               : snapshot && t(locale, 'panel.workflow.notStarted')}
         </p>
       </div>
+      <WorkflowExecutionConsole projectId={projectId} run={run} />
       {showLinkedRunDetail && <div className="workflow-run-detail" data-workflow-run-id={workflowRunLink.workflowRunId}>
         <RunDetail key={workflowRunLink.workflowRunId} projectId={projectId} runId={workflowRunLink.workflowRunId}
           workflowRunLink={workflowRunLink} onClose={onDismissWorkflowRun} renderSteps={renderRunSteps} />

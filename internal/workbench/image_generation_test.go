@@ -123,7 +123,7 @@ func TestImageGenerationKeepsRequestAndMaterialAcrossRestart(t *testing.T) {
 	request(handler, http.MethodPost, path, strings.TrimSuffix(redraw, "}")+`,"size":"1024x1024"}`, http.StatusBadRequest)
 
 	// Preserve the queued receipts in the previous schema before reopening.
-	if _, err := store.db.ExecContext(ctx, `DROP TABLE IF EXISTS project_review_defaults; DROP TABLE automatic_reviews; CREATE TABLE automatic_reviews (
+	if _, err := store.db.ExecContext(ctx, `DROP TABLE IF EXISTS executor_runs; DROP TABLE IF EXISTS executor_routing; ALTER TABLE workspace_versions DROP COLUMN generator_model; DROP TABLE IF EXISTS project_review_defaults; DROP TABLE automatic_reviews; CREATE TABLE automatic_reviews (
 		project_id TEXT NOT NULL,
 		task_id TEXT NOT NULL,
 		request_id TEXT NOT NULL,

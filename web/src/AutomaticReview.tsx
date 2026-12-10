@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { errorMessage, ProjectApiError, request } from './projects'
+import { downloadDocxTrackChangesDiff } from './executorApi'
 import { isReviewFinding } from './ReviewFindingEdit'
 import type { ReviewFinding } from './ReviewFindingEdit'
 
@@ -38,6 +39,7 @@ interface ReviewOptions {
   maxRounds: number
   targetScore: number
   criteria?: string
+  waiveAdversarial?: boolean
 }
 
 interface ReviewRound {
@@ -259,7 +261,33 @@ function ReviewForm({ id, dirty, configured, defaults, pending, error, onCreate 
   </form>
 }
 
-function ReviewRoundDetails({ round, route }: { round: ReviewRound; route: string }) {
+function ReviewRoundDetails({ round, route, projectId, sourceVersionId, reviewId }: {
+  round: ReviewRound
+  route: string
+  projectId: string
+  sourceVersionId: string
+  reviewId: string
+}) {
+  const [diffBusy, setDiffBusy] = useState(false)
+  const [diffError, setDiffError] = useState('')
+
+  async function exportDiffDocx() {
+    if (diffBusy) return
+    setDiffBusy(true)
+    setDiffError('')
+    try {
+      await downloadDocxTrackChangesDiff(projectId, {
+        beforeVersionId: sourceVersionId,
+        afterVersionId: round.versionId,
+        reviewId,
+      })
+    } catch (cause) {
+      setDiffError(errorMessage(cause))
+    } finally {
+      setDiffBusy(false)
+    }
+  }
+
   return <li className="workspace-preview">
     <strong>第 {round.number} 轮 · {round.score} / 10</strong>
     <p className="turn-content" dir="auto">{round.summary}</p>
@@ -268,7 +296,13 @@ function ReviewRoundDetails({ round, route }: { round: ReviewRound; route: strin
     </p>
     <div className="workspace-actions">
       <a className="button outline" download href={`${route}/rounds/${round.number}/manuscript`}>下载第 {round.number} 轮审稿稿件</a>
+      {round.versionId !== sourceVersionId && (
+        <button type="button" className="button outline" disabled={diffBusy} onClick={() => void exportDiffDocx()}>
+          {diffBusy ? '正在生成留痕 Word…' : '导出修订留痕 Word (.docx)'}
+        </button>
+      )}
     </div>
+    {diffError && <p className="form-error" role="alert">{diffError}</p>}
     {round.findings.length ? <details>
       <summary>审稿发现（{round.findings.length} 条）</summary>
       <ul className="workspace-history">
@@ -304,6 +338,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
   const [pollError, setPollError] = useState(false)
   const [pending, setPending] = useState<Action>()
   const [actionError, setActionError] = useState<{ action: Action; message: string }>()
+  const [waiverDraft, setWaiverDraft] = useState<{ options: ReviewOptions; message: string }>()
   const mutation = useRef<AbortController | null>(null)
   const attempts = useRef<Partial<Record<Action, Attempt>>>({})
   const selected = reviews.find((review) => review.reviewId === selection?.id)
@@ -417,6 +452,7 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
     mutation.current = controller
     setPending(action)
     setActionError(undefined)
+    setWaiverDraft(undefined)
     try {
       const review = await request(path, (value): value is AutoReview => isReview(value, sourceSha256, retry?.reviewId), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -429,6 +465,11 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
       return true
     } catch (error) {
       if (controller.signal.aborted) return false
+      if (!retry && !('reviewId' in input) && error instanceof ProjectApiError && error.code === 'SAME_MODEL_REVIEW_WARNING') {
+        delete attempts.current[action]
+        setWaiverDraft({ options: input, message: error.message })
+        return false
+      }
       if (error instanceof ProjectApiError && error.status === 409) {
         delete attempts.current[action]
         if (retry && error.code !== 'REVIEW_MODEL_CONNECTION_CHANGED') selectReview(retry)
@@ -446,6 +487,24 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
     <strong id={`${id}-heading`}>多轮审稿</strong>
     <ReviewForm id={id} dirty={dirty} configured={configured} defaults={defaults} pending={pending}
       error={actionError?.action === 'create' ? actionError.message : undefined} onCreate={submit} />
+    {waiverDraft && (
+      <div className="workspace-cross-review" role="alert">
+        <p className="workspace-note">
+          <strong>同模型盲审预警：</strong>{waiverDraft.message}
+        </p>
+        <div className="workspace-actions">
+          <button
+            type="button"
+            className="button outline"
+            disabled={!!pending}
+            onClick={() => void submit({ ...waiverDraft.options, waiveAdversarial: true })}
+          >
+            确认临时放行本次同模型多轮审稿（记录 same_model_waived）
+          </button>
+          <button type="button" className="button outline" onClick={() => setWaiverDraft(undefined)}>取消</button>
+        </div>
+      </div>
+    )}
     {reviews.length > 0 && <ul className="workspace-list" role="list" aria-label="此版本的多轮审稿记录">
       {reviews.map((review) => <li key={review.reviewId}>
         <button className="workspace-row" type="button" aria-pressed={selection?.id === review.reviewId} aria-controls={`${id}-detail`}
@@ -495,7 +554,8 @@ export function AutomaticReview({ projectId, versionId, sourceSha256, dirty }: {
             href={`${reviewPath(route, selected.reviewId)}/download`}>下载多轮审稿报告</a>}
         </div>}
         {!!selected.rounds?.length && <ol className="workspace-history" aria-label="已完成审稿轮次">
-          {selected.rounds.map((round) => <ReviewRoundDetails key={round.number} round={round} route={reviewPath(route, selected.reviewId)} />)}
+          {selected.rounds.map((round) => <ReviewRoundDetails key={round.number} round={round}
+            route={reviewPath(route, selected.reviewId)} projectId={projectId} sourceVersionId={versionId} reviewId={selected.reviewId} />)}
         </ol>}
         {selected.report && <details>
           <summary>查看多轮审稿报告</summary>

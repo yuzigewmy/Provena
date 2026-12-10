@@ -1,32 +1,33 @@
 ---
 name: lit-synthesis
 description: >-
-  Guides evidence-grounded literature review synthesis from verified sources
-  through theme clustering, critique matrix, and manuscript drafting. Use when
-  the user wants to organize papers, synthesize a literature review, or map
-  research gaps from verified citations.
+  Guides PaSa-style two-stage deep literature search (Crawler -> Selector),
+  three-library quorum citation discovery, and critique-matrix literature review
+  synthesis without citation hallucination or claim-abstract mismatch.
 ---
 
-# 文献综述与批判矩阵工作流（Literature Synthesis）
+# 两段式深搜与文献批判综述工作流（Literature Synthesis）
 
-本 Skill 沉淀 Provena 的 `literature-v1` 流程，并强化批判性卡片与跨流派对比，避免写成“谁做了什么”的流水账。
-
-## 前置检查（硬依赖）
-1. 先固定本轮已核验的文献列表（DOI、元数据、BibTeX 或工作区摘录）。
-2. 严禁引入清单之外的虚构引用；需要补充的文献流派必须显式标为 `待补` 并给出检索关键词。
+本 Skill 融合 `literature-v1` 批判综述流程与 `PaSa` 两阶段深搜范式，配合出沙箱三库 2/3 法定人数交叉验真与摘要-主张对齐门禁。
 
 ## 执行步骤
-1. **固定来源与批判维度**：抽取每篇文献的「核心问题 / 方法设定 / 数据与边界 / 主要结论 / 方法局限」，形成结构化对比表。
-2. **主题聚类与争议提炼（检查点）**：
-   - 按**研究问题、方法范式或核心争议**而非时间顺序划分主题；
-   - 提炼各流派之间的共识、分歧点以及尚未解决的具体研究缺口；
-   - **在此暂停，等待研究者确认主题结构与纳入文献范围**。
-3. **撰写综述稿件**：
-   - 使用一级标题写题名，二级标题组织各主题；
-   - 每个判断必须绑定 `[@ref-…]` 引用键，明确对比证据强弱与适用前提；
-   - 文末整理与正文完全一一对应的参考文献列表，并单列「局限与待补文献」。
-4. **确定性核验**：运行 [check_manuscript.py](../manuscript-audit/scripts/check_manuscript.py) 检查引用键一致性、标题层级与残留 `待补`。
-
-## 验收标准
-- 正文不存在未登记引用键；
-- 每个主题小节均包含至少 1 处方法/证据横向比较与局限评述，而非单篇摘要堆砌。
+1. **两阶段深搜（Crawler → Selector，当开放联网检索时）**：
+   - **阶段 A（广度扩展 Crawler）**：围绕研究契约的核心问题、方法流派与反例关键词开展多组检索，并顺着高相关论文的施引/被引链追踪最新进展；
+   - **阶段 B（契约相关性精筛 Selector）**：逐篇核读候选文献的真实标题、年份与摘要，剔除仅表面词重合的边缘文献；将筛选通过的新增文献按如下结构写入 `out/discovered-citations.json`（严禁凭记忆猜测 DOI）：
+     ```json
+     [
+       {
+         "doi": "10.1103/PhysRevLett.92.114102",
+         "title": "Exact paper title",
+         "claimContext": "正文中拟引用该文献支撑的具体论断原句"
+       }
+     ]
+     ```
+   - 出沙箱门禁将自动并发查询 **Crossref + OpenAlex + Semantic Scholar（含 arXiv）** 执行 2/3 交叉验真与**摘要-主张语义对齐**；未满 2 库命中或「真 DOI 错配假结论」将被直接打回。
+2. **结构化批判卡片**：基于 `.provena/verified-sources.json` 与已核验文献，按「核心问题 / 方法设定 / 数据规模与边界 / 核心结论 / 方法局限」建立对比矩阵。
+3. **按问题与方法流派聚类（检查点）**：
+   - 按**核心科学争议或方法演进范式**（严禁按年份罗列“某年谁做了什么”）划分二级标题；
+   - 明确提炼既有流派的方法盲区与本研究切入的精确缺口。
+4. **成稿与确定性核验**：
+   - 每个事实或流派判断必须绑定真实对应的引用键，且正文主张严格落在被引用文献真实摘要范围内；
+   - 运行 `.agents/skills/manuscript-audit/scripts/check_manuscript.py` 确保无未登记引用键、无跳级标题与虚高表述。
