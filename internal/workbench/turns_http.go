@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -29,6 +30,7 @@ type conversation struct {
 	modelOptions   []modelOption
 	workflowModels workflowModels
 	editModel      modelSnapshot
+	bridge         *ExecutorBridge
 }
 
 func (c conversation) register(mux *http.ServeMux) {
@@ -117,7 +119,15 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 		case errors.Is(generateErr, errInvalidTaskProposal):
 			event.Message = "任务建议的说明、范围或稿件版本无效。请核对后重新发送。"
 		default:
-			event.Message = "回复未完成。请检查模型连接，或重新发送。"
+			if c.bridge != nil && generateErr != nil {
+				detail := strings.TrimSpace(generateErr.Error())
+				if len(detail) > 220 {
+					detail = detail[:220] + "…"
+				}
+				event.Message = "回复未完成：" + detail
+			} else {
+				event.Message = "回复未完成。请检查模型连接，或重新发送。"
+			}
 		}
 	}
 	// A stopped turn already has a terminal event. The conditional write also
@@ -139,6 +149,14 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 }
 
 func (c conversation) generate(ctx context.Context, model *inference.Client, project Project, turn Turn) (turnProposal, error) {
+	// Locked decision #3: Right-hand AI Copilot defaults to built-in CLI read-only sandbox (SandboxReadOnly)
+	// with full project Read/Grep/Glob and WebSearch across ALL turn modes when CC-Switch is configured.
+	if c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, project.ProjectID, executor.RoleConversation) {
+		return c.generateWithCLIReadOnly(ctx, project, turn)
+	}
+	if model == nil {
+		return turnProposal{}, errModelUnavailable
+	}
 	model = model.WithBeforeDispatch(func(ctx context.Context) error {
 		return c.store.recordModelDispatch(ctx, project.ProjectID, "", turn.TurnID)
 	})
@@ -248,6 +266,61 @@ func (c conversation) generate(ctx context.Context, model *inference.Client, pro
 	return proposal, nil
 }
 
+func (c conversation) generateWithCLIReadOnly(ctx context.Context, project Project, turn Turn) (turnProposal, error) {
+	previous, err := c.store.listTurns(ctx, project.ProjectID, turn.ordinal, 6)
+	if err != nil {
+		return turnProposal{}, err
+	}
+	input, err := c.store.turnInput(ctx, turn)
+	if err != nil {
+		return turnProposal{}, err
+	}
+	var prompt strings.Builder
+	fmt.Fprintf(&prompt, "项目标题：%s（模板：%s）\n", project.Title, project.TemplateID)
+	if project.Goal != "" {
+		fmt.Fprintf(&prompt, "研究目标：%s\n", project.Goal)
+	}
+	for i := len(previous) - 1; i >= 0; i-- {
+		if previous[i].Status == "COMPLETED" {
+			fmt.Fprintf(&prompt, "\n[历史提问] %s\n[历史回答] %s\n", previous[i].Text, previous[i].Answer)
+		}
+	}
+	fmt.Fprintf(&prompt, "\n[当前问题] %s\n", input)
+
+	var bytesWritten int
+	emit := func(delta string) error {
+		bytesWritten += len(delta)
+		if bytesWritten > maxTurnOutputBytes {
+			return errors.New("conversation output exceeds 64 KiB")
+		}
+		return c.store.appendTurnEvent(ctx, turn.TurnID, &TurnEvent{Kind: "delta", Text: delta})
+	}
+
+	res, execErr := c.bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+		RunID:          turn.TurnID,
+		ProjectID:      project.ProjectID,
+		Role:           executor.RoleConversation,
+		AllowWebSearch: true,
+		Skills:         executor.SkillsForWorkflowStep(project.TemplateID, "", false, false),
+		SystemContract: strings.TrimSpace(conversationPrompt) + "\n\n当前为只读 Copilot 模式（SandboxReadOnly）：你可以自主 Read/Grep/Glob 查阅 materials/ 与 workspace/ 全项目文件及联网检索，但严禁改写工作区文件。",
+		UserPrompt:     prompt.String(),
+		Sandbox:        executor.SandboxReadOnly,
+		MaxOutputBytes: maxTurnOutputBytes,
+	}, nil)
+	if execErr != nil {
+		return turnProposal{}, execErr
+	}
+	if bytesWritten == 0 && strings.TrimSpace(res.Deliverable) != "" {
+		if err := emit(res.Deliverable); err != nil {
+			return turnProposal{}, err
+		}
+	}
+	if bytesWritten == 0 {
+		return turnProposal{}, errors.New("copilot returned empty reply")
+	}
+	return turnProposal{}, nil
+}
+
 func (c conversation) list(w http.ResponseWriter, r *http.Request) {
 	ctx, projectID := r.Context(), r.PathValue("id")
 	before, err := eventCursor(r.URL.Query().Get("before"))
@@ -274,12 +347,13 @@ func (c conversation) list(w http.ResponseWriter, r *http.Request) {
 		next = strconv.FormatInt(items[pageSize-1].ordinal, 10)
 		items = items[:pageSize]
 	}
+	modelReady := c.model != nil || (c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, projectID, executor.RoleConversation))
 	writeJSON(w, http.StatusOK, struct {
 		Items           []Turn        `json:"items"`
 		NextCursor      string        `json:"nextCursor,omitempty"`
 		ModelConfigured bool          `json:"modelConfigured"`
 		ModelOptions    []modelOption `json:"modelOptions,omitempty"`
-	}{items, next, c.model != nil, c.modelOptions})
+	}{items, next, modelReady, c.modelOptions})
 }
 
 func eventCursor(raw string) (int64, error) {

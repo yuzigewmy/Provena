@@ -64,6 +64,8 @@ var trackedMethodologyDocs = []struct {
 	{id: "paper-narrative", label: "论文叙事", path: "paper/narrative.md"},
 	{id: "chapter-table-plan", label: "章表计划", path: "paper/chapter-table-plan.md"},
 	{id: "rebuttal-faq", label: "审稿回复台账", path: rebuttalFaqPath},
+	{id: "manuscript-blackboard", label: "全稿共享一致性黑板", path: manuscriptBlackboardPath},
+	{id: "lessons-learned", label: "项目避坑与经验蒸馏台账", path: lessonsLearnedPath},
 }
 
 func isTableSeparatorCell(cell string) bool {

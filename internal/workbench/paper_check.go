@@ -789,6 +789,11 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		_ = tx.Rollback()
 	}
 	report := paperCheckDetailedWithEvidenceAndLedger(doc.Content, stage, validCiteKeys, links, ledger)
+	if bb, _, _, bbErr := s.loadProjectBlackboard(ctx, projectID); bbErr == nil {
+		if bbDiags := checkBlackboardDrift(doc.Content, bb, stage); len(bbDiags) > 0 {
+			report.Diagnostics = append(report.Diagnostics, bbDiags...)
+		}
+	}
 	report.SourceVersionID = file.VersionID
 	report.SourcePath = file.Path
 	writeJSON(w, http.StatusOK, report)

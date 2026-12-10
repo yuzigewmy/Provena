@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 	"research-agent/internal/literature"
 )
@@ -56,6 +57,7 @@ type HandlerConfig struct {
 	ModelHasAPIKey              bool
 	OnModelConfigUpdate         func(ModelConfigInput) (modelConnectionInfo, int, string, string)
 	OnModelDiscover             func(context.Context, ModelDiscoverInput) (ModelDiscoverResult, int, string, string)
+	ExecutorBridge              *ExecutorBridge
 	literature                  literatureSource
 }
 
@@ -92,12 +94,16 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 				ImageQuality: generationRole.quality, modelSnapshot: generationRole.modelSnapshot})
 		}
 	}
+	if config.ExecutorBridge != nil {
+		store.SetExecutorBridge(config.ExecutorBridge)
+		registerExecutorAPI(mux, store, config.ExecutorBridge)
+	}
 	registerModelConnection(mux, config, connectionOptions, flowModels)
 	registerComputeNode(mux, config.ComputeNode)
 	registerRemoteComparison(mux, store, config.ComputeNode)
-	conversation{store: store, model: config.Model, editModel: editModel, workflowModels: flowModels, modelOptions: conversationOptions}.register(mux)
-	projectDrafts{store: store, model: config.Model}.register(mux)
-	researchTasks{store: store, model: config.Model, editModel: editModel}.register(mux)
+	conversation{store: store, model: config.Model, editModel: editModel, workflowModels: flowModels, modelOptions: conversationOptions, bridge: config.ExecutorBridge}.register(mux)
+	projectDrafts{store: store, model: config.Model, bridge: config.ExecutorBridge}.register(mux)
+	researchTasks{store: store, model: config.Model, editModel: editModel, bridge: config.ExecutorBridge}.register(mux)
 	store.registerTaskQueue(mux)
 	store.registerNotifications(mux)
 	wp := webPush{
@@ -121,7 +127,7 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	latexBin := strings.TrimSpace(config.LatexBin)
 	docxRenderer := strings.TrimSpace(config.DocxRenderer)
 	scriptRuns{store: store, python: scriptPython}.register(mux)
-	workflows{store: store, model: config.Model, models: flowModels,
+	workflows{store: store, model: config.Model, models: flowModels, bridge: config.ExecutorBridge,
 		softwarePDFFont: softwarePDFFont, wordPython: wordPython}.register(mux)
 	store.registerMaterials(mux)
 	store.registerDocxPagination(mux, docxRenderer)
@@ -136,17 +142,17 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	mux.HandleFunc("/api/v1/workspace-storage", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("POST /api/v1/workspace-cache/clear", store.handleWorkspaceCacheClear)
 	mux.HandleFunc("/api/v1/workspace-cache/clear", methodNotAllowed("POST"))
-	registerWorkspaceComponents(mux, &store.componentCheckMu, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer)
+	registerWorkspaceComponents(mux, &store.componentCheckMu, webFS, wordPython, softwarePDFFont, latexBin, scriptPython, docxRenderer, config.ExecutorBridge)
 	store.registerWord(mux, wordPython)
 	store.registerLatex(mux, latexBin)
 	store.registerPaperCheck(mux)
 	store.registerSurveys(mux, resolveSurveyPython(config))
 	store.registerQuestionnaires(mux)
 	store.registerEngineeringPreview(mux)
-	manuscriptReviews{store: store, model: config.Model, editModel: editModel, reviewModel: reviewModel}.register(mux)
-	selectionEdits{store: store, model: config.Model, editModel: editModel}.register(mux)
+	manuscriptReviews{store: store, model: config.Model, editModel: editModel, reviewModel: reviewModel, bridge: config.ExecutorBridge}.register(mux)
+	selectionEdits{store: store, model: config.Model, editModel: editModel, bridge: config.ExecutorBridge}.register(mux)
 	store.registerEditHistory(mux)
-	findingRechecks{store: store, model: config.Model}.register(mux)
+	findingRechecks{store: store, model: config.Model, bridge: config.ExecutorBridge}.register(mux)
 	source := config.literature
 	if source == nil {
 		source = literature.New()
@@ -243,6 +249,11 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "研究题目须为 1 至 200 个字符，且不能包含空字符。")
 			return
 		}
+		input.Goal = strings.TrimSpace(input.Goal)
+		if len(input.Goal) > 4<<10 || strings.ContainsRune(input.Goal, 0) {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "研究目标最多 4 KiB，且不能包含空字符。")
+			return
+		}
 		if !validProjectTemplate(input.TemplateID) {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Unknown project template")
 			return
@@ -285,7 +296,8 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			input.ReviewOptions = &normalized
 		}
 
-		project, run, created, err := s.createProjectWithWorkflow(r.Context(), input, model != nil, models)
+		modelReady := model != nil || (s.ExecutorBridge() != nil && s.ExecutorBridge().HasConfiguredRoute(r.Context(), "", executor.RoleWorkflowExecute))
+		project, run, created, err := s.createProjectWithWorkflow(r.Context(), input, modelReady, models)
 		if errors.Is(err, errRequestConflict) {
 			writeError(w, http.StatusConflict, "REQUEST_ID_CONFLICT", errRequestConflict.Error())
 			return
@@ -299,8 +311,11 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			return
 		}
 		// A replay can return the stored run even when its original model connection is unavailable.
-		if run != nil && run.Status == taskQueued && model != nil &&
-			(run.modelConnection == "" || run.modelConnection == model.ConnectionFingerprint()) {
+		canKick := model != nil && (run != nil && (run.modelConnection == "" || run.modelConnection == model.ConnectionFingerprint()))
+		if !canKick && run != nil && s.ExecutorBridge() != nil && s.ExecutorBridge().HasConfiguredRoute(r.Context(), project.ProjectID, executor.RoleWorkflowExecute) {
+			canKick = true
+		}
+		if run != nil && run.Status == taskQueued && canKick {
 			s.kickTaskQueue(project.ProjectID, model)
 		}
 		resp := createProjectResponse{Project: project, WorkflowRun: run}

@@ -1,6 +1,15 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { t, useLocale } from './i18n'
+import './markdown-preview.css'
+
+const MarkdownAnswer = lazy(() => import('./MarkdownPreviewContent'))
+
+const STARTER_PROMPTS = [
+  '请帮我把当前课题拆解为 3 个可验证的核心研究问题与创新边界',
+  '帮我设计一份带零模型对照与消融实验的最小可行实验方案',
+  '帮我基于现有想法起草一份结构清晰的论文大纲与章表规划',
+] as const
 import { ConversationTasks } from './ConversationTasks'
 import { ConversationWorkflowProposal } from './ConversationWorkflowProposal'
 import { materialDownloadPath } from './materials'
@@ -475,7 +484,13 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
             </div>}
             <p className="turn-role">研究助手</p>
             {turn.model && <p className="turn-status">模型 <bdi>{turn.model}</bdi> · 推理档 <bdi>{turn.reasoningEffort || '默认'}</bdi></p>}
-            {turn.answer && <p className="turn-content" dir="auto">{turn.answer}</p>}
+            {turn.answer && (
+              <div className="turn-content" dir="auto">
+                <Suspense fallback={<p className="turn-content" dir="auto">{turn.answer}</p>}>
+                  <MarkdownAnswer content={turn.answer} projectId={projectId} />
+                </Suspense>
+              </div>
+            )}
             {turn.status === 'RUNNING' && <>
               <p className="turn-status" role="status">{connectionLost ? '连接中断，正在续接…' : '正在回复…'}</p>
               <div className="form-actions">
@@ -524,6 +539,24 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
       <ManuscriptQuotes selections={manuscriptSelections} onRemove={(selection) => onClearManuscriptSelections([selection])} />
       {configured && (
         <form className="create-form" onSubmit={send} aria-busy={sending}>
+          {turns.length === 0 && !draft && (
+            <div className="starter-prompts" role="group" aria-label="快速开场提示">
+              {STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  className="starter-prompt-chip"
+                  disabled={loading || sending}
+                  onClick={() => {
+                    updateDraft(item)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          )}
           {modelOptions.length > 1 && <div className="field">
             <label htmlFor="turn-model">对话模型</label>
             <select id="turn-model" value={selectedModelId ?? ''} disabled={loading || sending}

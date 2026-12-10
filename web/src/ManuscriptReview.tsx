@@ -152,6 +152,13 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
   const [perspectiveId, setPerspectiveId] = useState('general')
   const [pending, setPending] = useState<ReviewAction>()
   const [actionError, setActionError] = useState<{ action: ReviewAction; message: string }>()
+  const [sameModelWarn, setSameModelWarn] = useState<{
+    kind: 'single' | 'batch'
+    target: string
+    message: string
+    generatorModel: string
+    reviewerModel: string
+  }>()
   const [retryConflict, setRetryConflict] = useState<string>()
   const [applyingFinding, setApplyingFinding] = useState(false)
   const activePerspective = reviewPerspectives.find((item) => item.id === perspectiveId) ?? reviewPerspectives[0]
@@ -263,7 +270,7 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     setSelection({ id: reviewId, active })
   }
 
-  async function submitReview(input: { target: string } | { review: Review }) {
+  async function submitReview(input: { target: string; waiveAdversarial?: boolean } | { review: Review }) {
     if (mutation.current || !configured || applyingFinding || ('target' in input && dirty)) return
     const retry = 'review' in input ? input.review : undefined
     if (retry && (!canRetry(retry) || loadingDetail || detailError || retryConflict === retry.reviewId)) return
@@ -272,9 +279,10 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     mutation.current = controller
     setPending(action)
     setActionError(undefined)
+    setSameModelWarn(undefined)
     try {
       let path = route
-      let body: { target: string } | { requestId: string; expectedRevision: number }
+      let body: { target: string; waiveAdversarial?: boolean } | { requestId: string; expectedRevision: number }
       if ('review' in input) {
         const { reviewId, revision } = input.review
         const previous = retryAttempt.current
@@ -296,6 +304,16 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       showReview(review.reviewId, isActive(review))
     } catch (error) {
       if (controller.signal.aborted) return
+      if (!retry && 'target' in input && error instanceof ProjectApiError && error.status === 409 && error.code === 'SAME_MODEL_ADVERSARIAL_WARNING') {
+        setSameModelWarn({
+          kind: 'single',
+          target: input.target,
+          message: error.message,
+          generatorModel: String(error.details?.generatorModel ?? ''),
+          reviewerModel: String(error.details?.reviewerModel ?? ''),
+        })
+        return
+      }
       let message = errorMessage(error)
       if (retry && error instanceof ProjectApiError && error.status === 409) {
         retryAttempt.current = undefined
@@ -328,7 +346,7 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     void submitReview({ target: fullTarget })
   }
 
-  async function submitTriPerspectiveBlindReview() {
+  async function submitTriPerspectiveBlindReview(waiveAdversarial = false) {
     if (mutation.current || !configured || applyingFinding || dirty) return
     const cleaned = target.trim().replace(/^\[(?:视角|Perspective):[^\]]+\]\s*/u, '')
     if (!cleaned || /\p{Cc}/u.test(cleaned)) {
@@ -344,13 +362,14 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
     mutation.current = controller
     setPending('batch')
     setActionError(undefined)
+    setSameModelWarn(undefined)
     try {
       const created: Review[] = []
       for (const itemTarget of targets) {
         const review = await request(route, (value): value is Review => isReview(value, sourceSha256), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target: itemTarget }),
+          body: JSON.stringify({ target: itemTarget, ...(waiveAdversarial ? { waiveAdversarial: true } : {}) }),
           signal: requestSignal(controller),
         })
         if (controller.signal.aborted) return
@@ -361,6 +380,16 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       if (created.length > 0) showReview(created[0].reviewId, isActive(created[0]))
     } catch (error) {
       if (controller.signal.aborted) return
+      if (!waiveAdversarial && error instanceof ProjectApiError && error.status === 409 && error.code === 'SAME_MODEL_ADVERSARIAL_WARNING') {
+        setSameModelWarn({
+          kind: 'batch',
+          target: cleaned,
+          message: error.message,
+          generatorModel: String(error.details?.generatorModel ?? ''),
+          reviewerModel: String(error.details?.reviewerModel ?? ''),
+        })
+        return
+      }
       setActionError({ action: 'create', message: errorMessage(error) })
       if (error instanceof ProjectApiError && error.code === 'MODEL_UNAVAILABLE') setConfigured(false)
     } finally {
@@ -419,6 +448,42 @@ function VersionReviews({ route, projectId, sourceSha256, dirty, revisionActions
       {dirty && <p className="workspace-note">请先保存稿件修改，再提交评审。</p>}
       {configured === false && <p className="workspace-note">配置模型后可提交评审。</p>}
       {actionError?.action === 'create' && <p className="form-error" role="alert">{actionError.message}</p>}
+      {sameModelWarn && (
+        <div className="same-model-warning-box" role="alertdialog" aria-label="同模型盲审醒目告警">
+          <div className="same-model-warning-header">⚠ 同模型盲审偏差警告（SAME_MODEL_ADVERSARIAL_WARNING）</div>
+          <p style={{ margin: 0, fontSize: '0.82rem' }}>{sameModelWarn.message}</p>
+          <div className="same-model-warning-models">
+            <span>稿件生成模型：<code>{sameModelWarn.generatorModel || '未知'}</code></span>
+            <span>当前盲审模型：<code>{sameModelWarn.reviewerModel || '未知'}</code></span>
+          </div>
+          <p className="workspace-note" style={{ margin: 0 }}>
+            强烈建议前往右上角「模型连接 → CC-Switch 角色路由」为 <code>blind_review</code> 绑定异构模型。若您确认继续，本次审稿报告及审计日志将永久标注 <code>same_model_waived</code>。
+          </p>
+          <div className="same-model-warning-actions">
+            <button
+              type="button"
+              className="button primary ccswitch-mini-btn"
+              disabled={!!pending}
+              onClick={() => {
+                if (sameModelWarn.kind === 'batch') {
+                  void submitTriPerspectiveBlindReview(true)
+                } else {
+                  void submitReview({ target: sameModelWarn.target, waiveAdversarial: true })
+                }
+              }}
+            >
+              知晓风险，临时放行（标记 same_model_waived）
+            </button>
+            <button
+              type="button"
+              className="button outline ccswitch-mini-btn"
+              onClick={() => setSameModelWarn(undefined)}
+            >
+              取消，我去切换异构模型
+            </button>
+          </div>
+        </div>
+      )}
     </form>
     {completedWithMajor.length >= 2 && (
       <div className="workspace-cross-review" aria-label="多视角 Major 问题汇总">

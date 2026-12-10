@@ -397,7 +397,7 @@ select option {
   line-height: 1.5;
 }
 
-.field input,
+.field input:not([type='checkbox']):not([type='radio']),
 .field select,
 .field textarea,
 textarea {
@@ -419,28 +419,28 @@ textarea {
   background-position: right 0.75rem center;
   background-size: 0.9375rem 0.9375rem;
 }
-.field input::placeholder,
+.field input:not([type='checkbox']):not([type='radio'])::placeholder,
 textarea::placeholder {
   color: var(--muted);
   opacity: 1;
 }
-.field input:hover:not(:disabled):not([readonly]),
+.field input:not([type='checkbox']):not([type='radio']):hover:not(:disabled):not([readonly]),
 .field select:hover:not(:disabled),
 textarea:hover:not(:disabled):not([readonly]) {
   border-color: var(--primary-border);
 }
-.field input:focus,
+.field input:not([type='checkbox']):not([type='radio']):focus,
 .field select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--primary);
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 18%, transparent);
 }
-.field input[aria-invalid='true'],
+.field input:not([type='checkbox']):not([type='radio'])[aria-invalid='true'],
 .field select[aria-invalid='true'] {
   border-color: var(--error);
 }
-.field input[readonly],
+.field input:not([type='checkbox']):not([type='radio'])[readonly],
 .field select:disabled,
 textarea[readonly] {
   background-color: var(--bg-subtle);

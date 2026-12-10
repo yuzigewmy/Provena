@@ -12,15 +12,18 @@ import (
 // Work contains deposited Crossref metadata. Missing optional fields are
 // omitted from JSON. URL is the DOI resolver URL formed from the DOI.
 type Work struct {
-	DOI           string   `json:"doi"`
-	Title         string   `json:"title,omitempty"`
-	Journal       string   `json:"journal,omitempty"`
-	Year          int      `json:"year,omitempty"`
-	Language      string   `json:"language,omitempty"`
-	Authors       []string `json:"authors,omitempty"`
-	Abstract      string   `json:"abstract,omitempty"`
-	URL           string   `json:"url,omitempty"`
-	OpenAccessURL string   `json:"openAccessUrl,omitempty"`
+	DOI             string   `json:"doi"`
+	ArXivID         string   `json:"arxivId,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Journal         string   `json:"journal,omitempty"`
+	Year            int      `json:"year,omitempty"`
+	Language        string   `json:"language,omitempty"`
+	Authors         []string `json:"authors,omitempty"`
+	Abstract        string   `json:"abstract,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	OpenAccessURL   string   `json:"openAccessUrl,omitempty"`
+	IsPreprint      bool     `json:"isPreprint,omitempty"`
+	VerifiedSources []string `json:"verifiedSources,omitempty"`
 }
 
 const (

@@ -21,7 +21,7 @@ import (
 
 const (
 	workspaceDatabase      = "projects.sqlite3"
-	workspaceSchemaVersion = 72
+	workspaceSchemaVersion = 73
 	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
@@ -56,6 +56,7 @@ const (
 type createProjectInput struct {
 	RequestID       string                 `json:"requestId"`
 	Title           string                 `json:"title"`
+	Goal            string                 `json:"goal,omitempty"`
 	TemplateID      string                 `json:"templateId"`
 	StartMode       string                 `json:"startMode,omitempty"`
 	WorkflowOptions *workflowRequest       `json:"workflowOptions,omitempty"`
@@ -96,6 +97,23 @@ type Store struct {
 	detachedMu       sync.Mutex
 	detachedClosing  bool
 	detachedWG       sync.WaitGroup
+	execBridgeMu     sync.RWMutex
+	execBridge       *ExecutorBridge
+}
+
+// SetExecutorBridge attaches the v1.2 CLI executor & CC-Switch runtime bridge.
+func (s *Store) SetExecutorBridge(bridge *ExecutorBridge) {
+	s.execBridgeMu.Lock()
+	s.execBridge = bridge
+	s.execBridgeMu.Unlock()
+}
+
+// ExecutorBridge returns the attached v1.2 runtime bridge, or nil in legacy-only mode.
+func (s *Store) ExecutorBridge() *ExecutorBridge {
+	s.execBridgeMu.RLock()
+	b := s.execBridge
+	s.execBridgeMu.RUnlock()
+	return b
 }
 
 // Open creates the data directory if necessary and opens and migrates its database.
@@ -180,6 +198,9 @@ func (s *Store) Close() error {
 	s.tasks.close()
 	s.scripts.close()
 	s.closeWebPush()
+	if b := s.ExecutorBridge(); b != nil {
+		_ = b.Close()
+	}
 	return s.db.Close()
 }
 
@@ -564,6 +585,11 @@ func migrate(db *sql.DB, target int) error {
 			return err
 		}
 	}
+	if version < 73 && target >= 73 {
+		if err := migrateExecutorV73(tx); err != nil {
+			return err
+		}
+	}
 	if err := recoverDraftPlans(tx); err != nil {
 		return err
 	}
@@ -623,6 +649,9 @@ func projectCreateRequestFingerprint(req workflowRequest) (string, error) {
 	}
 	if len(req.StepModelIDs) == 0 {
 		req.StepModelIDs = nil
+	}
+	if len(req.TemplateParams) == 0 {
+		req.TemplateParams = nil
 	}
 	return projectCreateFingerprint(req)
 }
@@ -712,13 +741,13 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 	defer tx.Rollback()
 
 	project := Project{
-		ProjectID: rand.Text(), Title: input.Title, TemplateID: input.TemplateID,
+		ProjectID: rand.Text(), Title: input.Title, TemplateID: input.TemplateID, Goal: input.Goal,
 		Status: projectReady, Revision: 1, CreatedAt: time.Now().UTC().Format(createdAtLayout), DefaultTurnMode: defaultMode,
 	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO projects (project_id, title, created_title, template_id, status, revision, created_at, request_id, default_turn_mode)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING
-	`, project.ProjectID, project.Title, project.Title, project.TemplateID, project.Status, project.Revision, project.CreatedAt, input.RequestID, project.DefaultTurnMode)
+		INSERT INTO projects (project_id, title, created_title, template_id, goal, status, revision, created_at, request_id, default_turn_mode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING
+	`, project.ProjectID, project.Title, project.Title, project.TemplateID, project.Goal, project.Status, project.Revision, project.CreatedAt, input.RequestID, project.DefaultTurnMode)
 	if err != nil {
 		return Project{}, nil, false, err
 	}

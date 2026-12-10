@@ -333,3 +333,78 @@ func TestQuestionnaireRejectsCaseInsensitiveDuplicateIDs(t *testing.T) {
 		t.Fatal("expected normalizeQuestionnaire to reject q1 and Q1 as case-insensitive duplicates")
 	}
 }
+
+func TestMarketResearchQuestionnaireBridgeAndGoal(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+	handler := NewHandler(store, nil, HandlerConfig{})
+	request := func(method, path, body string, want int, out any) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), method, "http://127.0.0.1"+path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("%s %s status = %d, want %d (%s)", method, path, res.Code, want, res.Body.String())
+		}
+		if out != nil {
+			if err := json.Unmarshal(res.Body.Bytes(), out); err != nil {
+				t.Fatalf("decode %s %s: %v", method, path, err)
+			}
+		}
+	}
+
+	var project Project
+	request(http.MethodPost, projectsPath,
+		`{"requestId":"mr-bridge-1","title":"校园咖啡市场调研","goal":"评估大学生对校园自助咖啡机的支付意愿","templateId":"market_research"}`,
+		http.StatusCreated, &project)
+	if project.Goal != "评估大学生对校园自助咖啡机的支付意愿" {
+		t.Fatalf("project.Goal = %q, want persisted goal", project.Goal)
+	}
+
+	admin := projectsPath + "/" + project.ProjectID + "/questionnaire"
+	var draft, published questionnaireSnapshot
+	request(http.MethodGet, admin, "", http.StatusOK, &draft)
+	if draft.Title != "校园咖啡市场调研" {
+		t.Fatalf("expected market_research questionnaire title, got %q", draft.Title)
+	}
+	request(http.MethodPut, admin, `{
+		"expectedRevision": 0,
+		"title": "校园咖啡意愿问卷",
+		"intro": "约 1 分钟完成。",
+		"questions": [{"id":"q1","label":"每周饮用频次","type":"single","required":true,"options":["0次","1-3次","4次以上"]}]
+	}`, http.StatusOK, &draft)
+	request(http.MethodPost, admin+"/publish", fmt.Sprintf(`{"expectedRevision":%d}`, draft.Revision), http.StatusOK, &published)
+	if published.PublicID == "" {
+		t.Fatal("expected published questionnaire publicId for market_research")
+	}
+	var receipt questionnaireReceipt
+	request(http.MethodPost, "/api/v1/questionnaires/"+published.PublicID+"/responses",
+		`{"requestId":"mr-resp-1","answers":{"q1":"1-3次"}}`, http.StatusCreated, &receipt)
+	if receipt.ResponseID == "" {
+		t.Fatal("expected questionnaire response receipt")
+	}
+
+	// Verify templateParams sanitization and prompt context formatting.
+	cleaned, err := sanitizeWorkflowTemplateParams(map[string]string{
+		"目标调研人群":   " 一二线城市高校学生 ",
+		"预期有效样本量": "385",
+		"空字段":      "   ",
+	})
+	if err != nil || len(cleaned) != 2 || cleaned["目标调研人群"] != "一二线城市高校学生" {
+		t.Fatalf("unexpected sanitized templateParams: %+v, err=%v", cleaned, err)
+	}
+	ctxText := formatWorkflowTemplateParamsContext(`{"templateParams":{"目标调研人群":"一二线城市高校学生","预期有效样本量":"385"}}`)
+	if !strings.Contains(ctxText, "目标调研人群：一二线城市高校学生") || !strings.Contains(ctxText, "预期有效样本量：385") {
+		t.Fatalf("unexpected templateParams context: %q", ctxText)
+	}
+}

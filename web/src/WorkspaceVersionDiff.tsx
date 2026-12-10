@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { diffLines } from 'diff'
+import { downloadWordTrackChangesDiff } from './executorApi'
+import { errorMessage } from './projects'
 import type { Document } from './workspace'
 import './workspace-version-diff.css'
+import './executor-ui.css'
 
 function VersionChanges({ from, to }: { from: string; to: string }) {
   const changes = diffLines(from, to, { stripTrailingCr: true, timeout: 100, maxEditLength: 1_000 })
@@ -31,15 +34,52 @@ function VersionChanges({ from, to }: { from: string; to: string }) {
   </ol>
 }
 
-export function WorkspaceVersionDiff({ historical, current }: { historical: Document; current: Document }) {
+export function WorkspaceVersionDiff({ projectId, historical, current }: { projectId?: string; historical: Document; current: Document }) {
   const [open, setOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportMsg, setExportMsg] = useState('')
+  const [exportErr, setExportErr] = useState('')
+
+  async function handleExportDocxDiff() {
+    if (!projectId || exporting) return
+    setExporting(true)
+    setExportMsg('')
+    setExportErr('')
+    try {
+      const filename = await downloadWordTrackChangesDiff(projectId, {
+        oldVersionId: historical.versionId,
+        newVersionId: current.versionId,
+        title: current.path,
+      })
+      setExportMsg(`已导出 Word 修订模式对照稿：${filename}（含 <w:ins>/<w:del> 修订追踪与审稿批注）`)
+    } catch (cause) {
+      setExportErr(errorMessage(cause))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return <details className="workspace-diff" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>与当前保存版本对照</summary>
+    <summary>与当前保存版本对照（含 Word 修订模式导出）</summary>
     {open && <div className="workspace-diff-body">
-      <dl className="project-properties">
-        <div><dt>历史版本</dt><dd><code>{historical.versionId}</code></dd></div>
-        <div><dt>当前保存版本</dt><dd><code>{current.versionId}</code></dd></div>
-      </dl>
+      <div className="docx-diff-toolbar">
+        <dl className="project-properties" style={{ margin: 0 }}>
+          <div><dt>历史版本</dt><dd><code>{historical.versionId}</code></dd></div>
+          <div><dt>当前保存版本</dt><dd><code>{current.versionId}</code></dd></div>
+        </dl>
+        {projectId && (
+          <button
+            type="button"
+            className="button primary ccswitch-mini-btn"
+            disabled={exporting}
+            onClick={() => void handleExportDocxDiff()}
+          >
+            {exporting ? '正在生成 .docx…' : '导出 Word 修订稿 (.docx Track Changes)'}
+          </button>
+        )}
+      </div>
+      {exportMsg && <p className="model-config-saved" role="status">{exportMsg}</p>}
+      {exportErr && <p className="form-error" role="alert">{exportErr}</p>}
       <VersionChanges from={historical.content} to={current.content} />
     </div>}
   </details>
