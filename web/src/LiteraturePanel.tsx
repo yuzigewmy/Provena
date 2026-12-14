@@ -163,7 +163,9 @@ function ProjectLiterature({ projectId }: { projectId: string }) {
 
   return <section className="literature-panel" aria-labelledby={id}>
     <h4 id={id}>{t(locale, 'panel.literature')}</h4>
-    <p className="literature-note" id={`${id}-verify-note`}>核验仅确认 Crossref 中的 DOI 登记元数据。</p>
+    <p className="literature-note" id={`${id}-verify-note`}>
+      核对文献登记信息（仅确认 Crossref 中的 DOI 书目元数据）；正文引用句与论点依据需在稿件检查中另行复核并由作者确认。
+    </p>
     <form className="field" onSubmit={(event) => {
       event.preventDefault()
       void verify(doi.trim(), 'manual')
@@ -193,14 +195,16 @@ function ProjectLiterature({ projectId }: { projectId: string }) {
       : <p className="literature-note" role="status">没有匹配的记录，请更换检索词。</p>)}
     <section className="literature-library" aria-labelledby={`${id}-saved`}>
       <div className="literature-heading">
-        <h5 id={`${id}-saved`}>已核验文献</h5>
+        <h5 id={`${id}-saved`}>已登记书目文献</h5>
         <a className="button outline" href={bibliographyPath(projectId)} download>下载 BibTeX</a>
       </div>
       {citations.length > 0 && <ul className="literature-list" role="list">
         {citations.map((citation) => <li key={citation.doi}>
           <strong dir="auto">{workTitle(citation)}</strong>
           <WorkDetails work={citation} />
-          <p className="literature-note">核验日期 <time dateTime={citation.verifiedAt}>{dateFormat.format(new Date(citation.verifiedAt))}</time></p>
+          <p className="literature-note">
+            书目信息已登记（Crossref 元数据） · 核对日期 <time dateTime={citation.verifiedAt}>{dateFormat.format(new Date(citation.verifiedAt))}</time> · 正文引用需复核
+          </p>
         </li>)}
       </ul>}
       {loadingList && <p className="literature-note" role="status">正在加载文献…</p>}
