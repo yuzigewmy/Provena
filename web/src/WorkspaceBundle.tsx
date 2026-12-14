@@ -361,7 +361,7 @@ function AdvisorBundlePreset({
   }
 
   return (
-    <div id="advisor-bundle-preset" className="workspace-section-card" style={{ marginTop: '0.85rem' }}>
+    <div id="advisor-bundle-preset" className="advisor-preset-block">
       <h5 className="workspace-section-title">导师审阅包预设（固定主稿版本 · 默认排除未选原始资料）</h5>
       <p className="workspace-note">
         选定主稿后仅预选该固定版本，默认排除历史草稿、原始问卷数据表、原始 CSV、模型运行轨迹与未选附件。
@@ -371,7 +371,7 @@ function AdvisorBundlePreset({
         <p className="workspace-note" role="status">暂无已保存的 Markdown 稿件。请先在文本工作区保存主稿后再生成导师审阅包。</p>
       ) : (
         <>
-          <div className="field" style={{ marginTop: '0.5rem' }}>
+          <div className="field">
             <label htmlFor="advisor-main-version-select">选定主稿（固定版本）</label>
             <select
               id="advisor-main-version-select"
@@ -388,9 +388,9 @@ function AdvisorBundlePreset({
           </div>
 
           {optionalCandidates.length > 0 && (
-            <div style={{ marginTop: '0.6rem' }}>
-              <strong style={{ fontSize: '0.85rem' }}>可勾选关联图表与对比报告（默认不勾选）</strong>
-              <ul className="workspace-list" role="list" style={{ marginTop: '0.35rem' }}>
+            <div className="advisor-candidates-box">
+              <strong>可勾选关联图表与对比报告（默认不勾选）</strong>
+              <ul className="workspace-list" role="list">
                 {optionalCandidates.map((cand) => {
                   const key = workspaceBundleItemKey(cand)
                   const checked = extraKeys.includes(key)
@@ -401,7 +401,7 @@ function AdvisorBundlePreset({
                       : 'ZIP 清单候选项'
                   return (
                     <li key={key}>
-                      <label className="workflow-checkpoint" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <label className="workflow-checkpoint advisor-checkbox-row">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -420,7 +420,7 @@ function AdvisorBundlePreset({
             </div>
           )}
 
-          <label className="workflow-checkpoint" style={{ marginTop: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+          <label className="workflow-checkpoint advisor-checkbox-row">
             <input
               type="checkbox"
               checked={includeReviewSummary}
@@ -433,11 +433,11 @@ function AdvisorBundlePreset({
           {loadingPreview && <p className="workspace-note" role="status">正在核对固定版本与证据状态预览…</p>}
 
           {preview && (
-            <div className="execution-preview-card" role="region" aria-label="导师审阅包内容预览" style={{ marginTop: '0.65rem' }}>
+            <div className="execution-preview-card" role="region" aria-label="导师审阅包内容预览">
               <div className="workspace-note">
                 <strong>将打包文件（{preview.files.length} / {workspaceBundleLimit} 项 · 共 {sizeFormat.format(preview.totalBytes / (1024 * 1024))} MiB）：</strong>
               </div>
-              <ol className="workspace-list" style={{ marginTop: '0.35rem' }}>
+              <ol className="workspace-list">
                 {preview.files.map((f) => (
                   <li key={`${f.kind}:${f.versionId ?? f.materialId ?? f.artifactId}`}>
                     <span>
@@ -450,10 +450,10 @@ function AdvisorBundlePreset({
               </ol>
 
               {preview.warnings.length > 0 && (
-                <div className="workflow-bridge-banner warn" role="alert" style={{ marginTop: '0.55rem' }}>
+                <div className="workflow-bridge-banner warn" role="alert">
                   <div className="workflow-bridge-copy">
                     <strong>检出未决项或缺项（仅允许作为「中期讨论稿」导出）：</strong>
-                    <ul style={{ margin: '0.25rem 0 0 1.1rem', padding: 0 }}>
+                    <ul className="advisor-issue-list">
                       {preview.warnings.map((w, idx) => (
                         <li key={`${w.code}-${idx}`}>{w.message}</li>
                       ))}
@@ -463,15 +463,17 @@ function AdvisorBundlePreset({
               )}
 
               {includeReviewSummary && preview.reviewSummary && (
-                <div style={{ marginTop: '0.55rem', fontSize: '0.82rem' }}>
-                  <strong>manifest.json 未决项摘要预览：</strong>{' '}
-                  <span>
-                    已关联 {preview.reviewSummary.linkedCount} 项 · 已比对 {preview.reviewSummary.comparedCount} 项 ·
-                    不一致 {preview.reviewSummary.mismatchedCount} 项 · 待复核 {preview.reviewSummary.pendingReviewCount} 项 ·
-                    数据源更新 {preview.reviewSummary.sourceChangedCount} 项
-                  </span>
+                <div className="advisor-summary-box">
+                  <div>
+                    <strong>manifest.json 未决项摘要预览：</strong>{' '}
+                    <span>
+                      已关联 {preview.reviewSummary.linkedCount} 项 · 已比对 {preview.reviewSummary.comparedCount} 项 ·
+                      不一致 {preview.reviewSummary.mismatchedCount} 项 · 待复核 {preview.reviewSummary.pendingReviewCount} 项 ·
+                      数据源更新 {preview.reviewSummary.sourceChangedCount} 项
+                    </span>
+                  </div>
                   {preview.reviewSummary.issues.length > 0 && (
-                    <ul style={{ margin: '0.25rem 0 0 1.1rem', padding: 0 }}>
+                    <ul className="advisor-issue-list">
                       {preview.reviewSummary.issues.map((iss, i) => (
                         <li key={i}>
                           {iss.line ? `第 ${iss.line} 行 · ` : ''}
@@ -485,9 +487,9 @@ function AdvisorBundlePreset({
                 </div>
               )}
 
-              <p className="workspace-note" style={{ marginTop: '0.5rem' }}>{preview.disclosure}</p>
+              <p className="workspace-note">{preview.disclosure}</p>
 
-              <div className="field" style={{ marginTop: '0.55rem' }}>
+              <div className="field">
                 <label htmlFor="advisor-delivery-mode">交付用途声明</label>
                 <select
                   id="advisor-delivery-mode"
@@ -502,7 +504,7 @@ function AdvisorBundlePreset({
                 </select>
               </div>
 
-              <div className="workspace-actions" style={{ marginTop: '0.55rem' }}>
+              <div className="workspace-actions">
                 <button
                   type="button"
                   className="button primary"
@@ -516,8 +518,8 @@ function AdvisorBundlePreset({
             </div>
           )}
 
-          {notice && <p className="model-config-saved" role="status" style={{ marginTop: '0.45rem' }}>{notice}</p>}
-          {error && <p className="form-error" role="alert" style={{ marginTop: '0.45rem' }}>{error}</p>}
+          {notice && <p className="model-config-saved" role="status">{notice}</p>}
+          {error && <p className="form-error" role="alert">{error}</p>}
         </>
       )}
     </div>

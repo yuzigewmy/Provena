@@ -484,6 +484,29 @@
   font-size: 0.78rem;
 }
 
+.executor-compact-msg {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.blackboard-item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+}
+.blackboard-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.blackboard-input-sm { flex: 1 1 4.5rem; min-inline-size: 0; }
+.blackboard-input-md { flex: 1 1 6rem; min-inline-size: 0; }
+.blackboard-input-lg { flex: 2 1 8rem; min-inline-size: 0; }
+.ticket-detail-copy { font-size: 0.8125rem; }
+.ticket-quote-line { margin-block-end: 0.2rem; }
+.ticket-action-row { margin-block-start: 0.35rem; }
+.lessons-toolbar { align-items: center; }
+
 .executor-compact-panel {
   display: grid;
   gap: 0.5rem;

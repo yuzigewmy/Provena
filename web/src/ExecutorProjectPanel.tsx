@@ -310,8 +310,8 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
         </div>
       </div>
 
-      {hitlNotice && <p className="model-config-saved" role="status" style={{ margin: 0, fontSize: '0.78rem' }}>{hitlNotice}</p>}
-      {hitlError && <p className="form-error" role="alert" style={{ margin: 0, fontSize: '0.78rem' }}>{hitlError}</p>}
+      {hitlNotice && <p className="model-config-saved executor-compact-msg" role="status">{hitlNotice}</p>}
+      {hitlError && <p className="form-error executor-compact-msg" role="alert">{hitlError}</p>}
 
       {activeTab === 'trace' && (
         <div className="executor-drawer-body">
@@ -321,7 +321,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
 
       {activeTab === 'blackboard' && (
         <div className="executor-drawer-body">
-          <p className="model-connection-note" style={{ margin: 0 }}>
+          <p className="model-connection-note">
             每次分节写作与审修前自动投射到沙箱 <code>.provena/MANUSCRIPT_BLACKBOARD.json</code>，出沙箱后由 <code>check_manuscript.py --blackboard</code> 强制核对跨节漂移。
             {bbSha && <> 当前摘要：<code>{bbSha.slice(0, 12)}</code></>}
           </p>
@@ -330,7 +330,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             <div className="blackboard-card">
               <h5>数学符号表（notation_table）</h5>
               {bb.notation_table.map((item, i) => (
-                <div key={`${item.symbol}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.4rem' }}>
+                <div key={`${item.symbol}-${i}`} className="blackboard-item-row">
                   <span><code>{item.symbol}</code> — {item.meaning}</span>
                   <button
                     type="button"
@@ -345,9 +345,9 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
                   </button>
                 </div>
               ))}
-              <form onSubmit={handleAddSymbol} style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                <input style={{ flex: '1 1 4rem' }} value={newSymbol} onChange={(e) => setNewSymbol(e.target.value)} placeholder="符号如 Q" />
-                <input style={{ flex: '2 1 8rem' }} value={newMeaning} onChange={(e) => setNewMeaning(e.target.value)} placeholder="含义如模块度" />
+              <form onSubmit={handleAddSymbol} className="blackboard-add-form">
+                <input className="blackboard-input-sm" value={newSymbol} onChange={(e) => setNewSymbol(e.target.value)} placeholder="符号如 Q" />
+                <input className="blackboard-input-lg" value={newMeaning} onChange={(e) => setNewMeaning(e.target.value)} placeholder="含义如模块度" />
                 <button type="submit" className="button outline ccswitch-mini-btn" disabled={bbBusy}>+ 锁定</button>
               </form>
             </div>
@@ -355,7 +355,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             <div className="blackboard-card">
               <h5>锁定双语术语（locked_terms）</h5>
               {bb.locked_terms.map((item, i) => (
-                <div key={`${item.canonical}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.4rem' }}>
+                <div key={`${item.canonical}-${i}`} className="blackboard-item-row">
                   <span><strong>{item.canonical}</strong>{item.english ? ` (${item.english})` : ''}</span>
                   <button
                     type="button"
@@ -370,9 +370,9 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
                   </button>
                 </div>
               ))}
-              <form onSubmit={handleAddTerm} style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                <input style={{ flex: '1 1 6rem' }} value={newTerm} onChange={(e) => setNewTerm(e.target.value)} placeholder="规范中文术语" />
-                <input style={{ flex: '1 1 6rem' }} value={newTermEn} onChange={(e) => setNewTermEn(e.target.value)} placeholder="English (可选)" />
+              <form onSubmit={handleAddTerm} className="blackboard-add-form">
+                <input className="blackboard-input-md" value={newTerm} onChange={(e) => setNewTerm(e.target.value)} placeholder="规范中文术语" />
+                <input className="blackboard-input-md" value={newTermEn} onChange={(e) => setNewTermEn(e.target.value)} placeholder="English (可选)" />
                 <button type="submit" className="button outline ccswitch-mini-btn" disabled={bbBusy}>+ 锁定</button>
               </form>
             </div>
@@ -380,7 +380,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             <div className="blackboard-card">
               <h5>核心指标真值（canonical_metrics）</h5>
               {bb.canonical_metrics.map((item, i) => (
-                <div key={`${item.label}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.4rem' }}>
+                <div key={`${item.label}-${i}`} className="blackboard-item-row">
                   <span>{item.label}: <code>{item.value}{item.unit ? ` ${item.unit}` : ''}</code></span>
                   <button
                     type="button"
@@ -395,9 +395,9 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
                   </button>
                 </div>
               ))}
-              <form onSubmit={handleAddMetric} style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                <input style={{ flex: '1 1 6rem' }} value={newMetricLabel} onChange={(e) => setNewMetricLabel(e.target.value)} placeholder="指标名如 F1" />
-                <input style={{ flex: '1 1 5rem' }} value={newMetricVal} onChange={(e) => setNewMetricVal(e.target.value)} placeholder="真值如 0.842" />
+              <form onSubmit={handleAddMetric} className="blackboard-add-form">
+                <input className="blackboard-input-md" value={newMetricLabel} onChange={(e) => setNewMetricLabel(e.target.value)} placeholder="指标名如 F1" />
+                <input className="blackboard-input-sm" value={newMetricVal} onChange={(e) => setNewMetricVal(e.target.value)} placeholder="真值如 0.842" />
                 <button type="submit" className="button outline ccswitch-mini-btn" disabled={bbBusy}>+ 锁定</button>
               </form>
             </div>
@@ -408,7 +408,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
       {activeTab === 'tickets' && (
         <div className="executor-drawer-body">
           {tickets.length === 0 ? (
-            <p className="model-connection-note" style={{ margin: 0 }}>
+            <p className="model-connection-note">
               暂无编译工单。完成一次盲审或多轮审稿后，系统会自动将原始审稿意见归类为 <code>prose_only</code> / <code>rerun_experiment</code> / <code>update_contract_ledger</code>，防行文改稿捏造实验数据。
             </p>
           ) : (
@@ -428,13 +428,13 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
                       <span className="trace-pill">Line {tk.lineStart}</span>
                       <span className={`trace-pill ${statusCls}`}>{tk.recheckStatus}</span>
                     </div>
-                    <div style={{ fontSize: '0.8rem' }}>
-                      {tk.quote && <div className="model-connection-note" style={{ marginBottom: '0.2rem' }}>原文摘录：<code>{tk.quote}</code></div>}
+                    <div className="ticket-detail-copy">
+                      {tk.quote && <div className="model-connection-note ticket-quote-line">原文摘录：<code>{tk.quote}</code></div>}
                       <strong>问题：</strong>{tk.finding}<br />
                       <strong>建议：</strong>{tk.suggestion}
                     </div>
                     {onOpenResearchContext && (
-                      <div className="ccswitch-actions" style={{ marginTop: '0.35rem' }}>
+                      <div className="ccswitch-actions ticket-action-row">
                         {unlocatable ? (
                           <button
                             type="button"
@@ -515,7 +515,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
 
       {activeTab === 'lessons' && (
         <div className="executor-drawer-body">
-          <div className="ccswitch-actions" style={{ alignItems: 'center' }}>
+          <div className="ccswitch-actions lessons-toolbar">
             <span className="model-connection-note">晋升目标 Skill：</span>
             <select className="executor-compact-select" value={promoteSkill} onChange={(e) => setPromoteSkill(e.target.value)}>
               {(allowedSkills.length ? allowedSkills : ['section-drafting', 'academic-paper', 'lit-synthesis', 'manuscript-audit', 'publication-figure']).map((sk) => (
@@ -525,7 +525,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
           </div>
           {promoteMsg && <p className="model-config-saved" role="status">{promoteMsg}</p>}
           {lessons.length === 0 ? (
-            <p className="model-connection-note" style={{ margin: 0 }}>
+            <p className="model-connection-note">
               当本项目触发门禁热修（<code>--resume</code>）或复杂修复后，成功经验会自动沉淀到 <code>research/lessons-learned.md</code>（仅限当前项目生效），需经您人工审核后方可晋升到全局 Skill。
             </p>
           ) : (

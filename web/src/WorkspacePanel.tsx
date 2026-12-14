@@ -60,13 +60,46 @@ function fileBadgeLabel(path: string) {
   return 'TXT'
 }
 const editorFontSizeKey = 'research-agent.editor.font-size'
+const editorLayoutKey = 'research-agent.editor.layout'
 type EditorFontSize = 'sm' | 'md' | 'lg' | 'xl'
+type EditorLayoutMode = 'write' | 'split' | 'preview'
+type ManuscriptInspectorTab = 'evidence' | 'review' | 'delivery'
 const editorFontSizes: ReadonlyArray<readonly [EditorFontSize, string]> = [
   ['sm', '小'],
   ['md', '标准'],
   ['lg', '大'],
   ['xl', '特大'],
 ]
+const editorLayoutModes: ReadonlyArray<readonly [EditorLayoutMode, string]> = [
+  ['write', '编辑'],
+  ['split', '双栏预览'],
+  ['preview', '仅预览'],
+]
+
+function storedEditorLayout(): EditorLayoutMode {
+  try {
+    const val = localStorage.getItem(editorLayoutKey)
+    if (val === 'write' || val === 'split' || val === 'preview') return val
+  } catch {
+    // 忽略本地存储读取异常。
+  }
+  return 'write'
+}
+
+function rememberEditorLayout(mode: EditorLayoutMode) {
+  try {
+    localStorage.setItem(editorLayoutKey, mode)
+  } catch {
+    // 保留当前布局选择。
+  }
+}
+
+function inspectorTabForHash(hash: string): ManuscriptInspectorTab | undefined {
+  const id = hash.replace(/^#/, '')
+  if (id === 'advisor-bundle-preset' || id === 'workspace-bundle') return 'delivery'
+  if (id === 'manuscript-evidence-anchor' || id === 'manuscript-check-anchor') return 'evidence'
+  return undefined
+}
 
 function storedEditorFontSize(): EditorFontSize {
   try {
@@ -461,6 +494,15 @@ function ProjectWorkspace({
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [editorFontSize, setEditorFontSize] = useState<EditorFontSize>(storedEditorFontSize)
+  const [editorLayout, setEditorLayout] = useState<EditorLayoutMode>(storedEditorLayout)
+  const [fileBrowserOpen, setFileBrowserOpen] = useState(true)
+  const [inspectorTab, setInspectorTab] = useState<ManuscriptInspectorTab>(() => {
+    if (typeof window !== 'undefined') {
+      const fromHash = inspectorTabForHash(window.location.hash)
+      if (fromHash) return fromHash
+    }
+    return manuscriptIntake ? 'review' : 'evidence'
+  })
   const [jumpedLine, setJumpedLine] = useState<number>()
   const [editPrefill, setEditPrefill] = useState<{ text: string; seq: number }>()
   const [reviewNotice, setReviewNotice] = useState('')
@@ -521,6 +563,15 @@ function ProjectWorkspace({
   }, [])
   useEffect(() => { if (currentPath !== undefined) editor.current?.focus() }, [currentPath])
   useEffect(() => { if (destination) discardPrompt.current?.focus() }, [destination])
+  useEffect(() => {
+    function syncInspectorFromHash() {
+      const targetTab = inspectorTabForHash(window.location.hash)
+      if (targetTab) setInspectorTab(targetTab)
+    }
+    syncInspectorFromHash()
+    window.addEventListener('hashchange', syncInspectorFromHash)
+    return () => window.removeEventListener('hashchange', syncInspectorFromHash)
+  }, [])
 
   function loadDocument(next: Document) {
     setDocument(next)
@@ -528,6 +579,7 @@ function ProjectWorkspace({
     setSelection(undefined)
     setConflict(false)
     setJumpedLine(undefined)
+    setFileBrowserOpen(false)
     saveLastEditPosition(projectId, { path: next.path, versionId: next.versionId })
     setReviewNotice('')
   }
@@ -558,6 +610,11 @@ function ProjectWorkspace({
   function changeEditorFontSize(next: EditorFontSize) {
     setEditorFontSize(next)
     rememberEditorFontSize(next)
+  }
+
+  function changeEditorLayout(next: EditorLayoutMode) {
+    setEditorLayout(next)
+    rememberEditorLayout(next)
   }
 
   function jumpToLine(lineNumber: number) {
@@ -704,7 +761,8 @@ function ProjectWorkspace({
             }
           }
         } else if (target.openReviewOnly) {
-          setReviewNotice('该工单缺少唯一版本定位，请在下方「评审与多轮审稿」或「版本历史」中人工核对原评审记录。')
+          setInspectorTab('review')
+          setReviewNotice('该工单缺少唯一版本定位，请在下方「审稿与局部修订」或「版本历史」中人工核对原评审记录。')
         }
         return
       }
@@ -713,6 +771,11 @@ function ProjectWorkspace({
       const latestDoc = await readText(projectId, targetDoc.path, signal)
       if (controller.signal.aborted) return
       loadDocument(latestDoc)
+      if (target.sourceLinkId) {
+        setInspectorTab('evidence')
+      } else if (target.editInstruction || target.openReviewOnly || target.finding) {
+        setInspectorTab('review')
+      }
       if (targetDoc.versionId !== latestDoc.versionId) {
         // Target is an older historical version: open VersionHistory strictly read-only without guessing shifted line numbers.
         setHistory(true)
@@ -842,6 +905,7 @@ function ProjectWorkspace({
         setHistory(false)
         setHistoryVersion(undefined)
         setHistoryFinding(undefined)
+        setFileBrowserOpen(true)
       }
       page.retry()
     } catch (cause) {
@@ -858,25 +922,38 @@ function ProjectWorkspace({
         <div className="workspace-title-group">
           <h4 id={id}>{t(locale, 'panel.textWorkspace')}</h4>
           <span className="workspace-count-badge">{paths.length} 份文件</span>
+          {document && <span className="badge badge-primary"><bdi>{document.path}</bdi></span>}
         </div>
         <div className="workspace-actions">
+          {document && (
+            <button
+              className="button outline"
+              type="button"
+              aria-expanded={fileBrowserOpen}
+              onClick={() => setFileBrowserOpen((open) => !open)}
+            >
+              {fileBrowserOpen ? '收起文件列表' : `切换文件 (${paths.length})`}
+            </button>
+          )}
           {isEngineering && onOpenEngineeringPreview && (
             <button className="button primary" type="button" onClick={onOpenEngineeringPreview}>
               前往工程隔离预览 →
             </button>
           )}
           <input ref={manuscriptInput} type="file" accept=".md,.markdown,.docx,.dotx,.pdf" hidden onChange={importManuscript} />
-          <button className={isEngineering ? 'button outline' : 'button primary'} type="button" disabled={locked} aria-describedby={`${id}-import-hint`}
+          <button className={isEngineering || document ? 'button outline' : 'button primary'} type="button" disabled={locked} aria-describedby={`${id}-import-hint`}
             onClick={() => manuscriptInput.current?.click()}>{manuscriptIntake ? '导入审稿稿件' : '导入稿件'}</button>
           <button className="button outline" type="button" aria-expanded={creating} aria-controls={`${id}-create`}
             onClick={() => {
               if (creating && destination?.kind === 'create') setDestination(undefined)
-              setCreating(!creating)
+              const nextCreating = !creating
+              setCreating(nextCreating)
+              if (nextCreating) setFileBrowserOpen(true)
             }} disabled={locked}>{creating ? '取消新建' : (isEngineering ? '新建工程文件' : '新建文件')}</button>
         </div>
       </div>
       {manuscriptIntake && paths.length === 0 && (
-        <div className="workflow-bridge-banner" role="region" aria-label="多轮审稿上手引导" style={{ marginBlockStart: '0.5rem' }}>
+        <div className="workflow-bridge-banner" role="region" aria-label="多轮审稿上手引导">
           <div className="workflow-bridge-copy">
             <strong>多轮审稿两步走</strong>
             <span className="workflow-note">
@@ -886,7 +963,7 @@ function ProjectWorkspace({
         </div>
       )}
       {isEngineering && paths.length === 0 && (
-        <div className="workflow-bridge-banner" role="region" aria-label="工程项目上手引导" style={{ marginBlockStart: '0.5rem' }}>
+        <div className="workflow-bridge-banner" role="region" aria-label="工程项目上手引导">
           <div className="workflow-bridge-copy">
             <strong>工程项目两步走</strong>
             <span className="workflow-note">
@@ -895,86 +972,88 @@ function ProjectWorkspace({
           </div>
         </div>
       )}
-      <p id={`${id}-import-hint`} className="workspace-note">
-        支持导入 Word（.docx/.dotx，保留标题、表格、LaTeX 公式并提取插图）、PDF（.pdf）与 Markdown（.md/.markdown），单篇正文与审稿上限 5 MiB。
-      </p>
-      <div id={`${id}-create`} className="workspace-create-box" hidden={!creating}>
-        {creating && <form className="field" onSubmit={create}>
-          <label htmlFor={`${id}-template`}>文件模板</label>
-          <select id={`${id}-template`} value={template?.id ?? ''} disabled={locked}
-            onChange={(event) => selectTemplate(event.currentTarget.value)}>
-            <option value="">空白文件</option>
-            {availableTemplates.map(({ id: templateId, label }) => <option key={templateId} value={templateId}>{label}</option>)}
-          </select>
-          {template && <details>
-            <summary>预览模板初稿</summary>
-            <pre className="workspace-text" tabIndex={0} aria-label="模板初稿">{template.content}</pre>
-          </details>}
-          <label htmlFor={`${id}-name`}>文件路径</label>
-          <div className="workspace-create-row">
-            <input id={`${id}-name`} value={name} required autoFocus autoComplete="off" spellCheck={false}
-              placeholder={isEngineering ? '例如 index.html 或 styles.css' : '例如 paper/main.md'}
-              readOnly={locked} aria-describedby={`${id}-path-hint`} onChange={(event) => {
-                setName(event.target.value)
-                if (destination?.kind === 'create') setDestination(undefined)
-              }} />
-            <button className="button primary" type="submit" disabled={locked || !name.trim()}>创建文本文件</button>
-          </div>
-          <p id={`${id}-path-hint`} className="workspace-note">
-            {isEngineering ? '输入项目内的相对路径，例如 index.html、styles.css 或 app.js。' : '输入项目内的相对路径，例如 paper/main.md。'}
-          </p>
-        </form>}
-      </div>
-      <form className="workspace-filter-bar" onSubmit={(event) => {
-        event.preventDefault()
-        page.filter({ search: searchInput.trim(), kind: page.kind })
-      }}>
-        <select id={`${id}-file-kind`} aria-label="文件类型" className="workspace-filter-select" value={page.kind ?? ''} onChange={event => {
-          const kind = event.currentTarget.value as WorkspaceFileKind | ''
-          page.filter({ search: page.search, kind: kind || undefined })
+      <div hidden={document !== undefined && !fileBrowserOpen && !creating}>
+        <p id={`${id}-import-hint`} className="workspace-note">
+          支持导入 Word（.docx/.dotx，保留标题、表格、LaTeX 公式并提取插图）、PDF（.pdf）与 Markdown（.md/.markdown），单篇正文与审稿上限 5 MiB。
+        </p>
+        <div id={`${id}-create`} className="workspace-create-box" hidden={!creating}>
+          {creating && <form className="field" onSubmit={create}>
+            <label htmlFor={`${id}-template`}>文件模板</label>
+            <select id={`${id}-template`} value={template?.id ?? ''} disabled={locked}
+              onChange={(event) => selectTemplate(event.currentTarget.value)}>
+              <option value="">空白文件</option>
+              {availableTemplates.map(({ id: templateId, label }) => <option key={templateId} value={templateId}>{label}</option>)}
+            </select>
+            {template && <details>
+              <summary>预览模板初稿</summary>
+              <pre className="workspace-text" tabIndex={0} aria-label="模板初稿">{template.content}</pre>
+            </details>}
+            <label htmlFor={`${id}-name`}>文件路径</label>
+            <div className="workspace-create-row">
+              <input id={`${id}-name`} value={name} required autoFocus autoComplete="off" spellCheck={false}
+                placeholder={isEngineering ? '例如 index.html 或 styles.css' : '例如 paper/main.md'}
+                readOnly={locked} aria-describedby={`${id}-path-hint`} onChange={(event) => {
+                  setName(event.target.value)
+                  if (destination?.kind === 'create') setDestination(undefined)
+                }} />
+              <button className="button primary" type="submit" disabled={locked || !name.trim()}>创建文本文件</button>
+            </div>
+            <p id={`${id}-path-hint`} className="workspace-note">
+              {isEngineering ? '输入项目内的相对路径，例如 index.html、styles.css 或 app.js。' : '输入项目内的相对路径，例如 paper/main.md。'}
+            </p>
+          </form>}
+        </div>
+        <form className="workspace-filter-bar" onSubmit={(event) => {
+          event.preventDefault()
+          page.filter({ search: searchInput.trim(), kind: page.kind })
         }}>
-          <option value="">全部类型</option>
-          {Object.entries(fileKindLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
-        </select>
-        <input id={`${id}-search`} aria-label="搜索文件路径" ref={searchField} type="search" value={searchInput} maxLength={512}
-          placeholder="搜索文件路径…" onChange={event => setSearchInput(event.currentTarget.value)} />
-        <button className="button outline" type="submit">搜索</button>
-        {page.search && <button className="button outline" type="button" onClick={() => {
-          setSearchInput('')
-          page.filter({ search: '', kind: page.kind })
-          searchField.current?.focus()
-        }}>清除</button>}
-      </form>
-      {paths.length > 0 && <ul className="workspace-list" role="list" aria-label="工作区文件">
-        {paths.map((path) => (
-          <li key={path} className={`workspace-file-item${currentPath === path ? ' active' : ''}`}>
-            <button className="workspace-row" type="button" aria-current={currentPath === path ? 'true' : undefined}
-              disabled={locked} onClick={() => requestDestination({ kind: 'open', path })}>
-              <span className="workspace-file-path">
-                <span className="workspace-file-ext">{fileBadgeLabel(path)}</span>
-                <bdi>{path}</bdi>
-              </span>
-            </button>
-            {confirmDeletePath === path ? (
-              <div className="workspace-file-delete-confirm">
-                <button className="button outline workspace-delete-btn danger" type="button" disabled={locked}
-                  onClick={() => void removeFile(path)}>确认删除</button>
+          <select id={`${id}-file-kind`} aria-label="文件类型" className="workspace-filter-select" value={page.kind ?? ''} onChange={event => {
+            const kind = event.currentTarget.value as WorkspaceFileKind | ''
+            page.filter({ search: page.search, kind: kind || undefined })
+          }}>
+            <option value="">全部类型</option>
+            {Object.entries(fileKindLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+          </select>
+          <input id={`${id}-search`} aria-label="搜索文件路径" ref={searchField} type="search" value={searchInput} maxLength={512}
+            placeholder="搜索文件路径…" onChange={event => setSearchInput(event.currentTarget.value)} />
+          <button className="button outline" type="submit">搜索</button>
+          {page.search && <button className="button outline" type="button" onClick={() => {
+            setSearchInput('')
+            page.filter({ search: '', kind: page.kind })
+            searchField.current?.focus()
+          }}>清除</button>}
+        </form>
+        {paths.length > 0 && <ul className="workspace-list" role="list" aria-label="工作区文件">
+          {paths.map((path) => (
+            <li key={path} className={`workspace-file-item${currentPath === path ? ' active' : ''}`}>
+              <button className="workspace-row" type="button" aria-current={currentPath === path ? 'true' : undefined}
+                disabled={locked} onClick={() => requestDestination({ kind: 'open', path })}>
+                <span className="workspace-file-path">
+                  <span className="workspace-file-ext">{fileBadgeLabel(path)}</span>
+                  <bdi>{path}</bdi>
+                </span>
+              </button>
+              {confirmDeletePath === path ? (
+                <div className="workspace-file-delete-confirm">
+                  <button className="button outline workspace-delete-btn danger" type="button" disabled={locked}
+                    onClick={() => void removeFile(path)}>确认删除</button>
+                  <button className="button outline workspace-delete-btn" type="button" disabled={locked}
+                    onClick={() => setConfirmDeletePath(undefined)}>取消</button>
+                </div>
+              ) : (
                 <button className="button outline workspace-delete-btn" type="button" disabled={locked}
-                  onClick={() => setConfirmDeletePath(undefined)}>取消</button>
-              </div>
-            ) : (
-              <button className="button outline workspace-delete-btn" type="button" disabled={locked}
-                aria-label={`删除文件 ${path}`} onClick={() => setConfirmDeletePath(path)}>删除</button>
-            )}
-          </li>
-        ))}
-      </ul>}
-      <PageControls page={page} label="文件" />
-      {!page.loading && !page.error && !paths.length && <p className="workspace-empty-state" role="status">
-        {page.kind ? '当前筛选条件下没有文件。'
-          : page.search ? '没有匹配的文件路径。'
-            : manuscriptIntake ? '暂无稿件，点击右上角「导入审稿稿件」或「新建文件」开始。' : '暂无文本文件，可导入稿件或新建文件开始编辑。'}
-      </p>}
+                  aria-label={`删除文件 ${path}`} onClick={() => setConfirmDeletePath(path)}>删除</button>
+              )}
+            </li>
+          ))}
+        </ul>}
+        <PageControls page={page} label="文件" />
+        {!page.loading && !page.error && !paths.length && <p className="workspace-empty-state" role="status">
+          {page.kind ? '当前筛选条件下没有文件。'
+            : page.search ? '没有匹配的文件路径。'
+              : manuscriptIntake ? '暂无稿件，点击右上角「导入审稿稿件」或「新建文件」开始。' : '暂无文本文件，可导入稿件或新建文件开始编辑。'}
+        </p>}
+      </div>
     </div>
     {destination && <div className="workspace-discard" ref={discardPrompt} tabIndex={-1}
       role="group" aria-label="处理未保存的修改">
@@ -1006,29 +1085,63 @@ function ProjectWorkspace({
               {jumpedLine !== undefined && ` · 第 ${jumpedLine} 行`}
             </span>
           </div>
-          <div className="workspace-zoom-group" role="group" aria-label="编辑器字号">
-            {editorFontSizes.map(([sizeKey, label]) => (
-              <button key={sizeKey} className="button outline workspace-zoom-btn" type="button"
-                aria-pressed={editorFontSize === sizeKey}
-                onClick={() => changeEditorFontSize(sizeKey)}>
-                {label}
-              </button>
-            ))}
+          <div className="workspace-editor-controls">
+            {isMarkdown && (
+              <div className="workspace-view-modes" role="group" aria-label="编辑与预览视图">
+                {editorLayoutModes.map(([modeKey, modeLabel]) => (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    className="workspace-view-mode-btn"
+                    aria-pressed={editorLayout === modeKey}
+                    onClick={() => changeEditorLayout(modeKey)}
+                  >
+                    {modeLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="workspace-zoom-group" role="group" aria-label="编辑器字号">
+              {editorFontSizes.map(([sizeKey, label]) => (
+                <button key={sizeKey} className="button outline workspace-zoom-btn" type="button"
+                  aria-pressed={editorFontSize === sizeKey}
+                  onClick={() => changeEditorFontSize(sizeKey)}>
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-        <textarea className="workspace-text workspace-editor-textarea" data-font-size={editorFontSize} id={`${id}-text`} ref={editor} rows={12} dir="auto" spellCheck={false}
-          value={draft} readOnly={locked}
-          onSelect={(event) => scheduleSelectText(event.currentTarget)}
-          onKeyUp={(event) => scheduleSelectText(event.currentTarget)}
-          onMouseUp={(event) => scheduleSelectText(event.currentTarget)}
-          onChange={(event) => {
-            if (selectionRafRef.current !== null) {
-              window.cancelAnimationFrame(selectionRafRef.current)
-              selectionRafRef.current = null
-            }
-            setDraft(event.currentTarget.value)
-            setSelection((prev) => (prev === undefined ? prev : undefined))
-          }} />
+        <div className="workspace-editor-surface" data-layout={isMarkdown ? editorLayout : 'write'}>
+          <textarea
+            className="workspace-text workspace-editor-textarea"
+            hidden={isMarkdown && editorLayout === 'preview'}
+            data-font-size={editorFontSize}
+            id={`${id}-text`}
+            ref={editor}
+            rows={16}
+            dir="auto"
+            spellCheck={false}
+            value={draft}
+            readOnly={locked}
+            onSelect={(event) => scheduleSelectText(event.currentTarget)}
+            onKeyUp={(event) => scheduleSelectText(event.currentTarget)}
+            onMouseUp={(event) => scheduleSelectText(event.currentTarget)}
+            onChange={(event) => {
+              if (selectionRafRef.current !== null) {
+                window.cancelAnimationFrame(selectionRafRef.current)
+                selectionRafRef.current = null
+              }
+              setDraft(event.currentTarget.value)
+              setSelection((prev) => (prev === undefined ? prev : undefined))
+            }}
+          />
+          {isMarkdown && (editorLayout === 'split' || editorLayout === 'preview') && (
+            <div className="workspace-live-preview-col">
+              <MarkdownPreview key={`${document.versionId}:${dirty ? 'draft' : 'saved'}`} projectId={projectId} file={dirty ? { ...document, content: draft } : document} />
+            </div>
+          )}
+        </div>
         <div className="workspace-editor-toolbar">
           <div className="workspace-actions">
             <button className="button primary" type="button" disabled={locked || !dirty || conflict}
@@ -1066,7 +1179,7 @@ function ProjectWorkspace({
               </button>
             )}
             {isMarkdown && document.content.trim() && (
-              <a className="button outline" href="#manuscript-check-anchor">
+              <a className="button outline" href="#manuscript-check-anchor" onClick={() => setInspectorTab('evidence')}>
                 投稿前检查缺项
               </a>
             )}
@@ -1098,56 +1211,104 @@ function ProjectWorkspace({
           revisionActions={reviewActionsFor(historyVersion ?? document.versionId, document.versionId)} />}
       </div>
       {htmlExtension.test(document.path) && <WorkspaceHTMLPreview key={document.versionId} projectId={projectId} file={document} />}
-      {isMarkdown && <div className="workspace-section-card" id="manuscript-evidence-anchor">
-        <h5 className="workspace-section-title">预览与证据溯源</h5>
-        <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
-        <ManuscriptEvidence projectId={projectId} versionId={document.versionId}
-          externalRevision={evidenceRevision + externalEvidenceRevision}
-          selection={selectedQuote} blockReason={restoreBlocked}
-          onLinked={() => setEvidenceRevision((rev) => rev + 1)} />
-        <ManuscriptPDFEvidence projectId={projectId} versionId={document.versionId}
-          references={pdfReferences} selection={selectedQuote} blockReason={restoreBlocked} />
-      </div>}
-      {isMarkdown && document.content.trim() && <>
-        <div className="workspace-section-card" id="manuscript-check-anchor">
-          <h5 className="workspace-section-title">排版、核对与导出</h5>
-          <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
-            selection={selectedQuote}
-            focusSourceLinkId={focusSourceLinkId}
-            evidenceRevision={evidenceRevision + externalEvidenceRevision}
-            onEvidenceReviewed={() => setEvidenceRevision((rev) => rev + 1)}
-            onRequestRerun={onRequestComparisonRerun}
-            onJumpToLine={jumpToLine}
-            onInspectVersion={(sourceVerId) => {
-              setHistory(true)
-              setHistoryVersion(sourceVerId)
-              setHistoryFinding(undefined)
-            }} />
-          <WordExport key={document.versionId} projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty} />
-          <LatexExportPanel key={`latex:${document.path}`} projectId={projectId} file={document} dirty={dirty}
-            onSavedTex={(savedPath) => setCreatedPaths((prev) => prev.includes(savedPath) ? prev : [savedPath, ...prev])}
-            onJumpToLine={jumpToLine} />
-          <SelectionEdit projectId={projectId} versionId={document.versionId} selection={selection}
-            prefillInstruction={editPrefill}
-            disabled={locked || dirty || conflict} onApplying={setApplying} onApplied={loadDocument} />
-          <div className="workspace-actions" style={{ marginTop: '0.6rem' }}>
-            <a className="button outline" href="#advisor-bundle-preset">
-              生成导师审阅包（固定主稿版本） →
-            </a>
+      {isMarkdown && (
+        <div className="workspace-inspector">
+          <div className="workspace-inspector-bar" role="tablist" aria-label="稿件核对、审稿与交付检视器">
+            <button
+              type="button"
+              role="tab"
+              className="workspace-inspector-tab"
+              aria-selected={inspectorTab === 'evidence'}
+              onClick={() => setInspectorTab('evidence')}
+            >
+              证据与检查
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="workspace-inspector-tab"
+              aria-selected={inspectorTab === 'review'}
+              onClick={() => setInspectorTab('review')}
+            >
+              审稿与局部修订
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="workspace-inspector-tab"
+              aria-selected={inspectorTab === 'delivery'}
+              onClick={() => setInspectorTab('delivery')}
+            >
+              导出与导师包
+            </button>
+          </div>
+
+          <div className="workspace-section-card" role="tabpanel" id="manuscript-evidence-anchor" hidden={inspectorTab !== 'evidence'}>
+            <h5 className="workspace-section-title">证据溯源与投稿前检查</h5>
+            {editorLayout === 'write' && (
+              <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
+            )}
+            <ManuscriptEvidence projectId={projectId} versionId={document.versionId}
+              externalRevision={evidenceRevision + externalEvidenceRevision}
+              selection={selectedQuote} blockReason={restoreBlocked}
+              onLinked={() => setEvidenceRevision((rev) => rev + 1)} />
+            <ManuscriptPDFEvidence projectId={projectId} versionId={document.versionId}
+              references={pdfReferences} selection={selectedQuote} blockReason={restoreBlocked} />
+            {document.content.trim() && (
+              <div id="manuscript-check-anchor">
+                <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
+                  selection={selectedQuote}
+                  focusSourceLinkId={focusSourceLinkId}
+                  evidenceRevision={evidenceRevision + externalEvidenceRevision}
+                  onEvidenceReviewed={() => setEvidenceRevision((rev) => rev + 1)}
+                  onRequestRerun={onRequestComparisonRerun}
+                  onJumpToLine={jumpToLine}
+                  onInspectVersion={(sourceVerId) => {
+                    setHistory(true)
+                    setHistoryVersion(sourceVerId)
+                    setHistoryFinding(undefined)
+                  }} />
+              </div>
+            )}
+          </div>
+
+          <div className="workspace-section-card" role="tabpanel" hidden={inspectorTab !== 'review'}>
+            <h5 className="workspace-section-title">选区改稿与多轮审稿</h5>
+            {document.content.trim() ? (
+              <>
+                <SelectionEdit projectId={projectId} versionId={document.versionId} selection={selection}
+                  prefillInstruction={editPrefill}
+                  disabled={locked || dirty || conflict} onApplying={setApplying} onApplied={loadDocument} />
+                <ManuscriptReview projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty}
+                  revisionActions={reviewActionsFor(document.versionId, document.versionId)} />
+              </>
+            ) : (
+              <p className="workspace-note">请先输入并保存正文后再发起局部改稿或模拟审稿。</p>
+            )}
+          </div>
+
+          <div className="workspace-section-card" role="tabpanel" hidden={inspectorTab !== 'delivery'}>
+            <h5 className="workspace-section-title">排版导出与导师审阅包</h5>
+            {document.content.trim() && (
+              <>
+                <WordExport key={document.versionId} projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty} />
+                <LatexExportPanel key={`latex:${document.path}`} projectId={projectId} file={document} dirty={dirty}
+                  onSavedTex={(savedPath) => setCreatedPaths((prev) => prev.includes(savedPath) ? prev : [savedPath, ...prev])}
+                  onJumpToLine={jumpToLine} />
+              </>
+            )}
+            <WorkspaceBundle projectId={projectId} selection={bundleSelection}
+              currentManuscript={!dirty && !conflict ? document : undefined} />
           </div>
         </div>
-        <div className="workspace-section-card">
-          <h5 className="workspace-section-title">评审与多轮审稿</h5>
-          <ManuscriptReview projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty}
-            revisionActions={reviewActionsFor(document.versionId, document.versionId)} />
-        </div>
-      </>}
+      )}
     </div>}
     <details className="workspace-subpanel workspace-tools-drawer">
-      <summary>工作区管理工具（跨来源打包 · 批量恢复 · 编辑历史）</summary>
+      <summary>工作区管理工具（{document && isMarkdown ? '批量恢复 · 编辑历史' : '跨来源打包 · 批量恢复 · 编辑历史'}）</summary>
       <div className="workspace-subpanel-body">
-        <WorkspaceBundle projectId={projectId} selection={bundleSelection}
-          currentManuscript={document && isMarkdown && !dirty && !conflict ? document : undefined} />
+        {!(document && isMarkdown) && (
+          <WorkspaceBundle projectId={projectId} selection={bundleSelection} />
+        )}
         <WorkspaceBatchRestore projectId={projectId} onRestored={(restoredPaths) => {
           page.retry()
           if (currentPath && restoredPaths.includes(currentPath) && !dirty) {
