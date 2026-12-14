@@ -517,7 +517,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
         <div className="executor-drawer-body">
           <div className="ccswitch-actions" style={{ alignItems: 'center' }}>
             <span className="model-connection-note">晋升目标 Skill：</span>
-            <select value={promoteSkill} onChange={(e) => setPromoteSkill(e.target.value)} style={{ fontSize: '0.78rem', padding: '0.25rem 0.45rem' }}>
+            <select className="executor-compact-select" value={promoteSkill} onChange={(e) => setPromoteSkill(e.target.value)}>
               {(allowedSkills.length ? allowedSkills : ['section-drafting', 'academic-paper', 'lit-synthesis', 'manuscript-audit', 'publication-figure']).map((sk) => (
                 <option key={sk} value={sk}>.agents/skills/{sk}/SKILL.md</option>
               ))}

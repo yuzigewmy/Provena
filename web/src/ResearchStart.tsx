@@ -120,18 +120,16 @@ export function ResearchStart({
 
   return (
     <section
-      className="surface-card"
+      className="quickstart-panel"
       aria-label={en ? 'Start from your research materials' : '按手头科研材料快速开始'}
-      style={{ marginBlockEnd: '1rem', display: 'grid', gap: '0.85rem' }}
     >
       {recentProjects.length > 0 && (
         <div
-          className="workflow-bridge-banner"
+          className="quickstart-strip quickstart-strip-first"
           role="region"
           aria-label={en ? 'Resume recent work' : '继续最近研究项目'}
-          style={{ alignItems: 'center' }}
         >
-          <div className="workflow-bridge-copy">
+          <div className="quickstart-strip-copy">
             <strong>{en ? 'Continue Recent Work' : '继续最近研究'}</strong>
             <span className="workflow-note">
               {en
@@ -139,7 +137,7 @@ export function ResearchStart({
                 : '可直接回到最近正在推进的项目，或留在下方按手头材料新建项目。'}
             </span>
           </div>
-          <div className="workflow-actions" style={{ flexWrap: 'wrap' }}>
+          <div className="quickstart-actions">
             {recentProjects.slice(0, 3).map((proj) => (
               <button
                 key={proj.projectId}
@@ -148,40 +146,40 @@ export function ResearchStart({
                 onClick={() => onOpenProject(proj.projectId)}
               >
                 <bdi>{proj.displayName || proj.title}</bdi>
-                <span className="badge" style={{ marginInlineStart: '0.35rem' }}>
-                  {templateLabel(locale, proj.templateId)}
-                </span>
+                <span className="badge">{templateLabel(locale, proj.templateId)}</span>
               </button>
             ))}
           </div>
         </div>
       )}
 
-      <div>
-        <h3 style={{ margin: '0 0 0.25rem', fontSize: '1rem' }}>
+      <div className="quickstart-heading">
+        <h3>
           {en ? 'What do you have on hand right now?' : '从你手头已有的材料开始（无需先配模型即可建项）'}
         </h3>
-        <p className="workflow-note" style={{ margin: 0 }}>
+        <p className="workflow-note">
           {en
             ? 'Pick an entry to pre-fill the recommended template below (your typed title and goal stay intact), or try the offline 3-row example.'
             : '点击下方入口仅预填推荐模板与本地保存模式，不会清空你已填写的题目与研究目标；完整 21 个模板、对话草拟与归档导入仍可随时切换。'}
         </p>
       </div>
 
-      <div className="template-card-grid" role="group" aria-label={en ? 'Task-first research entries' : '按手头任务选择入口'}>
-        <div className="template-card" style={{ cursor: 'default', display: 'grid', gap: '0.45rem' }}>
-          <div className="template-card-top">
-            <strong className="template-card-title">{en ? '1. Have a Draft Manuscript' : '1. 有初稿，检查或修改'}</strong>
-            <span className={`badge ${activeIntent === 'manuscript' ? 'badge-primary' : ''}`}>
-              {en ? 'Local Check Ready' : '本地可直接检查'}
-            </span>
+      <div className="quickstart-grid" role="group" aria-label={en ? 'Task-first research entries' : '按手头任务选择入口'}>
+        <div className="quickstart-card" data-active={activeIntent === 'manuscript' || undefined}>
+          <div className="quickstart-card-body">
+            <div className="quickstart-card-top">
+              <strong className="quickstart-card-title">{en ? '1. Have a Draft Manuscript' : '1. 有初稿，检查或修改'}</strong>
+              <span className={`badge ${activeIntent === 'manuscript' ? 'badge-primary' : ''}`}>
+                {en ? 'Local Check Ready' : '本地可直接检查'}
+              </span>
+            </div>
+            <p className="quickstart-card-desc">
+              {en
+                ? 'Import Markdown, Word (.docx), or text PDF into the workspace and run detailed structure & numerical consistency checks offline.'
+                : '导入 Markdown、Word 或文字版 PDF 到稿件工作区，无需模型即可运行结构、题注与数字证据一致性检查。'}
+            </p>
           </div>
-          <span className="template-card-desc">
-            {en
-              ? 'Import Markdown, Word (.docx), or text PDF into the workspace and run detailed structure & numerical consistency checks offline.'
-              : '导入 Markdown、Word 或文字版 PDF 到稿件工作区，无需模型即可运行结构、题注与数字证据一致性检查。'}
-          </span>
-          <div className="workflow-actions">
+          <div className="quickstart-actions">
             <button
               type="button"
               className={`button ${activeIntent === 'manuscript' ? 'primary' : 'outline'}`}
@@ -192,19 +190,21 @@ export function ResearchStart({
           </div>
         </div>
 
-        <div className="template-card" style={{ cursor: 'default', display: 'grid', gap: '0.45rem' }}>
-          <div className="template-card-top">
-            <strong className="template-card-title">{en ? '2. Have a Dataset or Table' : '2. 有数据，跑统计或问卷分析'}</strong>
-            <span className={`badge ${activeIntent === 'comparison' || activeIntent === 'survey' ? 'badge-primary' : ''}`}>
-              {en ? '2 Table Formats' : '区分两类数据表'}
-            </span>
+        <div className="quickstart-card" data-active={activeIntent === 'comparison' || activeIntent === 'survey' || undefined}>
+          <div className="quickstart-card-body">
+            <div className="quickstart-card-top">
+              <strong className="quickstart-card-title">{en ? '2. Have a Dataset or Table' : '2. 有数据，跑统计或问卷分析'}</strong>
+              <span className={`badge ${activeIntent === 'comparison' || activeIntent === 'survey' ? 'badge-primary' : ''}`}>
+                {en ? '2 Table Formats' : '区分两类数据表'}
+              </span>
+            </div>
+            <p className="quickstart-card-desc">
+              {en
+                ? 'Paired baseline/variant CSV runs exact local paired metrics; ordinary survey CSV/TSV goes straight to uploaded-table analysis without requiring an online questionnaire.'
+                : '含 baseline / variant 两列的实验表走本机精确配对统计；普通调查表直接上传后做问卷清洗分析，不强制先发互动问卷。'}
+            </p>
           </div>
-          <span className="template-card-desc">
-            {en
-              ? 'Paired baseline/variant CSV runs exact local paired metrics; ordinary survey CSV/TSV goes straight to uploaded-table analysis without requiring an online questionnaire.'
-              : '含 baseline / variant 两列的实验表走本机精确配对统计；普通调查表直接上传后做问卷清洗分析，不强制先发互动问卷。'}
-          </span>
-          <div className="workflow-actions" style={{ flexWrap: 'wrap' }}>
+          <div className="quickstart-actions">
             <button
               type="button"
               className={`button ${activeIntent === 'comparison' ? 'primary' : 'outline'}`}
@@ -222,19 +222,21 @@ export function ResearchStart({
           </div>
         </div>
 
-        <div className="template-card" style={{ cursor: 'default', display: 'grid', gap: '0.45rem' }}>
-          <div className="template-card-top">
-            <strong className="template-card-title">{en ? '3. Only Have a Topic Direction' : '3. 只有方向，整理选题'}</strong>
-            <span className={`badge ${activeIntent === 'topic' ? 'badge-primary' : ''}`}>
-              {en ? 'Offline Brief' : '离线可保存'}
-            </span>
+        <div className="quickstart-card" data-active={activeIntent === 'topic' || undefined}>
+          <div className="quickstart-card-body">
+            <div className="quickstart-card-top">
+              <strong className="quickstart-card-title">{en ? '3. Only Have a Topic Direction' : '3. 只有方向，整理选题'}</strong>
+              <span className={`badge ${activeIntent === 'topic' ? 'badge-primary' : ''}`}>
+                {en ? 'Offline Brief' : '离线可保存'}
+              </span>
+            </div>
+            <p className="quickstart-card-desc">
+              {en
+                ? 'Record your research question, boundary notes, and verified references locally first; connect a model later whenever needed.'
+                : '先在本地记录研究问题、选题简报与参考文献资料，未连接模型也可完整保存项目。'}
+            </p>
           </div>
-          <span className="template-card-desc">
-            {en
-              ? 'Record your research question, boundary notes, and verified references locally first; connect a model later whenever needed.'
-              : '先在本地记录研究问题、选题简报与参考文献资料，未连接模型也可完整保存项目。'}
-          </span>
-          <div className="workflow-actions">
+          <div className="quickstart-actions">
             <button
               type="button"
               className={`button ${activeIntent === 'topic' ? 'primary' : 'outline'}`}
@@ -246,8 +248,8 @@ export function ResearchStart({
         </div>
       </div>
 
-      <div className="workflow-bridge-banner" role="region" aria-label={en ? 'Skippable local example' : '可跳过的纯本机示例'}>
-        <div className="workflow-bridge-copy">
+      <div className="quickstart-strip" role="region" aria-label={en ? 'Skippable local example' : '可跳过的纯本机示例'}>
+        <div className="quickstart-strip-copy">
           <strong>
             {en
               ? 'Try Offline Example · "Campus Pocket Green" (Skippable · 0 Model Calls)'
@@ -258,7 +260,7 @@ export function ResearchStart({
               ? 'Creates a standalone deletable example project with 3 paired rows (mean = 12) and a draft claiming 15 on line 5 so you can confirm calculation, bind sentence evidence, and see the mismatch check in 30 seconds.'
               : '仅在你点击右侧按钮后新建一个独立可删除的示例项目（含 3 行配对数据与第 5 行故意写错为 15 分钟的短稿），30 秒体验「确认本机计算 → 绑定原句证据 → 揪出 15 vs 12 数字不一致」。'}
           </span>
-          {exampleError && <p className="form-error" role="alert" style={{ margin: '0.25rem 0 0' }}>{exampleError}</p>}
+          {exampleError && <p className="form-error" role="alert">{exampleError}</p>}
         </div>
         <button
           type="button"

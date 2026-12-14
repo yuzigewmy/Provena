@@ -194,6 +194,11 @@
   padding: 0.3rem 0.45rem;
   font-size: 0.78rem;
 }
+.ccswitch-route-controls select {
+  padding: 0.3rem 1.95rem 0.3rem 0.5rem;
+  background-position: right 0.5rem center;
+  background-size: 0.8125rem 0.8125rem;
+}
 
 .ccswitch-route-flags {
   display: flex;
@@ -460,9 +465,23 @@
 .ccswitch-quick-box select {
   inline-size: 100%;
   min-inline-size: 0;
+  max-inline-size: 100%;
   box-sizing: border-box;
-  padding: 0.38rem 0.5rem;
+  padding: 0.38rem 2.05rem 0.38rem 0.55rem;
+  background-position: right 0.5625rem center;
+  background-size: 0.875rem 0.875rem;
   font-size: 0.8rem;
+}
+
+.executor-compact-select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  block-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0.25rem 1.95rem 0.25rem 0.55rem;
+  background-position: right 0.5rem center;
+  background-size: 0.8125rem 0.8125rem;
+  font-size: 0.78rem;
 }
 
 .executor-compact-panel {

@@ -1092,6 +1092,93 @@ textarea[readonly] {
   overflow: hidden;
 }
 
+/* Task-first ResearchStart panel (unclipped multi-line descriptions, flat 2-level hierarchy) */
+.quickstart-panel {
+  display: grid;
+  gap: 0.875rem;
+  margin-block-end: 1rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.quickstart-heading {
+  display: grid;
+  gap: 0.25rem;
+}
+.quickstart-heading h3 {
+  font-size: 1rem;
+  font-weight: 680;
+  color: var(--ink);
+}
+.quickstart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16.5rem, 1fr));
+  gap: 0.75rem;
+}
+.quickstart-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.625rem;
+  padding: 0.9375rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+}
+.quickstart-card[data-active='true'] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.quickstart-card-body {
+  display: grid;
+  gap: 0.4375rem;
+}
+.quickstart-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem 0.5rem;
+}
+.quickstart-card-title {
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+.quickstart-card-desc {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.quickstart-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem 1rem;
+  padding-block-start: 0.875rem;
+  border-block-start: 1px solid var(--line);
+}
+.quickstart-strip-first {
+  padding-block-start: 0;
+  padding-block-end: 0.875rem;
+  border-block-start: none;
+  border-block-end: 1px solid var(--line);
+}
+.quickstart-strip-copy {
+  flex: 1 1 20rem;
+  min-inline-size: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.quickstart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4375rem;
+}
+
 .sr-only-select {
   position: absolute;
   inline-size: 1px;

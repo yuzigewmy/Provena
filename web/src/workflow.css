@@ -204,7 +204,7 @@
 .workflow-actions > .field select {
   block-size: 2.25rem;
   line-height: 1.25rem;
-  max-inline-size: none;
+  max-inline-size: 100%;
   padding: 0.4375rem 2.125rem 0.4375rem 0.6875rem;
   background-position: right 0.6875rem center;
   background-size: 0.875rem 0.875rem;

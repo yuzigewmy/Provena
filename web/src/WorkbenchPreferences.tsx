@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useState } from 'react'
 import { GlobeIcon, MeteorIcon, MonitorIcon, MoonIcon, SunIcon } from './Icons'
 import { t } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
@@ -34,22 +34,51 @@ function rememberPreference(key: string, value: string) {
   }
 }
 
+const narrowSidebarQuery = '(max-width: 56rem)'
+
 export function useWorkbenchPreferences() {
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = storedPreference(themeKey)
     return saved === 'light' || saved === 'dark' ? saved : 'system'
   })
-  const [sidebarHidden, setSidebarHidden] = useState(() => {
-    const saved = storedPreference(sidebarKey)
-    if (saved === 'hidden') return true
-    if (saved === 'visible') return false
-    return typeof window !== 'undefined' && window.innerWidth <= 896
-  })
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia(narrowSidebarQuery).matches,
+  )
+  const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(() =>
+    storedPreference(sidebarKey) === 'hidden',
+  )
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [language, setLanguage] = useState<WorkbenchLanguage>(() => {
     const saved = storedPreference(languageKey)
     return saved === 'en' ? 'en' : 'zh-CN'
   })
-  const [meteors, setMeteors] = useState(() => storedPreference(meteorKey) !== 'off')
+  // Default decorative meteor animation to off for distraction-free clinical writing; users may opt in anytime.
+  const [meteors, setMeteors] = useState(() => storedPreference(meteorKey) === 'on')
+
+  useEffect(() => {
+    const mq = window.matchMedia(narrowSidebarQuery)
+    function onViewportChange(event: MediaQueryListEvent) {
+      setIsNarrow(event.matches)
+      setMobileSidebarOpen(false)
+    }
+    setIsNarrow(mq.matches)
+    mq.addEventListener('change', onViewportChange)
+    return () => mq.removeEventListener('change', onViewportChange)
+  }, [])
+
+  useEffect(() => {
+    if (!isNarrow || !mobileSidebarOpen) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setMobileSidebarOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isNarrow, mobileSidebarOpen])
+
+  const sidebarHidden = isNarrow ? !mobileSidebarOpen : desktopSidebarHidden
 
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -75,13 +104,17 @@ export function useWorkbenchPreferences() {
   }
 
   function toggleSidebar() {
-    const next = !sidebarHidden
-    setSidebarHidden(next)
+    if (isNarrow) {
+      setMobileSidebarOpen((open) => !open)
+      return
+    }
+    const next = !desktopSidebarHidden
+    setDesktopSidebarHidden(next)
     rememberPreference(sidebarKey, next ? 'hidden' : 'visible')
   }
 
   function closeSidebarTransient() {
-    setSidebarHidden(true)
+    setMobileSidebarOpen(false)
   }
 
   function chooseLanguage(next: WorkbenchLanguage) {

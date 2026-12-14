@@ -106,7 +106,7 @@
   gap: 0.625rem;
 }
 .survey-cross-tab-fields .field { min-inline-size: 0; }
-.survey-cross-tab-fields .field select { max-inline-size: none; }
+.survey-cross-tab-fields .field select { max-inline-size: 100%; }
 .survey-cross-tab-table {
   min-inline-size: 0;
   overflow: auto;
@@ -194,7 +194,7 @@
   gap: 0.5rem 0.75rem;
 }
 .survey-plan-grid .field { min-inline-size: 0; }
-.survey-plan-grid .field select { max-inline-size: none; }
+.survey-plan-grid .field select { max-inline-size: 100%; }
 .survey-plan-textarea { inline-size: 100%; resize: vertical; font: inherit; }
 .survey-plan-formula {
   margin: 0;
