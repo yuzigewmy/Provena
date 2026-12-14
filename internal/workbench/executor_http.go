@@ -46,24 +46,44 @@ func registerExecutorAPI(mux *http.ServeMux, store *Store, bridge *ExecutorBridg
 			return
 		}
 		configuredCount := 0
+		dispatchableCount := 0
+		profileReadiness := make(map[string]roleReadiness, len(profiles))
 		for _, p := range profiles {
 			if p.Configured {
 				configuredCount++
 			}
+			eval := bridge.evaluateProfileReadiness(p)
+			if eval.Dispatchable {
+				dispatchableCount++
+			}
+			profileReadiness[p.AppType+":"+p.ID] = eval
+		}
+		roleReadinessMap := make(map[executor.Role]roleReadiness, len(routes))
+		for _, rt := range routes {
+			rr := bridge.roleReadiness(r.Context(), projectID, rt.Role)
+			rr.AppType = ""
+			rr.ProfileID = ""
+			roleReadinessMap[rt.Role] = rr
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, struct {
-			Runtime            runtimepkg.Report    `json:"runtime"`
-			CCSwitch           ccswitch.HostDBStatus `json:"ccswitch"`
-			ConfiguredProfiles int                  `json:"configuredProfiles"`
-			TotalProfiles      int                  `json:"totalProfiles"`
-			Routes             []ccswitch.RoleRoute `json:"routes"`
+			Runtime              runtimepkg.Report               `json:"runtime"`
+			CCSwitch             ccswitch.HostDBStatus           `json:"ccswitch"`
+			ConfiguredProfiles   int                             `json:"configuredProfiles"`
+			DispatchableProfiles int                             `json:"dispatchableProfiles"`
+			TotalProfiles        int                             `json:"totalProfiles"`
+			Routes               []ccswitch.RoleRoute            `json:"routes"`
+			RoleReadiness        map[executor.Role]roleReadiness `json:"roleReadiness"`
+			ProfileReadiness     map[string]roleReadiness        `json:"profileReadiness"`
 		}{
-			Runtime:            report,
-			CCSwitch:           hostStatus,
-			ConfiguredProfiles: configuredCount,
-			TotalProfiles:      len(profiles),
-			Routes:             routes,
+			Runtime:              report,
+			CCSwitch:             hostStatus,
+			ConfiguredProfiles:   configuredCount,
+			DispatchableProfiles: dispatchableCount,
+			TotalProfiles:        len(profiles),
+			Routes:               routes,
+			RoleReadiness:        roleReadinessMap,
+			ProfileReadiness:     profileReadiness,
 		})
 	})
 	mux.HandleFunc("/api/v1/executor/status", methodNotAllowed("GET, HEAD"))

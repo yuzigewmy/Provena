@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -126,57 +127,77 @@ func (b *ExecutorBridge) SetLoopbackOrigin(origin string) {
 	}
 }
 
-// HasConfiguredRoute reports whether a given role has an active configured CC-Switch profile
-// and ready built-in CLI engine (or MockRuntime in tests).
-func (b *ExecutorBridge) HasConfiguredRoute(ctx context.Context, projectID string, role executor.Role) bool {
-	if b == nil {
-		return false
-	}
-	if b.MockRuntime != nil {
+type roleReadiness struct {
+	AppType           string              `json:"appType,omitempty"`
+	ProfileID         string              `json:"profileId,omitempty"`
+	Prerequisites     []string            `json:"prerequisites"`
+	Dispatchable      bool                `json:"dispatchable"`
+	Verification      string              `json:"verification"`
+	ResolvedProfileID string              `json:"resolvedProfileId,omitempty"`
+	Engine            executor.EngineKind `json:"engine,omitempty"`
+	Model             string              `json:"model,omitempty"`
+}
+
+func isDefaultPlaceholderProfileID(profileID string) bool {
+	switch strings.TrimSpace(profileID) {
+	case "", "anthropic-official", "openai-official":
 		return true
-	}
-	cfg, err := b.ResolveDispatch(ctx, executor.TaskSpec{ProjectID: projectID, Role: role})
-	if err != nil {
+	default:
 		return false
 	}
-	if cfg.Engine == executor.EngineClaudeCLI {
-		return b.Locator.ResolveClaudeCLI().Ready
-	}
-	if cfg.Engine == executor.EngineCodexCLI {
-		return b.Locator.ResolveCodexCLI().Ready
-	}
-	return false
 }
 
-func (b *ExecutorBridge) cliReadyForApp(appType string) (executor.EngineKind, bool) {
-	if appType == ccswitch.AppCodex {
-		return executor.EngineCodexCLI, b.MockRuntime != nil || b.Locator.ResolveCodexCLI().Ready
+func (b *ExecutorBridge) evaluateProfileReadiness(p ccswitch.Profile) roleReadiness {
+	engine, cliOK := b.cliReadyForApp(p.AppType)
+	prereqs := make([]string, 0, 2)
+	verification := "unchecked"
+	if p.AuthMode == ccswitch.AuthModeOAuth {
+		if b.hasIsolatedOAuthCred(p.AppType) {
+			verification = "local_only"
+		} else {
+			prereqs = append(prereqs, "missing_login")
+		}
+	} else {
+		if !p.HasAPIKey {
+			prereqs = append(prereqs, "missing_key")
+		} else if !p.Configured {
+			prereqs = append(prereqs, "missing_profile")
+		}
 	}
-	return executor.EngineClaudeCLI, b.MockRuntime != nil || b.Locator.ResolveClaudeCLI().Ready
+	if !cliOK {
+		prereqs = append(prereqs, "missing_cli")
+	}
+	return roleReadiness{
+		AppType:           p.AppType,
+		ProfileID:         p.ID,
+		Prerequisites:     prereqs,
+		Dispatchable:      len(prereqs) == 0,
+		Verification:      verification,
+		ResolvedProfileID: p.ID,
+		Engine:            engine,
+		Model:             p.Model,
+	}
 }
 
-// ResolveRoleModel returns the effective model identifier bound to role for a project.
-func (b *ExecutorBridge) ResolveRoleModel(ctx context.Context, projectID string, role executor.Role) (engine executor.EngineKind, profileID string, model string, ok bool) {
-	if b == nil {
-		return "", "", "", false
-	}
-	cfg, err := b.ResolveDispatch(ctx, executor.TaskSpec{ProjectID: projectID, Role: role})
-	if err == nil && cfg.Model != "" {
-		return cfg.Engine, cfg.ProfileID, cfg.Model, true
-	}
-	if b.MockRuntime != nil {
-		return executor.EngineCodexCLI, "mock", "mock-cli", true
-	}
-	return "", "", "", false
+func profileCredentialsReady(eval roleReadiness) bool {
+	return !slices.Contains(eval.Prerequisites, "missing_profile") &&
+		!slices.Contains(eval.Prerequisites, "missing_key") &&
+		!slices.Contains(eval.Prerequisites, "missing_login")
 }
 
-// ResolveDispatch resolves role routing (including Beast Mode deep_execute escalation),
-// resolves CC-Switch credentials, enforces heterogeneous adversarial review checks, and
-// constructs the transient home projector callback.
-func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.TaskSpec) (executor.DispatchConfig, error) {
+func (b *ExecutorBridge) resolveCandidate(ctx context.Context, spec executor.TaskSpec) (ccswitch.ResolvedProfile, ccswitch.RoleRoute, roleReadiness, error) {
+	if b == nil || b.Store == nil || b.CCSwitch == nil {
+		return ccswitch.ResolvedProfile{}, ccswitch.RoleRoute{}, roleReadiness{
+			Prerequisites: []string{"missing_profile"},
+			Verification:  "unchecked",
+		}, errors.New("执行器尚未初始化")
+	}
 	routes, err := b.Store.listEffectiveRoutes(ctx, spec.ProjectID)
 	if err != nil {
-		return executor.DispatchConfig{}, err
+		return ccswitch.ResolvedProfile{}, ccswitch.RoleRoute{}, roleReadiness{
+			Prerequisites: []string{"missing_profile"},
+			Verification:  "unchecked",
+		}, err
 	}
 	byRole := make(map[executor.Role]ccswitch.RoleRoute, len(routes))
 	for _, r := range routes {
@@ -188,6 +209,14 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 		effectiveRole = executor.RoleWorkflowExecute
 	}
 	route := byRole[effectiveRole]
+	if effectiveRole == executor.RoleDeepExecute && strings.TrimSpace(route.ProfileID) == "" {
+		if primary, ok := byRole[executor.RoleWorkflowExecute]; ok {
+			maxTurns := max(route.MaxTurns, 20)
+			route = primary
+			route.Role = executor.RoleDeepExecute
+			route.MaxTurns = maxTurns
+		}
+	}
 	// Beast Mode complexity escalation (§4.5): use deep_execute override slot when configured.
 	if spec.ComplexityTier == executor.ComplexityDeepExecute {
 		if deep, ok := byRole[executor.RoleDeepExecute]; ok && strings.TrimSpace(deep.ProfileID) != "" {
@@ -200,7 +229,8 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 		route = ccswitch.DefaultRoutes()[0]
 	}
 
-	profileID := strings.TrimSpace(spec.ProfileOverride)
+	explicitOverride := strings.TrimSpace(spec.ProfileOverride)
+	profileID := explicitOverride
 	if profileID == "" {
 		profileID = strings.TrimSpace(route.ProfileID)
 	}
@@ -212,20 +242,43 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 		preferApp = ccswitch.AppCodex
 	}
 
-	resolved, err := b.CCSwitch.ResolveProfile(ctx, profileID, preferApp)
-	if err != nil || !resolved.Configured {
-		// Fall back first to a configured profile matching preferApp (with ready CLI),
-		// then to any configured profile whose built-in CLI is ready so a single configured
-		// Claude or Codex profile smoothly powers all roles without silent 503s.
+	primaryResolved, primaryErr := b.CCSwitch.ResolveProfile(ctx, profileID, preferApp)
+	var primaryEval roleReadiness
+	if primaryErr == nil {
+		primaryEval = b.evaluateProfileReadiness(primaryResolved.Profile)
+		if primaryEval.Dispatchable {
+			return primaryResolved, route, primaryEval, nil
+		}
+	} else {
+		_, cliOK := b.cliReadyForApp(preferApp)
+		prereqs := []string{"missing_profile"}
+		if !cliOK {
+			prereqs = append(prereqs, "missing_cli")
+		}
+		eng := route.Engine
+		if eng == "" {
+			eng = executor.EngineClaudeCLI
+		}
+		primaryEval = roleReadiness{
+			Prerequisites: prereqs,
+			Dispatchable:  false,
+			Verification:  "unchecked",
+			Engine:        eng,
+		}
+	}
+
+	// Only auto-fallback when no explicit per-task override was supplied AND the route
+	// still points to an unconfigured default placeholder (or empty auto slot).
+	allowFallback := explicitOverride == "" &&
+		(primaryErr != nil || (!profileCredentialsReady(primaryEval) && isDefaultPlaceholderProfileID(profileID)))
+
+	if allowFallback {
 		if all, listErr := b.CCSwitch.ListProfiles(ctx); listErr == nil {
 			var crossFallback *ccswitch.ResolvedProfile
-			foundSame := false
+			var crossEval roleReadiness
 			for _, p := range all {
-				if !p.Configured || p.AuthMode == ccswitch.AuthModeOAuth && !b.hasIsolatedOAuthCred(p.AppType) {
-					continue
-				}
-				_, cliOK := b.cliReadyForApp(p.AppType)
-				if !cliOK {
+				eval := b.evaluateProfileReadiness(p)
+				if !eval.Dispatchable {
 					continue
 				}
 				r, rErr := b.CCSwitch.ResolveProfile(ctx, p.ID, p.AppType)
@@ -233,37 +286,123 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 					continue
 				}
 				if preferApp == "" || p.AppType == preferApp {
-					resolved = r
-					err = nil
-					foundSame = true
-					break
+					return r, route, eval, nil
 				}
 				if crossFallback == nil {
 					copyR := r
 					crossFallback = &copyR
+					crossEval = eval
 				}
 			}
-			if !foundSame && crossFallback != nil {
-				resolved = *crossFallback
-				err = nil
+			if crossFallback != nil {
+				return *crossFallback, route, crossEval, nil
 			}
 		}
 	}
-	if err != nil {
-		return executor.DispatchConfig{}, fmt.Errorf("未找到可用的 CC-Switch 供应商档案（角色 %s，档案 %q），请先在模型连接控制台中配置密钥或一键导入本机档案", effectiveRole, profileID)
+
+	if primaryErr == nil {
+		return primaryResolved, route, primaryEval, formatReadinessError(effectiveRole, primaryResolved.Name, primaryEval)
 	}
-	if !resolved.Configured {
-		return executor.DispatchConfig{}, fmt.Errorf("CC-Switch 档案「%s」尚未填写 API Key 或配置登录态", resolved.Name)
+	return ccswitch.ResolvedProfile{}, route, primaryEval, formatReadinessError(effectiveRole, profileID, primaryEval)
+}
+
+func formatReadinessError(role executor.Role, profileName string, eval roleReadiness) error {
+	label := strings.TrimSpace(profileName)
+	if label == "" {
+		label = string(role)
+	}
+	switch {
+	case slices.Contains(eval.Prerequisites, "missing_login"):
+		return fmt.Errorf("CC-Switch OAuth 档案「%s」尚未检测到本地隔离登录态，请先完成登录或改用 API Key 档案", label)
+	case slices.Contains(eval.Prerequisites, "missing_key"):
+		return fmt.Errorf("CC-Switch 档案「%s」尚未填写 API Key，请先在模型连接控制台中配置密钥", label)
+	case slices.Contains(eval.Prerequisites, "missing_profile"):
+		return fmt.Errorf("未找到可用的 CC-Switch 供应商档案（角色 %s），请先在模型连接控制台中配置档案", role)
+	case slices.Contains(eval.Prerequisites, "missing_cli"):
+		return fmt.Errorf("当前选中的执行引擎（%s）未就绪，请先准备内置 CLI 运行组件", eval.Engine)
+	default:
+		return fmt.Errorf("角色 %s 当前无法调度", role)
+	}
+}
+
+func (b *ExecutorBridge) roleReadiness(ctx context.Context, projectID string, role executor.Role) roleReadiness {
+	if b == nil {
+		return roleReadiness{
+			Prerequisites: []string{"missing_profile"},
+			Verification:  "unchecked",
+		}
+	}
+	if b.MockRuntime != nil && (b.CCSwitch == nil || b.Store == nil) {
+		return roleReadiness{
+			Prerequisites:     []string{},
+			Dispatchable:      true,
+			Verification:      "local_only",
+			ResolvedProfileID: "mock",
+			Engine:            executor.EngineCodexCLI,
+			Model:             "mock-cli",
+		}
+	}
+	_, _, eval, _ := b.resolveCandidate(ctx, executor.TaskSpec{ProjectID: projectID, Role: role})
+	if !eval.Dispatchable && b.MockRuntime != nil {
+		return roleReadiness{
+			Prerequisites:     []string{},
+			Dispatchable:      true,
+			Verification:      "local_only",
+			ResolvedProfileID: "mock",
+			Engine:            executor.EngineCodexCLI,
+			Model:             "mock-cli",
+		}
+	}
+	return eval
+}
+
+// HasConfiguredRoute reports whether a given role has an active configured CC-Switch profile
+// and ready built-in CLI engine (or MockRuntime in tests).
+func (b *ExecutorBridge) HasConfiguredRoute(ctx context.Context, projectID string, role executor.Role) bool {
+	if b == nil {
+		return false
+	}
+	if b.MockRuntime != nil {
+		return true
+	}
+	return b.roleReadiness(ctx, projectID, role).Dispatchable
+}
+
+func (b *ExecutorBridge) cliReadyForApp(appType string) (executor.EngineKind, bool) {
+	if appType == ccswitch.AppCodex {
+		return executor.EngineCodexCLI, b.MockRuntime != nil || (b.Locator != nil && b.Locator.ResolveCodexCLI().Ready)
+	}
+	return executor.EngineClaudeCLI, b.MockRuntime != nil || (b.Locator != nil && b.Locator.ResolveClaudeCLI().Ready)
+}
+
+// ResolveRoleModel returns the effective model identifier bound to role for a project.
+func (b *ExecutorBridge) ResolveRoleModel(ctx context.Context, projectID string, role executor.Role) (engine executor.EngineKind, profileID string, model string, ok bool) {
+	if b == nil {
+		return "", "", "", false
+	}
+	resolved, _, eval, _ := b.resolveCandidate(ctx, executor.TaskSpec{ProjectID: projectID, Role: role})
+	if profileCredentialsReady(eval) && resolved.Model != "" {
+		return eval.Engine, resolved.ID, resolved.Model, true
+	}
+	if b.MockRuntime != nil {
+		return executor.EngineCodexCLI, "mock", "mock-cli", true
+	}
+	return "", "", "", false
+}
+
+// ResolveDispatch resolves role routing (including Beast Mode deep_execute escalation),
+// resolves CC-Switch credentials, enforces heterogeneous adversarial review checks, and
+// constructs the transient home projector callback.
+func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.TaskSpec) (executor.DispatchConfig, error) {
+	resolved, route, eval, err := b.resolveCandidate(ctx, spec)
+	if err != nil || !eval.Dispatchable {
+		if err != nil {
+			return executor.DispatchConfig{}, err
+		}
+		return executor.DispatchConfig{}, formatReadinessError(spec.Role, resolved.Name, eval)
 	}
 
-	// Enforce built-in dual CLI execution (never fall back to legacy direct-http):
-	// align engine with the resolved profile's CLI type (claude-cli vs codex-cli).
-	effectiveEngine := route.Engine
-	if resolved.AppType == ccswitch.AppCodex {
-		effectiveEngine = executor.EngineCodexCLI
-	} else {
-		effectiveEngine = executor.EngineClaudeCLI
-	}
+	effectiveEngine := eval.Engine
 
 	// Adversarial check for blind_review (§4.3).
 	advStatus := executor.AdversarialNA
@@ -640,18 +779,7 @@ func (b *ExecutorBridge) hasIsolatedOAuthCred(appType string) bool {
 	if b == nil || b.CCSwitch == nil {
 		return false
 	}
-	homes := b.CCSwitch.HomesDir()
-	if homes == "" {
-		return false
-	}
-	var credPath string
-	if appType == ccswitch.AppCodex {
-		credPath = filepath.Join(homes, "codex", "auth.json")
-	} else {
-		credPath = filepath.Join(homes, "claude", ".credentials.json")
-	}
-	info, err := os.Stat(credPath)
-	return err == nil && !info.IsDir() && info.Size() > 2
+	return b.CCSwitch.HasIsolatedOAuthCred(appType)
 }
 
 type executorCtxKey struct{}

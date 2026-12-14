@@ -6,6 +6,8 @@ import {
   OverviewIcon, SettingsIcon, SparkleIcon, WorkflowIcon,
 } from './Icons'
 import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
+import { formatPrerequisites, getExecutorStatus } from './executorApi'
+import type { RoleReadiness } from './executorApi'
 import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import { EngineeringPreview } from './EngineeringPreview'
@@ -225,6 +227,19 @@ export function ProjectDetails({
   const [workflowRefresh, setWorkflowRefresh] = useState(0)
   const [acceptanceDraft, setAcceptanceDraft] = useState<{ file: FileRecord; openId: number }>()
   const [taskUpdates, setTaskUpdates] = useState<Task[]>([])
+  const [aiReadiness, setAiReadiness] = useState<RoleReadiness>()
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getExecutorStatus(projectId, controller.signal).then((st) => {
+      if (!controller.signal.aborted) {
+        setAiReadiness(st.roleReadiness?.workflow_execute)
+      }
+    }).catch(() => {
+      // Executor bridge may be disabled in legacy-only mode; keep local UI functional.
+    })
+    return () => controller.abort()
+  }, [projectId, workflowRefresh])
 
   const selectTab = useCallback((nextTab: ProjectDomainTab, options?: { pushHistory?: boolean; hash?: string }) => {
     setActiveTab(nextTab)
@@ -532,6 +547,12 @@ export function ProjectDetails({
               {project.status === 'ARCHIVED'
                 ? <span className="badge badge-warning">{t(locale, 'details.status.archived')}</span>
                 : <span className="badge badge-success">{t(locale, 'details.status.ready')}</span>}
+              <span className="badge">{t(locale, 'details.capability.localReady')}</span>
+              {aiReadiness && (
+                aiReadiness.dispatchable
+                  ? <span className="badge badge-success" title={`${aiReadiness.engine ?? ''} · ${aiReadiness.resolvedProfileId ?? ''}`}>{t(locale, 'details.capability.aiReady')}</span>
+                  : <span className="badge badge-warning" title={formatPrerequisites(aiReadiness.prerequisites, locale === 'en')}>{t(locale, 'details.capability.aiPending')}</span>
+              )}
             </div>
             <div className="project-banner-meta">
               <span>{t(locale, 'details.revision')} #{project.revision}</span>

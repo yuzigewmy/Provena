@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import {
   activateIsolatedCCSwitchDefault,
   deleteCCSwitchProfile,
+  formatPrerequisites,
   getExecutorStatus,
   importHostCCSwitchProfiles,
   listCCSwitchProfiles,
@@ -18,6 +19,7 @@ import type {
   EngineKind,
   ExecutorRole,
   ProbeResult,
+  RoleReadiness,
   RoleRoute,
   RuntimeReport,
   UpsertCCSwitchProfileInput,
@@ -72,6 +74,9 @@ export function CCSwitchControlPlane() {
   const [hostStatus, setHostStatus] = useState<CCSwitchHostStatus>()
   const [profiles, setProfiles] = useState<CCSwitchProfile[]>([])
   const [routes, setRoutes] = useState<RoleRoute[]>([])
+  const [roleReadiness, setRoleReadiness] = useState<Partial<Record<ExecutorRole, RoleReadiness>>>({})
+  const [profileReadiness, setProfileReadiness] = useState<Record<string, RoleReadiness>>({})
+  const [dispatchableProfiles, setDispatchableProfiles] = useState(0)
   const [busy, setBusy] = useState(false)
   const [probeMap, setProbeMap] = useState<Record<string, ProbeResult | 'probing'>>({})
   const [showEditor, setShowEditor] = useState(false)
@@ -89,6 +94,12 @@ export function CCSwitchControlPlane() {
       setHostStatus(list.hostStatus)
       setProfiles(list.profiles)
       setRoutes(status.routes)
+      setRoleReadiness(status.roleReadiness ?? {})
+      setProfileReadiness(status.profileReadiness ?? {})
+      setDispatchableProfiles(
+        status.dispatchableProfiles
+        ?? Object.values(status.profileReadiness ?? {}).filter((pr) => pr.dispatchable).length,
+      )
     } catch (cause) {
       if (!signal?.aborted) setError(errorMessage(cause))
     } finally {
@@ -218,9 +229,17 @@ export function CCSwitchControlPlane() {
         notes: draft.notes.trim() || undefined,
       }
       const res = await upsertCCSwitchProfile(payload)
+      const editedKey = `${res.profile.appType}:${res.profile.id}`
+      setProbeMap((cur) => {
+        if (!(editedKey in cur)) return cur
+        const next = { ...cur }
+        delete next[editedKey]
+        return next
+      })
       setProfiles(res.profiles)
       setShowEditor(false)
       setNotice(`已保存 CC-Switch 供应商档案「${res.profile.name}」（模型：${res.profile.model || '默认'}）。`)
+      await refreshAll()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -243,7 +262,8 @@ export function CCSwitchControlPlane() {
       }))
       const res = await saveExecutorRouting('global', payload)
       setRoutes(res.routes)
-      setNotice(customMsg ?? '已保存全局角色执行器路由并立即生效（并发任务按瞬态目录隔离投影，零明文落盘）。')
+      setNotice(customMsg ?? '已保存全局角色执行器路由并立即生效。')
+      await refreshAll()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -320,11 +340,16 @@ export function CCSwitchControlPlane() {
   }
 
   // Live heterogeneous blind-review cross-check in the routing matrix
-  const configuredProfiles = profiles.filter((p) => p.configured)
+  const selectableProfiles = profiles.filter((p) => {
+    const pr = profileReadiness[`${p.appType}:${p.id}`]
+    return pr ? pr.dispatchable : p.configured
+  })
   const execRoute = routes.find((r) => r.role === 'workflow_execute')
   const reviewRoute = routes.find((r) => r.role === 'blind_review')
-  const execProfile = profiles.find((p) => p.id === execRoute?.profileId)
-  const reviewProfile = profiles.find((p) => p.id === reviewRoute?.profileId)
+  const execReady = roleReadiness.workflow_execute
+  const reviewReady = roleReadiness.blind_review
+  const execProfile = profiles.find((p) => p.id === (execReady?.resolvedProfileId || execRoute?.profileId))
+  const reviewProfile = profiles.find((p) => p.id === (reviewReady?.resolvedProfileId || reviewRoute?.profileId))
   const execModel = execProfile?.model?.trim().toLowerCase()
   const reviewModel = reviewProfile?.model?.trim().toLowerCase()
   const sameModelRisk = Boolean(execModel && reviewModel && execModel === reviewModel)
@@ -375,7 +400,7 @@ export function CCSwitchControlPlane() {
         {/* Left Column: CC-Switch Provider Profile Pool */}
         <div className="ccswitch-column">
           <div className="ccswitch-header">
-            <h4>供应商档案池（{profiles.filter((p) => p.configured).length}/{profiles.length} 已配置）</h4>
+            <h4>供应商档案池（{dispatchableProfiles}/{profiles.length} 可调度）</h4>
             <button type="button" className="button primary ccswitch-mini-btn" disabled={busy} onClick={() => startEditProfile()}>
               + 新增档案
             </button>
@@ -487,20 +512,32 @@ export function CCSwitchControlPlane() {
             {profiles.map((p) => {
               const pKey = `${p.appType}:${p.id}`
               const probe = probeMap[pKey]
+              const readiness = profileReadiness[pKey]
+              const isDispatchable = readiness ? readiness.dispatchable : false
+              const hasCreds = readiness
+                ? !readiness.prerequisites.includes('missing_key')
+                  && !readiness.prerequisites.includes('missing_login')
+                  && !readiness.prerequisites.includes('missing_profile')
+                : p.configured
+              const statusLabel = isDispatchable
+                ? (p.authMode === 'oauth' ? '本机可调度（OAuth 本地登录）' : '本机可调度')
+                : formatPrerequisites(readiness?.prerequisites)
               return (
                 <li key={pKey} className="ccswitch-profile-card">
                   <div className="ccswitch-profile-top">
                     <div className="trace-badges">
                       <strong>{p.name}</strong>
                       <span className="trace-pill accent">{p.appType}</span>
-                      {execRoute?.profileId === p.id && <span className="trace-pill ok">当前主力</span>}
+                      {(execReady?.resolvedProfileId ? execReady.resolvedProfileId === p.id && (execReady.engine === 'codex-cli' ? p.appType === 'codex' : p.appType === 'claude') : execRoute?.profileId === p.id) && (
+                        <span className="trace-pill ok">当前主力</span>
+                      )}
                       {p.source === 'host-shared-ro' && <span className="trace-pill">本机只读共享</span>}
-                      <span className={`trace-pill ${p.configured ? 'ok' : ''}`}>
-                        {p.configured ? '已配置' : '待填密钥'}
+                      <span className={`trace-pill ${isDispatchable ? 'ok' : hasCreds ? 'warn' : ''}`}>
+                        {statusLabel}
                       </span>
                     </div>
                     <div className="ccswitch-actions">
-                      {p.configured && (
+                      {isDispatchable && (
                         <button
                           type="button"
                           className="button primary ccswitch-mini-btn"
@@ -514,10 +551,10 @@ export function CCSwitchControlPlane() {
                       <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => startEditProfile(p)}>
                         {p.source === 'host-shared-ro' ? '另存到 .provena' : '编辑'}
                       </button>
-                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !p.configured || probe === 'probing'} onClick={() => void handleProbe(p)}>
+                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || probe === 'probing'} onClick={() => void handleProbe(p)}>
                         {probe === 'probing' ? '探测中…' : '测活'}
                       </button>
-                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !p.configured} onClick={() => void handleActivateIsolated(p)} title="仅写入 .provena/homes/ 隔离默认配置，不影响本机 CLI">
+                      <button type="button" className="button outline ccswitch-mini-btn" disabled={busy || !hasCreds} onClick={() => void handleActivateIsolated(p)} title="仅写入 .provena/homes/ 隔离默认配置，不影响本机 CLI">
                         设为 .provena 默认
                       </button>
                       {p.source !== 'host-shared-ro' && (
@@ -532,8 +569,15 @@ export function CCSwitchControlPlane() {
                     {p.baseUrl && <span>端点: <code>{p.baseUrl}</code></span>}
                   </div>
                   {probe && probe !== 'probing' && (
-                    <p className={probe.ok ? 'model-config-saved' : 'form-error'} style={{ margin: 0, fontSize: '0.74rem' }}>
-                      {probe.ok ? `连通正常（${probe.latencyMs}ms）：${probe.message}` : `探测失败：${probe.message}`}
+                    <p
+                      className={!probe.ok ? 'form-error' : probe.verification === 'passed' ? 'model-config-saved' : 'model-connection-note'}
+                      style={{ margin: 0, fontSize: '0.74rem' }}
+                    >
+                      {!probe.ok
+                        ? `探测未通过：${probe.message}`
+                        : probe.verification === 'local_only'
+                          ? `本地检查（未验证远端服务）：${probe.message}`
+                          : `远端连通已验证（${probe.latencyMs}ms）：${probe.message}`}
                     </p>
                   )}
                 </li>
@@ -559,8 +603,8 @@ export function CCSwitchControlPlane() {
                 value={execRoute ? encodeProfileChoice(execRoute.engine === 'claude-cli' ? 'claude-cli' : 'codex-cli', execRoute.profileId) : ''}
                 onChange={(e) => handleQuickPrimaryChange(e.currentTarget.value)}
               >
-                <option value="">（自动选择已配置档案）</option>
-                {configuredProfiles.map((p) => {
+                <option value="">（自动选择本机可调度档案）</option>
+                {selectableProfiles.map((p) => {
                   const eng: EngineKind = p.appType === 'codex' ? 'codex-cli' : 'claude-cli'
                   return (
                     <option key={`primary:${p.appType}:${p.id}`} value={encodeProfileChoice(eng, p.id)}>
@@ -569,6 +613,13 @@ export function CCSwitchControlPlane() {
                   )
                 })}
               </select>
+              {execReady && (
+                <p className="model-connection-note" style={{ margin: '0.25rem 0 0', fontSize: '0.75rem' }}>
+                  {execReady.dispatchable
+                    ? `实际调度：${execReady.engine} · 档案 ${execReady.resolvedProfileId}${execReady.model ? ` (${execReady.model})` : ''}`
+                    : `当前未就绪：${formatPrerequisites(execReady.prerequisites)}`}
+                </p>
+              )}
             </div>
             <div className="field">
               <label htmlFor="quick-review-profile">独立异构盲审模型（可选，推荐与主力不同家族）</label>
@@ -578,7 +629,7 @@ export function CCSwitchControlPlane() {
                 onChange={(e) => handleQuickReviewChange(e.currentTarget.value)}
               >
                 <option value="">（沿用主力模型 · 盲审时确认临时放行）</option>
-                {configuredProfiles.map((p) => {
+                {selectableProfiles.map((p) => {
                   const eng: EngineKind = p.appType === 'codex' ? 'codex-cli' : 'claude-cli'
                   return (
                     <option key={`review:${p.appType}:${p.id}`} value={encodeProfileChoice(eng, p.id)}>
@@ -634,11 +685,15 @@ export function CCSwitchControlPlane() {
                         onChange={(e) => updateRoute(route.role, { profileId: e.currentTarget.value })}
                       >
                         <option value="">{route.role === 'deep_execute' ? '（未单独配置 · 自动沿用主体撰写）' : '（自动匹配已配置档案）'}</option>
-                        {matchingProfiles.map((p) => (
-                          <option key={`${p.appType}:${p.id}`} value={p.id}>
-                            {p.name}{p.model ? ` (${p.model})` : ''}{p.configured ? '' : ' [待填密钥]'}
-                          </option>
-                        ))}
+                        {matchingProfiles.map((p) => {
+                          const pr = profileReadiness[`${p.appType}:${p.id}`]
+                          const suffix = pr && !pr.dispatchable ? ` [${formatPrerequisites(pr.prerequisites)}]` : ''
+                          return (
+                            <option key={`${p.appType}:${p.id}`} value={p.id}>
+                              {p.name}{p.model ? ` (${p.model})` : ''}{suffix}
+                            </option>
+                          )
+                        })}
                       </select>
                       <input
                         type="number"

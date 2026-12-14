@@ -84,19 +84,55 @@ export interface RoleRoute {
   enablePeerMcp: boolean
 }
 
+export type ReadinessPrerequisite = 'missing_profile' | 'missing_key' | 'missing_login' | 'missing_cli' | string
+export type ReadinessVerification = 'unchecked' | 'local_only' | 'passed' | 'failed' | string
+
+export interface RoleReadiness {
+  appType?: string
+  profileId?: string
+  prerequisites: ReadinessPrerequisite[]
+  dispatchable: boolean
+  verification: ReadinessVerification
+  resolvedProfileId?: string
+  engine?: EngineKind
+  model?: string
+}
+
 export interface ExecutorStatusResponse {
   runtime: RuntimeReport
   ccswitch: CCSwitchHostStatus
   configuredProfiles: number
+  dispatchableProfiles?: number
   totalProfiles: number
   routes: RoleRoute[]
+  roleReadiness?: Partial<Record<ExecutorRole, RoleReadiness>>
+  profileReadiness?: Record<string, RoleReadiness>
 }
 
 export interface ProbeResult {
   ok: boolean
+  verification?: ReadinessVerification
   latencyMs: number
   statusCode?: number
   message: string
+}
+
+export function formatPrerequisites(prereqs: readonly string[] | undefined, en = false): string {
+  if (!prereqs || prereqs.length === 0) return en ? 'Ready to dispatch' : '本机前提齐全'
+  const mapZh: Record<string, string> = {
+    missing_profile: '未配置档案',
+    missing_key: '待填写 API Key',
+    missing_login: '未检测到本地隔离登录态',
+    missing_cli: '缺少对应内置 CLI 组件',
+  }
+  const mapEn: Record<string, string> = {
+    missing_profile: 'Missing profile',
+    missing_key: 'Missing API key',
+    missing_login: 'Missing isolated login',
+    missing_cli: 'Missing built-in CLI binary',
+  }
+  const table = en ? mapEn : mapZh
+  return prereqs.map((p) => table[p] ?? p).join(en ? ', ' : '、')
 }
 
 export interface ExecEvent {

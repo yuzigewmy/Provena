@@ -13,6 +13,7 @@ import (
 // ProbeResult reports live connectivity and discovered models for a CC-Switch profile.
 type ProbeResult struct {
 	OK              bool     `json:"ok"`
+	Verification    string   `json:"verification,omitempty"`
 	ResolvedBaseURL string   `json:"resolvedBaseUrl,omitempty"`
 	AutoCompletedV1 bool     `json:"autoCompletedV1,omitempty"`
 	LatencyMs       int64    `json:"latencyMs"`
@@ -25,18 +26,35 @@ type ProbeResult struct {
 func ProbeProfile(ctx context.Context, profile ResolvedProfile) ProbeResult {
 	start := time.Now()
 	if profile.AuthMode == AuthModeOAuth {
+		if !profile.HasLocalLogin {
+			return ProbeResult{
+				OK:           false,
+				Verification: "unchecked",
+				LatencyMs:    time.Since(start).Milliseconds(),
+				Message:      "未检测到 .provena 隔离 OAuth 登录凭证文件，尚未完成本地登录。",
+			}
+		}
 		return ProbeResult{
-			OK:        true,
-			LatencyMs: time.Since(start).Milliseconds(),
-			Message:   "官方 OAuth 订阅模式由对应 CLI 本地登录态鉴权。",
+			OK:           true,
+			Verification: "local_only",
+			LatencyMs:    time.Since(start).Milliseconds(),
+			Message:      "仅检测到 .provena 本地隔离登录文件（本地检查通过，未连接远端验证鉴权是否有效）。",
+		}
+	}
+	if !profile.HasAPIKey {
+		return ProbeResult{
+			OK:           false,
+			Verification: "unchecked",
+			LatencyMs:    time.Since(start).Milliseconds(),
+			Message:      "该档案尚未填写 API Key。",
 		}
 	}
 	baseURL := strings.TrimSpace(profile.BaseURL)
 	if baseURL == "" {
-		return ProbeResult{OK: false, Message: "该档案未填写接口地址（BaseURL）。"}
+		return ProbeResult{OK: false, Verification: "unchecked", Message: "该档案未填写接口地址（BaseURL）。"}
 	}
 	if _, err := inference.ValidateBaseURL(baseURL); err != nil {
-		return ProbeResult{OK: false, Message: err.Error()}
+		return ProbeResult{OK: false, Verification: "failed", Message: err.Error()}
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -50,7 +68,7 @@ func ProbeProfile(ctx context.Context, profile ResolvedProfile) ProbeResult {
 		}
 		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target+"/models", nil)
 		if err != nil {
-			return ProbeResult{OK: false, Message: err.Error()}
+			return ProbeResult{OK: false, Verification: "failed", Message: err.Error()}
 		}
 		if profile.APIKey != "" {
 			req.Header.Set("x-api-key", profile.APIKey)
@@ -61,14 +79,15 @@ func ProbeProfile(ctx context.Context, profile ResolvedProfile) ProbeResult {
 		latency := time.Since(start).Milliseconds()
 		if err != nil {
 			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-				return ProbeResult{OK: false, LatencyMs: latency, Message: "连接探测超时，请检查网络或中转地址。"}
+				return ProbeResult{OK: false, Verification: "failed", LatencyMs: latency, Message: "连接探测超时，请检查网络或中转地址。"}
 			}
-			return ProbeResult{OK: false, LatencyMs: latency, Message: "无法连接到服务地址，请核对接口配置。"}
+			return ProbeResult{OK: false, Verification: "failed", LatencyMs: latency, Message: "无法连接到服务地址，请核对接口配置。"}
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return ProbeResult{
 				OK:              true,
+				Verification:    "passed",
 				ResolvedBaseURL: baseURL,
 				LatencyMs:       latency,
 				Message:         "Anthropic 兼容端点连通性验证通过。",
@@ -76,6 +95,7 @@ func ProbeProfile(ctx context.Context, profile ResolvedProfile) ProbeResult {
 		}
 		return ProbeResult{
 			OK:              false,
+			Verification:    "failed",
 			ResolvedBaseURL: baseURL,
 			LatencyMs:       latency,
 			Message:         "端点返回非 2xx 状态，请检查 API Key 与接口地址。",
@@ -86,13 +106,15 @@ func ProbeProfile(ctx context.Context, profile ResolvedProfile) ProbeResult {
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		return ProbeResult{
-			OK:        false,
-			LatencyMs: latency,
-			Message:   err.Error(),
+			OK:           false,
+			Verification: "failed",
+			LatencyMs:    latency,
+			Message:      err.Error(),
 		}
 	}
 	return ProbeResult{
 		OK:              true,
+		Verification:    "passed",
 		ResolvedBaseURL: resolvedURL,
 		AutoCompletedV1: autoV1,
 		LatencyMs:       latency,

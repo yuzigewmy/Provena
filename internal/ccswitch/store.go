@@ -106,10 +106,11 @@ type Profile struct {
 // ResolvedProfile is the internal credential-bearing profile kept strictly inside Go host memory.
 type ResolvedProfile struct {
 	Profile
-	APIKey       string
-	ExtraEnv     map[string]string
-	ExtraHeaders map[string]string
-	RawConfig    string // Original TOML config string for codex profiles
+	APIKey        string
+	HasLocalLogin bool
+	ExtraEnv      map[string]string
+	ExtraHeaders  map[string]string
+	RawConfig     string // Original TOML config string for codex profiles
 }
 
 // UpsertProfileInput creates or updates a CC-Switch provider profile.
@@ -624,6 +625,60 @@ func (m *Manager) ActivateHostDefault(_ context.Context, _, _ string) error {
 	return ErrHostIsolationEnforced
 }
 
+// HasIsolatedOAuthCred checks whether an isolated OAuth credential file with non-trivial
+// login state exists strictly inside .provena/homes/{claude,codex}.
+func (m *Manager) HasIsolatedOAuthCred(appType string) bool {
+	if m == nil || m.homesDir == "" {
+		return false
+	}
+	var credPath string
+	if strings.ToLower(strings.TrimSpace(appType)) == AppCodex {
+		credPath = filepath.Join(m.homesDir, "codex", "auth.json")
+	} else {
+		credPath = filepath.Join(m.homesDir, "claude", ".credentials.json")
+	}
+	info, err := os.Stat(credPath)
+	if err != nil || info.IsDir() || info.Size() <= 2 || info.Size() > 1<<20 {
+		return false
+	}
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if len(trimmed) <= 2 {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return true
+	}
+	if len(obj) == 0 {
+		return false
+	}
+	if strings.ToLower(strings.TrimSpace(appType)) == AppCodex && len(obj) == 1 {
+		if _, onlyAPIKey := obj["OPENAI_API_KEY"]; onlyAPIKey {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) attachLoginState(items []ResolvedProfile) []ResolvedProfile {
+	claudeLogged := m.HasIsolatedOAuthCred(AppClaude)
+	codexLogged := m.HasIsolatedOAuthCred(AppCodex)
+	for i := range items {
+		if items[i].AuthMode == AuthModeOAuth {
+			if items[i].AppType == AppCodex {
+				items[i].HasLocalLogin = codexLogged
+			} else {
+				items[i].HasLocalLogin = claudeLogged
+			}
+		}
+	}
+	return items
+}
+
 func (m *Manager) listResolved(ctx context.Context) ([]ResolvedProfile, error) {
 	localItems, err := readProfilesFromDB(ctx, m.db, "provena-isolated-db")
 	if err != nil {
@@ -638,7 +693,7 @@ func (m *Manager) listResolved(ctx context.Context) ([]ResolvedProfile, error) {
 	m.mu.RUnlock()
 
 	if !shared || hostPath == "" {
-		return localItems, nil
+		return m.attachLoginState(localItems), nil
 	}
 
 	var hostItems []ResolvedProfile
@@ -656,7 +711,7 @@ func (m *Manager) listResolved(ctx context.Context) ([]ResolvedProfile, error) {
 		}
 	}
 	if len(hostItems) == 0 {
-		return localItems, nil
+		return m.attachLoginState(localItems), nil
 	}
 	// Present read-only host profiles first, followed by any non-colliding profiles from .provena/cc-switch/cc-switch.db.
 	seen := make(map[string]struct{}, len(hostItems))
@@ -670,7 +725,7 @@ func (m *Manager) listResolved(ctx context.Context) ([]ResolvedProfile, error) {
 			merged = append(merged, loc)
 		}
 	}
-	return merged, nil
+	return m.attachLoginState(merged), nil
 }
 
 func cloneResolved(in []ResolvedProfile) []ResolvedProfile {

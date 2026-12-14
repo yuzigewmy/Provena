@@ -116,7 +116,10 @@ const zhMessages = {
   'details.deliverables': '预期交付物',
   'details.status': '状态',
   'details.status.archived': '已归档',
-  'details.status.ready': '已就绪',
+  'details.status.ready': '已保存',
+  'details.capability.localReady': '本地编辑与检查可用',
+  'details.capability.aiReady': 'AI 写作已就绪',
+  'details.capability.aiPending': 'AI 写作待连接',
   'details.createdAt': '创建时间',
   'details.revision': '修订',
 
@@ -312,7 +315,10 @@ const enMessages: Record<I18nKey, string> = {
   'details.deliverables': 'Deliverables',
   'details.status': 'Status',
   'details.status.archived': 'Archived',
-  'details.status.ready': 'Ready',
+  'details.status.ready': 'Saved',
+  'details.capability.localReady': 'Local editing & checks ready',
+  'details.capability.aiReady': 'AI writing ready',
+  'details.capability.aiPending': 'AI writing pending setup',
   'details.createdAt': 'Created',
   'details.revision': 'Revision',
 

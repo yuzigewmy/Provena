@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,5 +278,86 @@ func TestCheckAdversarialWarnAndWaive(t *testing.T) {
 	v3 := CheckAdversarial("glm-4.7", "glm-4.7", true)
 	if !v3.Allowed || !v3.SameModelWarning || v3.Status != executor.AdversarialSameWaived {
 		t.Fatalf("expected same_model_waived when waived, got %+v", v3)
+	}
+}
+
+func TestOAuthProbeDoesNotImplyRemoteAuth(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	mgr, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	claudeOAuth, err := mgr.ResolveProfile(ctx, "claude-oauth", AppClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resNoLogin := ProbeProfile(ctx, claudeOAuth)
+	if resNoLogin.OK {
+		t.Fatalf("expected unauthenticated OAuth probe OK=false, got %+v", resNoLogin)
+	}
+	if resNoLogin.Verification != "unchecked" {
+		t.Fatalf("expected Verification=unchecked without login file, got %q", resNoLogin.Verification)
+	}
+
+	// ActivateIsolatedDefault on an OAuth profile writes empty "{}\n" and must NOT count as OAuth login.
+	if err := mgr.ActivateIsolatedDefault(ctx, AppCodex, "codex-oauth"); err != nil {
+		t.Fatal(err)
+	}
+	codexAfterActivate, err := mgr.ResolveProfile(ctx, "codex-oauth", AppCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resEmptyAuth := ProbeProfile(ctx, codexAfterActivate); resEmptyAuth.OK {
+		t.Fatalf("empty auth.json from ActivateIsolatedDefault must not count as OAuth login: %+v", resEmptyAuth)
+	}
+
+	credFile := filepath.Join(mgr.HomesDir(), "claude", ".credentials.json")
+	if err := os.WriteFile(credFile, []byte(`{"oauth":"isolated-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeLogged, err := mgr.ResolveProfile(ctx, "claude-oauth", AppClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resLocal := ProbeProfile(ctx, claudeLogged)
+	if !resLocal.OK || resLocal.Verification != "local_only" {
+		t.Fatalf("expected OAuth with isolated file OK=true Verification=local_only, got %+v", resLocal)
+	}
+
+	status := http.StatusUnauthorized
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.3-codex"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	if _, err := mgr.UpsertProfile(ctx, UpsertProfileInput{
+		ID:       "codex-probe-test",
+		AppType:  AppCodex,
+		Name:     "Codex Probe Test",
+		BaseURL:  srv.URL,
+		APIKey:   "test-token-secret-probe",
+		Model:    "gpt-5.3-codex",
+		AuthMode: AuthModeAPIKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apiProf, err := mgr.ResolveProfile(ctx, "codex-probe-test", AppCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resFail := ProbeProfile(ctx, apiProf)
+	if resFail.OK || resFail.Verification != "failed" {
+		t.Fatalf("expected 401 probe OK=false Verification=failed, got %+v", resFail)
+	}
+	status = http.StatusOK
+	resPass := ProbeProfile(ctx, apiProf)
+	if !resPass.OK || resPass.Verification != "passed" {
+		t.Fatalf("expected 200 probe OK=true Verification=passed, got %+v", resPass)
 	}
 }

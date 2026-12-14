@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { formatPrerequisites, getExecutorStatus } from './executorApi'
+import type { RoleReadiness } from './executorApi'
 import { startModeHelp, startModeLabel, t, useLocale } from './i18n'
 import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
 import type { ReviewDraftOptions } from './ProjectTemplatePicker'
@@ -62,9 +64,22 @@ export function CreateProjectForm({ templateItems, onCreated }: {
   const [pending, setPending] = useState(false)
   const [titleError, setTitleError] = useState('')
   const [submitError, setSubmitError] = useState('')
+  const [workflowReadiness, setWorkflowReadiness] = useState<RoleReadiness>()
   const titleInput = useRef<HTMLInputElement>(null)
   const attempt = useRef<CreateProject | null>(null)
   const saving = useRef(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getExecutorStatus(undefined, controller.signal).then((st) => {
+      if (!controller.signal.aborted) {
+        setWorkflowReadiness(st.roleReadiness?.workflow_execute)
+      }
+    }).catch(() => {
+      // Optional status lookup; submission still validates authoritatively on server.
+    })
+    return () => controller.abort()
+  }, [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -225,6 +240,11 @@ export function CreateProjectForm({ templateItems, onCreated }: {
               .map((value) => <option key={value} value={value}>{startModeLabel(locale, value)}</option>)}
           </select>
           <p className="workflow-note" id="project-start-mode-help">{startModeHelp(locale, effectiveStartMode)}</p>
+          {effectiveStartMode === 'start_workflow' && workflowReadiness && !workflowReadiness.dispatchable && (
+            <p className="workflow-note" role="status">
+              当前 AI 工作流执行尚未就绪（缺项：{formatPrerequisites(workflowReadiness.prerequisites, locale === 'en')}）。可先改选「{startModeLabel(locale, 'save_only')}」直接使用本地稿件编辑、数字检查与配对计算，或先配置模型连接。
+            </p>
+          )}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。
           </p>}
