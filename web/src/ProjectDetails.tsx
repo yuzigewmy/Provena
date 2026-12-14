@@ -111,6 +111,7 @@ function tabFromHash(hash: string): ProjectDomainTab | undefined {
   switch (id) {
     case 'project-workspace':
     case 'workspace-bundle':
+    case 'advisor-bundle-preset':
     case 'manuscript-evidence-anchor':
     case 'manuscript-check-anchor':
       return 'manuscript'
@@ -990,6 +991,7 @@ export function ProjectDetails({
                 projectId={project.projectId}
                 bundleSelection={bundleSelection}
                 onOpenBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#workspace-bundle' })}
+                onOpenAdvisorBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#advisor-bundle-preset' })}
               />
               {project.templateId === 'engineering_project' && (
                 <EngineeringPreview

@@ -34,6 +34,8 @@ func (s *Store) registerWorkspace(mux *http.ServeMux, pdfFont string) {
 	mux.HandleFunc(path+"/extract-word", methodNotAllowed("POST"))
 	mux.HandleFunc("POST "+path+"/bundle", s.handleWorkspaceBundle)
 	mux.HandleFunc(path+"/bundle", methodNotAllowed("POST"))
+	mux.HandleFunc("POST "+path+"/bundle/preview", s.handleWorkspaceBundlePreview)
+	mux.HandleFunc(path+"/bundle/preview", methodNotAllowed("POST"))
 	mux.HandleFunc("GET "+path+"/versions", s.handleListWorkspace(true))
 	mux.HandleFunc("GET "+path+"/versions/{versionId}", s.handleWorkspaceVersion)
 	mux.HandleFunc("GET "+path+"/versions/{versionId}/download", s.handleDownloadWorkspaceVersion)

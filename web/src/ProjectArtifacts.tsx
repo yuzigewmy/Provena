@@ -90,6 +90,7 @@ type Props = {
   projectId: string
   bundleSelection: BundleSelection
   onOpenBundle?: () => void
+  onOpenAdvisorBundle?: () => void
 }
 
 export function ProjectArtifacts(props: Props) {
@@ -101,7 +102,7 @@ export function ProjectArtifacts(props: Props) {
   </details>
 }
 
-function ArtifactList({ projectId, bundleSelection, onOpenBundle }: Props) {
+function ArtifactList({ projectId, bundleSelection, onOpenBundle, onOpenAdvisorBundle }: Props) {
   const locale = useLocale()
   const id = useId()
   const [search, setSearch] = useState('')
@@ -148,24 +149,40 @@ function ArtifactList({ projectId, bundleSelection, onOpenBundle }: Props) {
           ? `ZIP bundle checklist: ${bundleSelection.items.length} selected`
           : `工作区 ZIP 清单已选 ${bundleSelection.items.length} 项`}
       </span>
-      {onOpenBundle ? (
-        <button
-          className={bundleSelection.items.length > 0 ? 'button primary' : 'button outline'}
-          type="button"
-          data-project-artifacts-open-bundle
-          onClick={onOpenBundle}
-        >
-          {locale === 'en'
-            ? `Go to ZIP Export (${bundleSelection.items.length})`
-            : `前往查看并下载 ZIP（${bundleSelection.items.length} 项）`}
-        </button>
-      ) : (
-        <a className="button outline" href="#workspace-bundle">
-          {locale === 'en'
-            ? `Go to ZIP Export (${bundleSelection.items.length})`
-            : `前往查看并下载 ZIP（${bundleSelection.items.length} 项）`}
-        </a>
-      )}
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        {onOpenAdvisorBundle ? (
+          <button
+            className="button primary"
+            type="button"
+            data-project-artifacts-open-advisor-bundle
+            onClick={onOpenAdvisorBundle}
+          >
+            {locale === 'en' ? 'Advisor Review Bundle →' : '导师审阅包预设 →'}
+          </button>
+        ) : (
+          <a className="button primary" href="#advisor-bundle-preset">
+            {locale === 'en' ? 'Advisor Review Bundle →' : '导师审阅包预设 →'}
+          </a>
+        )}
+        {onOpenBundle ? (
+          <button
+            className="button outline"
+            type="button"
+            data-project-artifacts-open-bundle
+            onClick={onOpenBundle}
+          >
+            {locale === 'en'
+              ? `Manual ZIP Checklist (${bundleSelection.items.length})`
+              : `手选工作区 ZIP（${bundleSelection.items.length} 项）`}
+          </button>
+        ) : (
+          <a className="button outline" href="#workspace-bundle">
+            {locale === 'en'
+              ? `Manual ZIP Checklist (${bundleSelection.items.length})`
+              : `手选工作区 ZIP（${bundleSelection.items.length} 项）`}
+          </a>
+        )}
+      </div>
     </div>
     <div className="project-artifacts-filters">
       <label className="field" htmlFor={`${id}-kind`}>

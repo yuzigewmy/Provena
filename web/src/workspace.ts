@@ -140,6 +140,158 @@ export const workspaceBundleSizeLimit = workspaceBundleSizeLimitMiB * 1024 * 102
 
 export type WorkspaceBundleItem = { kind: 'version' | 'material' | 'artifact'; id: string }
 
+export type AdvisorDeliveryMode = 'review' | 'discussion'
+
+export interface WorkspaceBundleResolvedEntry {
+  name: string
+  kind: WorkspaceBundleItem['kind']
+  path: string
+  versionId?: string
+  materialId?: string
+  artifactId?: string
+  sha256: string
+  size: number
+  createdAt: string
+}
+
+export interface AdvisorSuggestedItem {
+  kind: WorkspaceBundleItem['kind']
+  id: string
+  name: string
+  size: number
+  reason: 'referenced_figure' | 'linked_comparison_report' | string
+}
+
+export interface AdvisorBundleWarning {
+  code: string
+  message: string
+  ref?: string
+}
+
+export interface AdvisorReviewIssue {
+  line?: number
+  category: string
+  metric?: string
+  selectedValue?: string
+  sourceVersionShort?: string
+  inputVersionShort?: string
+}
+
+export interface AdvisorReviewSummary {
+  linkedCount: number
+  comparedCount: number
+  mismatchedCount: number
+  pendingReviewCount: number
+  sourceChangedCount: number
+  issues: AdvisorReviewIssue[]
+}
+
+export interface AdvisorBundlePreview {
+  files: WorkspaceBundleResolvedEntry[]
+  suggestedItems?: AdvisorSuggestedItem[]
+  warnings: AdvisorBundleWarning[]
+  totalBytes: number
+  requiresDiscussionMode: boolean
+  disclosure: string
+  reviewSummary?: AdvisorReviewSummary
+  previewHash: string
+}
+
+export class AdvisorBundleConflictError extends ProjectApiError {
+  readonly preview?: AdvisorBundlePreview
+  constructor(message: string, status: number, code?: string, preview?: AdvisorBundlePreview) {
+    super(message, status, code)
+    this.preview = preview
+  }
+}
+
+function isAdvisorBundlePreview(value: unknown): value is AdvisorBundlePreview {
+  const pv = value as Partial<AdvisorBundlePreview> | null
+  return !!pv && Array.isArray(pv.files) && Array.isArray(pv.warnings)
+    && typeof pv.totalBytes === 'number' && Number.isSafeInteger(pv.totalBytes) && pv.totalBytes >= 0
+    && typeof pv.requiresDiscussionMode === 'boolean'
+    && typeof pv.disclosure === 'string'
+    && typeof pv.previewHash === 'string' && pv.previewHash.length > 0
+}
+
+export async function previewAdvisorBundle(
+  projectId: string,
+  input: {
+    mainVersionId: string
+    items: readonly WorkspaceBundleItem[]
+    includeReviewSummary: boolean
+  },
+  signal: AbortSignal,
+): Promise<AdvisorBundlePreview> {
+  if (!isPathId(input.mainVersionId)) {
+    throw new ProjectApiError('请选择已保存的主稿版本。', 400)
+  }
+  return request(`${filesPath(projectId)}/bundle/preview`, isAdvisorBundlePreview, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      preset: 'advisor',
+      mainVersionId: input.mainVersionId,
+      items: input.items.map(({ kind, id }) => ({ kind, id })),
+      includeReviewSummary: input.includeReviewSummary,
+    }),
+    signal,
+    cache: 'no-store',
+  })
+}
+
+export async function readAdvisorBundle(
+  projectId: string,
+  input: {
+    mainVersionId: string
+    items: readonly WorkspaceBundleItem[]
+    includeReviewSummary: boolean
+    previewHash: string
+    deliveryMode: AdvisorDeliveryMode
+  },
+  signal: AbortSignal,
+): Promise<Blob> {
+  const path = `${filesPath(projectId)}/bundle`
+  const zipType = 'application/zip'
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      mode: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      signal,
+      headers: { Accept: zipType, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'advisor',
+        mainVersionId: input.mainVersionId,
+        items: input.items.map(({ kind, id }) => ({ kind, id })),
+        includeReviewSummary: input.includeReviewSummary,
+        previewHash: input.previewHash,
+        deliveryMode: input.deliveryMode,
+      }),
+    })
+  } catch (cause) {
+    if (signal.aborted) throw cause
+    throw new ProjectApiError('无法连接到项目服务，请检查连接后重试。', 0)
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as {
+      error?: { message?: unknown; code?: unknown }
+      preview?: unknown
+    } | null
+    const message = typeof body?.error?.message === 'string' && body.error.message.trim()
+      ? body.error.message
+      : `无法导出导师审阅包（HTTP ${response.status}）。`
+    const code = typeof body?.error?.code === 'string' ? body.error.code : undefined
+    const refreshed = isAdvisorBundlePreview(body?.preview) ? body.preview : undefined
+    throw new AdvisorBundleConflictError(message, response.status, code, refreshed)
+  }
+  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase()
+  if (contentType !== zipType) throw new ProjectApiError('项目服务返回的文件无法识别为 ZIP。', 422)
+  return response.blob()
+}
+
 export function workspaceBundleItemKey({ kind, id }: WorkspaceBundleItem) {
   return `${kind}:${id}`
 }

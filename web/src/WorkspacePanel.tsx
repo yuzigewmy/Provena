@@ -1095,6 +1095,11 @@ function ProjectWorkspace({
           <SelectionEdit projectId={projectId} versionId={document.versionId} selection={selection}
             prefillInstruction={editPrefill}
             disabled={locked || dirty || conflict} onApplying={setApplying} onApplied={loadDocument} />
+          <div className="workspace-actions" style={{ marginTop: '0.6rem' }}>
+            <a className="button outline" href="#advisor-bundle-preset">
+              生成导师审阅包（固定主稿版本） →
+            </a>
+          </div>
         </div>
         <div className="workspace-section-card">
           <h5 className="workspace-section-title">评审与多轮审稿</h5>
@@ -1106,7 +1111,8 @@ function ProjectWorkspace({
     <details className="workspace-subpanel workspace-tools-drawer">
       <summary>工作区管理工具（跨来源打包 · 批量恢复 · 编辑历史）</summary>
       <div className="workspace-subpanel-body">
-        <WorkspaceBundle projectId={projectId} selection={bundleSelection} />
+        <WorkspaceBundle projectId={projectId} selection={bundleSelection}
+          currentManuscript={document && isMarkdown && !dirty && !conflict ? document : undefined} />
         <WorkspaceBatchRestore projectId={projectId} onRestored={(restoredPaths) => {
           page.retry()
           if (currentPath && restoredPaths.includes(currentPath) && !dirty) {

@@ -1,9 +1,12 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { errorMessage } from './projects'
 import {
-  readWorkspaceBundle, workspaceBundleItemKey, workspaceBundleLimit, workspaceBundleSizeLimit, workspaceBundleSizeLimitMiB,
+  AdvisorBundleConflictError, listFiles, previewAdvisorBundle, readAdvisorBundle, readWorkspaceBundle,
+  workspaceBundleItemKey, workspaceBundleLimit, workspaceBundleSizeLimit, workspaceBundleSizeLimitMiB,
 } from './workspace'
-import type { FileRecord, WorkspaceBundleItem } from './workspace'
+import type {
+  AdvisorBundlePreview, AdvisorDeliveryMode, AdvisorSuggestedItem, FileRecord, WorkspaceBundleItem,
+} from './workspace'
 
 export type BundleEntry = WorkspaceBundleItem & { name: string; size: number }
 
@@ -74,9 +77,10 @@ export function WorkspaceArtifactBundleAdd({ artifactId, name, size, selection }
   return <WorkspaceBundleAdd item={{ kind: 'artifact', id: artifactId, name, size }} source="artifact" selection={selection} />
 }
 
-export function WorkspaceBundle({ projectId, selection: { items, onRemove } }: {
+export function WorkspaceBundle({ projectId, selection: { items, onRemove }, currentManuscript }: {
   projectId: string
   selection: BundleSelection
+  currentManuscript?: Pick<FileRecord, 'path' | 'versionId' | 'size'>
 }) {
   const active = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
@@ -155,5 +159,357 @@ export function WorkspaceBundle({ projectId, selection: { items, onRemove } }: {
         onClick={() => void download()}>{busy ? '正在打包…' : error ? '重试下载工作区 ZIP' : '下载工作区 ZIP'}</button>
     </div>
     {error && <p className="form-error" id="workspace-bundle-error" role="alert">{error}</p>}
+    <AdvisorBundlePreset projectId={projectId} currentManuscript={currentManuscript} manualItems={items} />
   </section>
+}
+
+const issueCategoryLabels: Record<string, string> = {
+  numerical_mismatch: '数值与对比结果不一致',
+  pending_historical_link: '换版后历史证据待复核',
+  source_changed: '上游数据源已更新待确认',
+}
+
+function AdvisorBundlePreset({
+  projectId,
+  currentManuscript,
+  manualItems,
+}: {
+  projectId: string
+  currentManuscript?: Pick<FileRecord, 'path' | 'versionId' | 'size'>
+  manualItems: readonly BundleEntry[]
+}) {
+  const [markdownFiles, setMarkdownFiles] = useState<FileRecord[]>([])
+  const [mainVersionId, setMainVersionId] = useState<string>(currentManuscript?.versionId ?? '')
+  const [extraKeys, setExtraKeys] = useState<string[]>([])
+  const [knownExtras, setKnownExtras] = useState<AdvisorSuggestedItem[]>([])
+  const [includeReviewSummary, setIncludeReviewSummary] = useState(true)
+  const [deliveryMode, setDeliveryMode] = useState<AdvisorDeliveryMode>('review')
+  const [preview, setPreview] = useState<AdvisorBundlePreview>()
+  const [loadingPreview, setLoadingPreview] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const exportAbort = useRef<AbortController | null>(null)
+
+  useLayoutEffect(() => () => exportAbort.current?.abort(), [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+    void listFiles(projectId, signal, undefined, 'markdown').then((page) => {
+      if (controller.signal.aborted) return
+      setMarkdownFiles(page.items)
+      setMainVersionId((prev) => prev || currentManuscript?.versionId || page.items[0]?.versionId || '')
+    }).catch(() => {
+      // Keep manual selection usable if file listing fails.
+    })
+    return () => controller.abort()
+  }, [projectId, currentManuscript?.versionId])
+
+  function selectMainManuscript(nextVersionId: string) {
+    setMainVersionId(nextVersionId)
+    // Strictly pre-select ONLY the chosen main manuscript version!
+    setExtraKeys([])
+    setKnownExtras([])
+    setPreview(undefined)
+    setNotice('')
+    setError('')
+  }
+
+  const candidateMap = new Map<string, AdvisorSuggestedItem>()
+  for (const s of knownExtras) {
+    if (!(s.kind === 'version' && s.id === mainVersionId)) {
+      candidateMap.set(workspaceBundleItemKey(s), s)
+    }
+  }
+  for (const s of preview?.suggestedItems ?? []) {
+    if (!(s.kind === 'version' && s.id === mainVersionId)) {
+      candidateMap.set(workspaceBundleItemKey(s), s)
+    }
+  }
+  for (const m of manualItems) {
+    if (!(m.kind === 'version' && m.id === mainVersionId)) {
+      const k = workspaceBundleItemKey(m)
+      if (!candidateMap.has(k)) {
+        candidateMap.set(k, { kind: m.kind, id: m.id, name: m.name, size: m.size, reason: 'manual_candidate' })
+      }
+    }
+  }
+  const optionalCandidates = [...candidateMap.values()]
+
+  const pinnedItems: WorkspaceBundleItem[] = mainVersionId
+    ? [
+        { kind: 'version', id: mainVersionId },
+        ...extraKeys
+          .map((key) => {
+            const sep = key.indexOf(':')
+            if (sep <= 0) return null
+            const kind = key.slice(0, sep) as WorkspaceBundleItem['kind']
+            const id = key.slice(sep + 1)
+            return (kind === 'version' && id === mainVersionId) ? null : { kind, id }
+          })
+          .filter((item): item is WorkspaceBundleItem => item !== null),
+      ]
+    : []
+
+  const itemsSignature = pinnedItems.map(workspaceBundleItemKey).join('|')
+
+  useEffect(() => {
+    if (!mainVersionId) {
+      setPreview(undefined)
+      return
+    }
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
+    setLoadingPreview(true)
+    setError('')
+    void previewAdvisorBundle(projectId, {
+      mainVersionId,
+      items: pinnedItems,
+      includeReviewSummary,
+    }, signal).then((res) => {
+      if (controller.signal.aborted) return
+      setPreview(res)
+      if (res.suggestedItems?.length) {
+        setKnownExtras((prev) => {
+          const merged = new Map(prev.map((it) => [workspaceBundleItemKey(it), it]))
+          for (const s of res.suggestedItems ?? []) merged.set(workspaceBundleItemKey(s), s)
+          return [...merged.values()]
+        })
+      }
+      if (res.requiresDiscussionMode) {
+        setDeliveryMode('discussion')
+      }
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(cause))
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingPreview(false)
+    })
+    return () => controller.abort()
+  }, [projectId, mainVersionId, itemsSignature, includeReviewSummary])
+
+  function toggleExtra(item: AdvisorSuggestedItem) {
+    const key = workspaceBundleItemKey(item)
+    setNotice('')
+    setExtraKeys((prev) => prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key])
+  }
+
+  async function exportAdvisorZip() {
+    if (!preview || !mainVersionId || exportAbort.current) return
+    const controller = new AbortController()
+    exportAbort.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])
+    setExporting(true)
+    setError('')
+    setNotice('')
+    try {
+      const blob = await readAdvisorBundle(projectId, {
+        mainVersionId,
+        items: pinnedItems,
+        includeReviewSummary,
+        previewHash: preview.previewHash,
+        deliveryMode,
+      }, signal)
+      signal.throwIfAborted()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'advisor-review-bundle.zip'
+      link.hidden = true
+      document.body.append(link)
+      try {
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      }
+      setNotice('已导出固定主稿版本的导师审阅包（advisor-review-bundle.zip）。')
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      if (cause instanceof AdvisorBundleConflictError && cause.preview) {
+        setPreview(cause.preview)
+        if (cause.preview.requiresDiscussionMode) setDeliveryMode('discussion')
+        setError(`${cause.message}（预览已按原选主稿版本刷新，不会自动替换为您未确认的新稿）`)
+      } else {
+        setError(errorMessage(cause))
+      }
+    } finally {
+      exportAbort.current = null
+      if (!controller.signal.aborted) setExporting(false)
+    }
+  }
+
+  const mainOptions = [...markdownFiles]
+  if (currentManuscript && !mainOptions.some((f) => f.versionId === currentManuscript.versionId)) {
+    mainOptions.unshift({
+      path: currentManuscript.path,
+      versionId: currentManuscript.versionId,
+      size: currentManuscript.size,
+      sha256: '',
+      createdAt: '',
+    })
+  }
+
+  return (
+    <div id="advisor-bundle-preset" className="workspace-section-card" style={{ marginTop: '0.85rem' }}>
+      <h5 className="workspace-section-title">导师审阅包预设（固定主稿版本 · 默认排除未选原始资料）</h5>
+      <p className="workspace-note">
+        选定主稿后仅预选该固定版本，默认排除历史草稿、原始问卷数据表、原始 CSV、模型运行轨迹与未选附件。
+      </p>
+
+      {mainOptions.length === 0 ? (
+        <p className="workspace-note" role="status">暂无已保存的 Markdown 稿件。请先在文本工作区保存主稿后再生成导师审阅包。</p>
+      ) : (
+        <>
+          <div className="field" style={{ marginTop: '0.5rem' }}>
+            <label htmlFor="advisor-main-version-select">选定主稿（固定版本）</label>
+            <select
+              id="advisor-main-version-select"
+              value={mainVersionId}
+              disabled={exporting}
+              onChange={(e) => selectMainManuscript(e.currentTarget.value)}
+            >
+              {mainOptions.map((f) => (
+                <option key={f.versionId} value={f.versionId}>
+                  {f.path}（版本 {f.versionId.slice(0, 8)}）
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {optionalCandidates.length > 0 && (
+            <div style={{ marginTop: '0.6rem' }}>
+              <strong style={{ fontSize: '0.85rem' }}>可勾选关联图表与对比报告（默认不勾选）</strong>
+              <ul className="workspace-list" role="list" style={{ marginTop: '0.35rem' }}>
+                {optionalCandidates.map((cand) => {
+                  const key = workspaceBundleItemKey(cand)
+                  const checked = extraKeys.includes(key)
+                  const reasonLabel = cand.reason === 'referenced_figure'
+                    ? '正文引用图表'
+                    : cand.reason === 'linked_comparison_report'
+                      ? '关联配对对比报告'
+                      : 'ZIP 清单候选项'
+                  return (
+                    <li key={key}>
+                      <label className="workflow-checkpoint" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={exporting || (!checked && pinnedItems.length >= workspaceBundleLimit)}
+                          onChange={() => toggleExtra(cand)}
+                        />
+                        <span>
+                          <bdi>{cand.name}</bdi>{' '}
+                          <span className="workspace-note">（{reasonLabel} · {cand.id.slice(0, 8)}）</span>
+                        </span>
+                      </label>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+
+          <label className="workflow-checkpoint" style={{ marginTop: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <input
+              type="checkbox"
+              checked={includeReviewSummary}
+              disabled={exporting}
+              onChange={(e) => setIncludeReviewSummary(e.currentTarget.checked)}
+            />
+            <span>附带结构化未决项摘要（仅含行号、问题类别、来源版本短标识与选定指标值，不含正文原句或原始数据）</span>
+          </label>
+
+          {loadingPreview && <p className="workspace-note" role="status">正在核对固定版本与证据状态预览…</p>}
+
+          {preview && (
+            <div className="execution-preview-card" role="region" aria-label="导师审阅包内容预览" style={{ marginTop: '0.65rem' }}>
+              <div className="workspace-note">
+                <strong>将打包文件（{preview.files.length} / {workspaceBundleLimit} 项 · 共 {sizeFormat.format(preview.totalBytes / (1024 * 1024))} MiB）：</strong>
+              </div>
+              <ol className="workspace-list" style={{ marginTop: '0.35rem' }}>
+                {preview.files.map((f) => (
+                  <li key={`${f.kind}:${f.versionId ?? f.materialId ?? f.artifactId}`}>
+                    <span>
+                      <code>{f.name}</code> ← <bdi>{f.path}</bdi>
+                      {f.versionId === mainVersionId ? '（主稿固定版本）' : ''}
+                    </span>
+                    <span className="workspace-note">SHA-256 <code>{f.sha256.slice(0, 12)}</code></span>
+                  </li>
+                ))}
+              </ol>
+
+              {preview.warnings.length > 0 && (
+                <div className="workflow-bridge-banner warn" role="alert" style={{ marginTop: '0.55rem' }}>
+                  <div className="workflow-bridge-copy">
+                    <strong>检出未决项或缺项（仅允许作为「中期讨论稿」导出）：</strong>
+                    <ul style={{ margin: '0.25rem 0 0 1.1rem', padding: 0 }}>
+                      {preview.warnings.map((w, idx) => (
+                        <li key={`${w.code}-${idx}`}>{w.message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {includeReviewSummary && preview.reviewSummary && (
+                <div style={{ marginTop: '0.55rem', fontSize: '0.82rem' }}>
+                  <strong>manifest.json 未决项摘要预览：</strong>{' '}
+                  <span>
+                    已关联 {preview.reviewSummary.linkedCount} 项 · 已比对 {preview.reviewSummary.comparedCount} 项 ·
+                    不一致 {preview.reviewSummary.mismatchedCount} 项 · 待复核 {preview.reviewSummary.pendingReviewCount} 项 ·
+                    数据源更新 {preview.reviewSummary.sourceChangedCount} 项
+                  </span>
+                  {preview.reviewSummary.issues.length > 0 && (
+                    <ul style={{ margin: '0.25rem 0 0 1.1rem', padding: 0 }}>
+                      {preview.reviewSummary.issues.map((iss, i) => (
+                        <li key={i}>
+                          {iss.line ? `第 ${iss.line} 行 · ` : ''}
+                          {issueCategoryLabels[iss.category] ?? iss.category}
+                          {iss.metric ? ` · 指标 ${iss.metric}=${iss.selectedValue ?? ''}` : ''}
+                          {iss.sourceVersionShort ? ` · 来源版本 ${iss.sourceVersionShort}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <p className="workspace-note" style={{ marginTop: '0.5rem' }}>{preview.disclosure}</p>
+
+              <div className="field" style={{ marginTop: '0.55rem' }}>
+                <label htmlFor="advisor-delivery-mode">交付用途声明</label>
+                <select
+                  id="advisor-delivery-mode"
+                  value={preview.requiresDiscussionMode ? 'discussion' : deliveryMode}
+                  disabled={exporting}
+                  onChange={(e) => setDeliveryMode(e.currentTarget.value === 'discussion' ? 'discussion' : 'review')}
+                >
+                  <option value="review" disabled={preview.requiresDiscussionMode}>
+                    正式审阅稿（review）{preview.requiresDiscussionMode ? ' — 需先清零缺项与待复核证据' : ''}
+                  </option>
+                  <option value="discussion">中期讨论稿（discussion）— 显式带未决项供导师讨论</option>
+                </select>
+              </div>
+
+              <div className="workspace-actions" style={{ marginTop: '0.55rem' }}>
+                <button
+                  type="button"
+                  className="button primary"
+                  data-advisor-bundle-export
+                  disabled={exporting || loadingPreview}
+                  onClick={() => void exportAdvisorZip()}
+                >
+                  {exporting ? '正在校验固定版本并打包…' : '确认导出导师审阅包 ZIP'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {notice && <p className="model-config-saved" role="status" style={{ marginTop: '0.45rem' }}>{notice}</p>}
+          {error && <p className="form-error" role="alert" style={{ marginTop: '0.45rem' }}>{error}</p>}
+        </>
+      )}
+    </div>
+  )
 }
