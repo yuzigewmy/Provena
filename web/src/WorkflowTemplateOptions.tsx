@@ -179,7 +179,7 @@ export function WorkflowTemplateOptions({
           <div className="workflow-bridge-copy">
             <strong>已直接打通「互动问卷」实证闭环</strong>
             <span className="workflow-note">
-              除下方自动化调研报告工作流外，你可随时在本项目内设计跳转问卷、发布填答外链、回收答卷 CSV，并使用内置 Cochran 样本量计算器与统计清洗分析。
+              除下方自动化调研报告工作流外，你可随时在本项目内设计跳转问卷、发布工作台填答链接（默认回环监听下当前地址仅供本机访问）、回收答卷 CSV，并使用内置 Cochran 样本量计算器与统计清洗分析。
             </span>
           </div>
           <button type="button" className="button primary" onClick={onOpenSurvey}>

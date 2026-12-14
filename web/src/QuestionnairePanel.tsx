@@ -179,6 +179,11 @@ function QuestionnaireBranchPreview({ definition }: { definition: QuestionnaireD
   </section>
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return clean === 'localhost' || clean === '::1' || clean === '127.0.0.1' || /^127\.\d+\.\d+\.\d+$/.test(clean)
+}
+
 export function QuestionnairePanel({ projectId, archived = false }: { projectId: string; archived?: boolean }) {
   const id = useId()
   const [snapshot, setSnapshot] = useState<QuestionnaireSnapshot>()
@@ -186,6 +191,7 @@ export function QuestionnairePanel({ projectId, archived = false }: { projectId:
   const [pending, setPending] = useState<Operation>()
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
+  const [copied, setCopied] = useState(false)
   const [needsRefresh, setNeedsRefresh] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
@@ -194,6 +200,9 @@ export function QuestionnairePanel({ projectId, archived = false }: { projectId:
   const definition = draft ?? snapshot
   const published = snapshot?.status === 'PUBLISHED'
   const editable = snapshot?.status === 'DRAFT' && !archived
+  const reachNotice = typeof window === 'undefined' || isLoopbackHostname(window.location.hostname)
+    ? '当前地址仅供本机访问'
+    : '填写者须能访问此工作台地址'
   const publicUrl = published && snapshot.publicId && !archived
     ? new URL(questionnaireLink(snapshot.publicId), window.location.origin).href : undefined
 
@@ -254,7 +263,13 @@ export function QuestionnairePanel({ projectId, archived = false }: { projectId:
         setSnapshot(next)
         setDraft(undefined)
         setConfirmClose(false)
-        setFeedback(operation === 'save' ? '问卷草稿已保存。' : operation === 'publish' ? '问卷已发布，可以分享填写链接。' : '已停止回收答卷。')
+        setFeedback(
+          operation === 'save'
+            ? '问卷草稿已保存。'
+            : operation === 'publish'
+              ? `问卷已发布（${reachNotice}）。`
+              : '已停止回收答卷。',
+        )
       }
     } catch (cause) {
       if (controller.signal.aborted) return
@@ -309,7 +324,9 @@ export function QuestionnairePanel({ projectId, archived = false }: { projectId:
         <button className="button outline" type="button" disabled={busy || needsRefresh || !!draft || !snapshot.revision}
           onClick={() => void perform('publish')}>{pending === 'publish' ? '正在发布…' : '发布问卷'}</button>
       </div>
-      <p className="questionnaire-note">发布前请保存问卷。发布后题目会固定，填写者可通过链接提交答卷。</p>
+      <p className="questionnaire-note">
+        发布前请保存问卷。发布后题目会固定（<strong>{reachNotice}</strong>，不自动提供互联网公网外链）。
+      </p>
     </form>}
     {snapshot && !editable && <>
       <p><strong dir="auto">{snapshot.title}</strong></p>
@@ -333,9 +350,26 @@ export function QuestionnairePanel({ projectId, archived = false }: { projectId:
       </div>}
     </>}
     {showPreview && definition && definition.questions.length > 0 && <QuestionnaireBranchPreview definition={definition} />}
-    {publicUrl && <p className="questionnaire-note">
-      填写链接 <a className="questionnaire-link" href={publicUrl} target="_blank" rel="noopener noreferrer">{publicUrl}</a>
-    </p>}
+    {publicUrl && <div className="questionnaire-link-box">
+      <p className="questionnaire-note">
+        填写链接（<strong>{reachNotice}</strong>）：{' '}
+        <a className="questionnaire-link" href={publicUrl} target="_blank" rel="noopener noreferrer">{publicUrl}</a>
+      </p>
+      <div className="questionnaire-actions">
+        <button
+          className="button outline"
+          type="button"
+          onClick={() => {
+            void navigator.clipboard?.writeText(publicUrl).then(() => {
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 2500)
+            })
+          }}
+        >
+          {copied ? `已复制（${reachNotice}）` : '复制填写链接'}
+        </button>
+      </div>
+    </div>}
     {snapshot && snapshot.status !== 'DRAFT' && <>
       <p className="questionnaire-note" role="status">已回收 {snapshot.responseCount} 份答卷</p>
       <div className="questionnaire-actions">

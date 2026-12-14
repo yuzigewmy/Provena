@@ -1,6 +1,6 @@
 # 互动问卷
 
-从「互动问卷」模板建项，编辑问卷标题、卷首语和题目。首版支持单选和文本题，可逐题设为必答。草稿可反复保存。点击「发布问卷」后，当前修订成为填写页内容。复制链接即可在能访问同一工作台的浏览器打开填写页。点击「关闭回收」后停止接收新答卷，可继续下载已有数据。
+从「互动问卷」模板建项，编辑问卷标题、卷首语和题目。首版支持单选和文本题，可逐题设为必答。草稿可反复保存。点击「发布问卷」后，当前修订成为填写页内容。默认回环监听下填写地址仅供本机访问；非回环监听时，填写者须能访问此工作台地址（不提供公网托管）。点击「关闭回收」后停止接收新答卷，可继续下载已有数据。
 
 ## 数据与回收
 
@@ -76,7 +76,7 @@ Cronbach α 使用清洗和复核后有效且所选题项均为数值的答卷�
 
 管理接口基址为 `/api/v1/projects/{id}/questionnaire`。使用 `GET` 读取状态，`PUT` 保存草稿。保存、发布和关闭操作以 `expectedRevision` 指定所读修订。单选题可在 `questions[].branches` 中提供 `{ "option", "target" }` 数组，其中 `target` 为后续题号或 `"__END__"`。`POST /publish` 发布，`POST /close` 关闭。`GET /responses.csv` 下载答卷，`POST /responses/material` 将当前答卷保存为项目资料。
 
-填写链接使用 `/?questionnaire={publicId}`。公开接口 `GET /api/v1/questionnaires/{publicId}` 只返回标题、卷首语和已发布题目。向其子路径 `/responses` 提交答案获取回执。关闭或归档项目后，填写接口停止接收新答卷。首版沿用工作台的本机访问范围。
+填写链接使用 `/?questionnaire={publicId}`。公开接口 `GET /api/v1/questionnaires/{publicId}` 只返回标题、卷首语和已发布题目。向其子路径 `/responses` 提交答案获取回执。关闭或归档项目后，填写接口停止接收新答卷。问卷链接沿用当前工作台监听范围：默认回环地址（如 `127.0.0.1` / `localhost`）仅供本机访问；非回环地址下，填写者须能访问此工作台地址，工作台不自动提供互联网公网可达性。
 
 分析使用 `/api/v1/projects/{id}/surveys`。工作簿资料的 `GET /api/v1/projects/{id}/materials/{materialId}/survey-sheets` 返回数据工作表列表。创建分析时用 `options.sheet` 指定表名，可用 `options.planId` 关联同项目的分析计划版本（报告在 `report.planSource` 中保留不可变计划来源）。工作簿报告的 `rows[].sourceRow` 记录 Excel 行号，复核请求使用报告中的 `row` 序号。 [工作簿回归](<../internal/workbench/survey_workbook_test.go>)
 
