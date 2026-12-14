@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ComponentProps, FormEvent } from 'react'
 import { EditHistoryPanel } from './EditHistoryPanel'
 import type { ResearchContext } from './executorApi'
@@ -27,6 +27,7 @@ import { isManuscriptSelection, manuscriptSelectionByteLimit, manuscriptSelectio
 import type { ManuscriptSelection } from './turns'
 import { deleteWorkspaceFile, extractWordText, listFiles, listVersions, readText, readVersion, restoreVersion, saveText } from './workspace'
 import type { Document, FilePage, WorkspaceFileKind } from './workspace'
+import { buildUtf8LineIndex, charRangeToUtf8Selection, utf8RangeToCharSelection } from './utf8Selection'
 import './workspace.css'
 
 const versionDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
@@ -188,11 +189,22 @@ function importTargetPath(fileName: string) {
 
 // The textarea uses LF even when a saved line ending occupies two code units.
 function savedOffset(source: string, offset: number) {
+  if (!source.includes('\r')) return offset
   for (const breakPair of source.matchAll(/\r\n/g)) {
     if (breakPair.index >= offset) break
     offset++
   }
   return offset
+}
+
+function textareaOffset(source: string, sourceOffset: number) {
+  if (!source.includes('\r')) return sourceOffset
+  let crCount = 0
+  for (const breakPair of source.matchAll(/\r\n/g)) {
+    if (breakPair.index >= sourceOffset) break
+    crCount++
+  }
+  return Math.max(0, sourceOffset - crCount)
 }
 
 function requestSignal(controller: AbortController, timeoutMs = 15_000) {
@@ -453,12 +465,17 @@ function ProjectWorkspace({
   const [editPrefill, setEditPrefill] = useState<{ text: string; seq: number }>()
   const [reviewNotice, setReviewNotice] = useState('')
   const operation = useRef<AbortController | null>(null)
+  const selectionRafRef = useRef<number | null>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
   const searchField = useRef<HTMLInputElement>(null)
   const discardPrompt = useRef<HTMLDivElement>(null)
   const manuscriptInput = useRef<HTMLInputElement>(null)
   const currentPath = document?.path
   const dirty = document !== undefined && draft !== document.content
+  const savedUtf8Index = useMemo(
+    () => (document && !dirty ? buildUtf8LineIndex(document.content) : undefined),
+    [document, dirty],
+  )
   const locked = !!busy || applying
   const isMarkdown = document !== undefined && markdownExtension.test(document.path)
   const quoteCandidate = document && isMarkdown && !dirty && selection
@@ -495,7 +512,13 @@ function ProjectWorkspace({
     : dirty ? '请先保存草稿或放弃修改。'
       : applying ? '正在应用修改建议。' : busy ? progress[busy] : undefined
 
-  useEffect(() => () => operation.current?.abort(), [])
+  useEffect(() => () => {
+    operation.current?.abort()
+    if (selectionRafRef.current !== null) {
+      window.cancelAnimationFrame(selectionRafRef.current)
+      selectionRafRef.current = null
+    }
+  }, [])
   useEffect(() => { if (currentPath !== undefined) editor.current?.focus() }, [currentPath])
   useEffect(() => { if (destination) discardPrompt.current?.focus() }, [destination])
 
@@ -509,27 +532,26 @@ function ProjectWorkspace({
     setReviewNotice('')
   }
 
-  function selectByteRange(content: string, startByte: number, endByte: number) {
+  function selectByteRange(content: string, startByte: number, endByte: number, pathHint?: string, verHint?: string) {
     const control = editor.current
     if (!control || startByte < 0 || endByte <= startByte) return false
-    const bytes = encoder.encode(content)
-    if (endByte > bytes.length) return false
-    const decoder = new TextDecoder()
-    const prefix = decoder.decode(bytes.slice(0, startByte))
-    const selected = decoder.decode(bytes.slice(startByte, endByte))
-    if (!content.startsWith(prefix + selected)) return false
-    const charStart = prefix.length
-    const charEnd = charStart + selected.length
-    const lineNum = prefix.split('\n').length
+    const idx = savedUtf8Index?.content === content ? savedUtf8Index : buildUtf8LineIndex(content)
+    const span = utf8RangeToCharSelection(idx, startByte, endByte)
+    if (!span) return false
+    const uiStart = textareaOffset(content, span.charStart)
+    const uiEnd = textareaOffset(content, span.charEnd)
     control.focus()
-    control.setSelectionRange(charStart, charEnd)
-    const totalLines = content.split('\n').length
-    const ratio = totalLines > 1 ? (lineNum - 1) / (totalLines - 1) : 0
+    control.setSelectionRange(uiStart, uiEnd)
+    const ratio = span.totalLines > 1 ? (span.lineNumber - 1) / (span.totalLines - 1) : 0
     control.scrollTop = Math.max(0, Math.round(ratio * Math.max(0, control.scrollHeight - control.clientHeight)))
     control.scrollIntoView({ block: 'nearest' })
-    setJumpedLine(lineNum)
-    setSelection({ startByte, endByte, text: selected })
-    saveLastEditPosition(projectId, { path: document?.path ?? '', versionId: document?.versionId ?? '', line: lineNum })
+    setJumpedLine(span.lineNumber)
+    setSelection({ startByte, endByte, text: span.text })
+    saveLastEditPosition(projectId, {
+      path: pathHint ?? document?.path ?? '',
+      versionId: verHint ?? document?.versionId ?? '',
+      line: span.lineNumber,
+    })
     return true
   }
 
@@ -576,24 +598,33 @@ function ProjectWorkspace({
   }
 
   function selectText(control: HTMLTextAreaElement) {
-    if (!document || dirty || control.selectionStart === control.selectionEnd) {
-      setSelection(undefined)
+    if (!document || dirty || !savedUtf8Index || control.selectionStart === control.selectionEnd) {
+      setSelection((prev) => (prev === undefined ? prev : undefined))
       return
     }
     const source = document.content
     const start = savedOffset(source, control.selectionStart)
     const end = savedOffset(source, control.selectionEnd)
-    const splitsCharacter = (offset: number) => {
-      const codeUnit = source.charCodeAt(offset)
-      return codeUnit >= 0xdc00 && codeUnit <= 0xdfff
-    }
-    if (splitsCharacter(start) || splitsCharacter(end)) {
-      setSelection(undefined)
+    const next = charRangeToUtf8Selection(savedUtf8Index, start, end)
+    setSelection((prev) =>
+      prev && next && prev.startByte === next.startByte && prev.endByte === next.endByte ? prev : next,
+    )
+  }
+
+  function scheduleSelectText(control: HTMLTextAreaElement) {
+    if (!document || dirty || control.selectionStart === control.selectionEnd) {
+      if (selectionRafRef.current !== null) {
+        window.cancelAnimationFrame(selectionRafRef.current)
+        selectionRafRef.current = null
+      }
+      setSelection((prev) => (prev === undefined ? prev : undefined))
       return
     }
-    const text = source.slice(start, end)
-    const startByte = encoder.encode(source.slice(0, start)).length
-    setSelection({ startByte, endByte: startByte + encoder.encode(text).length, text })
+    if (selectionRafRef.current !== null) return
+    selectionRafRef.current = window.requestAnimationFrame(() => {
+      selectionRafRef.current = null
+      if (editor.current) selectText(editor.current)
+    })
   }
 
   async function run(kind: Operation, send: (signal: AbortSignal) => Promise<Document>) {
@@ -697,7 +728,7 @@ function ProjectWorkspace({
         }
         window.requestAnimationFrame(() => {
           if (target.startByte !== undefined && target.endByte !== undefined && target.endByte > target.startByte) {
-            if (selectByteRange(latestDoc.content, target.startByte, target.endByte)) return
+            if (selectByteRange(latestDoc.content, target.startByte, target.endByte, latestDoc.path, latestDoc.versionId)) return
           }
           if (target.line && target.line >= 1) {
             jumpToLine(target.line)
@@ -987,12 +1018,16 @@ function ProjectWorkspace({
         </div>
         <textarea className="workspace-text workspace-editor-textarea" data-font-size={editorFontSize} id={`${id}-text`} ref={editor} rows={12} dir="auto" spellCheck={false}
           value={draft} readOnly={locked}
-          onSelect={(event) => selectText(event.currentTarget)}
-          onKeyUp={(event) => selectText(event.currentTarget)}
-          onMouseUp={(event) => selectText(event.currentTarget)}
+          onSelect={(event) => scheduleSelectText(event.currentTarget)}
+          onKeyUp={(event) => scheduleSelectText(event.currentTarget)}
+          onMouseUp={(event) => scheduleSelectText(event.currentTarget)}
           onChange={(event) => {
+            if (selectionRafRef.current !== null) {
+              window.cancelAnimationFrame(selectionRafRef.current)
+              selectionRafRef.current = null
+            }
             setDraft(event.currentTarget.value)
-            setSelection(undefined)
+            setSelection((prev) => (prev === undefined ? prev : undefined))
           }} />
         <div className="workspace-editor-toolbar">
           <div className="workspace-actions">

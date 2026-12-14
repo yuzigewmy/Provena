@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ExperimentReportHandoff } from './ExperimentReportHandoff'
 import { isMaterial, materialDownloadPath } from './materials'
 import type { Material } from './materials'
-import { ProjectDate } from './ProjectDetails'
+import { ProjectDate } from './ui/Primitives'
 import { errorMessage, ProjectApiError, request } from './projects'
 
 const statusLabels = {

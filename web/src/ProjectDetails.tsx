@@ -5,27 +5,20 @@ import {
   ChatIcon, CloseIcon, DiagramIcon, LabIcon, ManuscriptIcon, MaterialsIcon,
   OverviewIcon, SettingsIcon, SparkleIcon, WorkflowIcon,
 } from './Icons'
-import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
+import { t, templateLabel, useLocale } from './i18n'
+import { LoadingState, ProjectDate, RequestError } from './ui/Primitives'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
 import type { ExecutorRole, ResearchContext, RoleReadiness } from './executorApi'
-import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
-import { EngineeringPreview } from './EngineeringPreview'
-import { ExecutorProjectPanel } from './ExecutorProjectPanel'
 import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
 import type { ReviewLink } from './notificationApi'
-import { ProjectAdministration } from './ProjectAdministration'
-import { ProjectArtifacts } from './ProjectArtifacts'
 import type { ComparisonReviewTarget } from './EvidenceReview'
 import { ProjectEventsPanel } from './ProjectEventsPanel'
 import { ProjectMemorySummary } from './ProjectMemorySummary'
 import { ProjectTaskQueue } from './ProjectTaskQueue'
 import type { Project, ProjectNextAction } from './projects'
 import type { WorkspaceReviewTarget } from './WorkspacePanel'
-import { QuestionnairePanel } from './QuestionnairePanel'
-import { RestrictedScriptPanel } from './RestrictedScriptPanel'
 import { ReviewNoticeDetail } from './ReviewNoticeDetail'
-import { TaskPanel } from './TaskPanel'
 import type { Task, TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
 import { bundleAddState } from './WorkspaceBundle'
@@ -39,6 +32,14 @@ import type { ManuscriptSelection, ManuscriptSelectionInput, TurnReference } fro
 import { workspaceBundleItemKey } from './workspace'
 import type { FileRecord } from './workspace'
 
+const Conversation = lazy(() => import('./Conversation').then((m) => ({ default: m.Conversation })))
+const ExecutorProjectPanel = lazy(() => import('./ExecutorProjectPanel').then((m) => ({ default: m.ExecutorProjectPanel })))
+const TaskPanel = lazy(() => import('./TaskPanel').then((m) => ({ default: m.TaskPanel })))
+const RestrictedScriptPanel = lazy(() => import('./RestrictedScriptPanel').then((m) => ({ default: m.RestrictedScriptPanel })))
+const QuestionnairePanel = lazy(() => import('./QuestionnairePanel').then((m) => ({ default: m.QuestionnairePanel })))
+const ProjectArtifacts = lazy(() => import('./ProjectArtifacts').then((m) => ({ default: m.ProjectArtifacts })))
+const ProjectAdministration = lazy(() => import('./ProjectAdministration').then((m) => ({ default: m.ProjectAdministration })))
+const EngineeringPreview = lazy(() => import('./EngineeringPreview').then((m) => ({ default: m.EngineeringPreview })))
 const WorkflowPanel = lazy(() => import('./WorkflowPanel').then((m) => ({ default: m.WorkflowPanel })))
 const WorkspacePanel = lazy(() => import('./WorkspacePanel').then((m) => ({ default: m.WorkspacePanel })))
 const MaterialPanel = lazy(() => import('./MaterialPanel').then((m) => ({ default: m.MaterialPanel })))
@@ -56,29 +57,7 @@ export type ProjectDomainTab =
   | 'conversation'
   | 'settings'
 
-export function ProjectDate({ value, withTime = false }: { value: string; withTime?: boolean }) {
-  const locale = useLocale()
-  return <time dateTime={value}>{formatLocaleDate(locale, value, withTime ? 'short' : false)}</time>
-}
-
-export function LoadingState({ message }: { message: string }) {
-  return (
-    <div className="loading-state" role="status">
-      <p>{message}</p>
-      <div className="loading-lines" aria-hidden="true"><span /><span /></div>
-    </div>
-  )
-}
-
-export function RequestError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  const locale = useLocale()
-  return (
-    <div className="request-error">
-      <p role="alert">{message}</p>
-      <button className="button outline" type="button" onClick={onRetry}>{t(locale, 'details.retry')}</button>
-    </div>
-  )
-}
+export { LoadingState, ProjectDate, RequestError }
 
 type DetailState = { kind: 'loading' } | { kind: 'ready'; project: Project } | { kind: 'error'; message: string }
 
@@ -630,22 +609,29 @@ export function ProjectDetails({
     { id: 'settings', label: t(locale, 'tab.settings'), icon: SettingsIcon },
   ]
 
-  const conversationElement = (
-    <Conversation
-      projectId={project.projectId}
-      defaultTurnMode={project.defaultTurnMode}
-      autoFocus={launch?.startMode === 'collaborate'}
-      references={references}
-      onClearReferences={clearReferences}
-      manuscriptSelections={manuscriptSelections}
-      onClearManuscriptSelections={clearManuscriptSelections}
-      onWorkflowConfirmed={refreshWorkflow}
-      taskSync={taskSync}
-      readinessRevision={readinessRevision}
-      onConfigureModel={onConfigureModel}
-      prefillDraft={conversationPrefill}
-    />
-  )
+  const shouldMountConversation = showDockedCopilot
+    || effectiveTab === 'conversation'
+    || mountedTabs.has('conversation')
+    || conversationPrefill !== undefined
+
+  const conversationElement = shouldMountConversation ? (
+    <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+      <Conversation
+        projectId={project.projectId}
+        defaultTurnMode={project.defaultTurnMode}
+        autoFocus={launch?.startMode === 'collaborate'}
+        references={references}
+        onClearReferences={clearReferences}
+        manuscriptSelections={manuscriptSelections}
+        onClearManuscriptSelections={clearManuscriptSelections}
+        onWorkflowConfirmed={refreshWorkflow}
+        taskSync={taskSync}
+        readinessRevision={readinessRevision}
+        onConfigureModel={onConfigureModel}
+        prefillDraft={conversationPrefill}
+      />
+    </Suspense>
+  ) : null
 
   return (
     <div className="workspace-split" data-copilot-open={showDockedCopilot} onClick={handleFragmentNavigation}>
@@ -856,7 +842,11 @@ export function ProjectDetails({
                   </div>
                 </details>
               )}
-              {!hasWorkflow && <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />}
+              {!hasWorkflow && (
+                <Suspense fallback={null}>
+                  <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
+                </Suspense>
+              )}
               <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} onStopped={refreshWorkflow} />
               <ProjectEventsPanel projectId={project.projectId} />
             </div>
@@ -865,8 +855,8 @@ export function ProjectDetails({
           {/* 2. Automated Workflow */}
           {hasWorkflow && shouldMountTab('workflow') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
-              <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
               <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
                 <WorkflowPanel
                   projectId={project.projectId}
                   templateId={templateId}
@@ -940,44 +930,40 @@ export function ProjectDetails({
           {/* 5. Lab, Compute & Survey (Survey/Questionnaire prioritized at top for interactive_survey & market_research) */}
           {shouldMountTab('compute') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'compute'}>
-              {project.templateId === 'interactive_survey' && (
-                <>
-                  <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
-                  <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                {project.templateId === 'interactive_survey' && (
+                  <>
+                    <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
                     <SurveyPanel projectId={project.projectId} />
-                  </Suspense>
-                </>
-              )}
-              {project.templateId === 'market_research' && (
-                <>
-                  <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                  </>
+                )}
+                {project.templateId === 'market_research' && (
+                  <>
                     <SurveyPanel projectId={project.projectId} />
-                  </Suspense>
-                  <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
-                </>
-              )}
-              <TaskPanel
-                projectId={project.projectId}
-                taskLink={taskLink}
-                sync={taskSync}
-                onReportSaved={addWorkspacePath}
-                onLinkResultToManuscript={(taskId) => handleOpenResearchContext({ kind: 'result', taskId })}
-                defaultProposalKind={launch?.intent === 'comparison' ? 'experiment-comparison' : undefined}
-                prefillProposal={taskProposalPrefill}
-                comparisonReviewTarget={comparisonReviewTarget}
-                onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
-                onReturnToEvidenceReview={(target) => {
-                  setFocusSourceLinkId(target.sourceLinkId)
-                  setExternalEvidenceRevision((rev) => rev + 1)
-                  selectTab('manuscript', { pushHistory: true })
-                }}
-              />
-              <RestrictedScriptPanel projectId={project.projectId} linkedRunId={scriptRunLink?.scriptRunId} onArtifactPublished={addWorkspacePath} />
-              {project.templateId !== 'interactive_survey' && project.templateId !== 'market_research' && (
-                <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                    <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
+                  </>
+                )}
+                <TaskPanel
+                  projectId={project.projectId}
+                  taskLink={taskLink}
+                  sync={taskSync}
+                  onReportSaved={addWorkspacePath}
+                  onLinkResultToManuscript={(taskId) => handleOpenResearchContext({ kind: 'result', taskId })}
+                  defaultProposalKind={launch?.intent === 'comparison' ? 'experiment-comparison' : undefined}
+                  prefillProposal={taskProposalPrefill}
+                  comparisonReviewTarget={comparisonReviewTarget}
+                  onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
+                  onReturnToEvidenceReview={(target) => {
+                    setFocusSourceLinkId(target.sourceLinkId)
+                    setExternalEvidenceRevision((rev) => rev + 1)
+                    selectTab('manuscript', { pushHistory: true })
+                  }}
+                />
+                <RestrictedScriptPanel projectId={project.projectId} linkedRunId={scriptRunLink?.scriptRunId} onArtifactPublished={addWorkspacePath} />
+                {project.templateId !== 'interactive_survey' && project.templateId !== 'market_research' && (
                   <SurveyPanel projectId={project.projectId} />
-                </Suspense>
-              )}
+                )}
+              </Suspense>
             </div>
           )}
 
@@ -986,20 +972,20 @@ export function ProjectDetails({
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'diagrams'}>
               <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
                 <DiagramPanel projectId={project.projectId} />
-              </Suspense>
-              <ProjectArtifacts
-                projectId={project.projectId}
-                bundleSelection={bundleSelection}
-                onOpenBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#workspace-bundle' })}
-                onOpenAdvisorBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#advisor-bundle-preset' })}
-              />
-              {project.templateId === 'engineering_project' && (
-                <EngineeringPreview
-                  key={`${project.projectId}:${project.status}`}
+                <ProjectArtifacts
                   projectId={project.projectId}
-                  archived={project.status === 'ARCHIVED'}
+                  bundleSelection={bundleSelection}
+                  onOpenBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#workspace-bundle' })}
+                  onOpenAdvisorBundle={() => selectTab('manuscript', { pushHistory: true, hash: '#advisor-bundle-preset' })}
                 />
-              )}
+                {project.templateId === 'engineering_project' && (
+                  <EngineeringPreview
+                    key={`${project.projectId}:${project.status}`}
+                    projectId={project.projectId}
+                    archived={project.status === 'ARCHIVED'}
+                  />
+                )}
+              </Suspense>
             </div>
           )}
 
@@ -1011,14 +997,16 @@ export function ProjectDetails({
           {/* 8. Project Administration & Settings */}
           {shouldMountTab('settings') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'settings'}>
-              <ProjectAdministration
-                project={project}
-                onUpdated={(updated) => {
-                  setDetail({ kind: 'ready', project: updated })
-                  onUpdated(updated)
-                }}
-                onDeleted={onDeleted}
-              />
+              <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                <ProjectAdministration
+                  project={project}
+                  onUpdated={(updated) => {
+                    setDetail({ kind: 'ready', project: updated })
+                    onUpdated(updated)
+                  }}
+                  onDeleted={onDeleted}
+                />
+              </Suspense>
             </div>
           )}
         </div>

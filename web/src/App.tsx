@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { ComputeNode } from './ComputeNode'
 import type { ExecutorRole } from './executorApi'
 import { CreateProjectForm } from './CreateProjectForm'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
@@ -8,14 +7,10 @@ import {
   ArchiveIcon, BrandMarkIcon, CheckShieldIcon, ChevronRightIcon, CopilotPaneIcon,
   CpuIcon, PlusIcon, ServerIcon, SidebarToggleIcon,
 } from './Icons'
-import { ModelConnection } from './ModelConnection'
 import { readReviewLink } from './notificationApi'
 import type { ReviewLink } from './notificationApi'
 import { Notifications } from './Notifications'
-import { ProjectArchiveImport } from './ProjectArchiveImport'
-import { ProjectDetails } from './ProjectDetails'
 import type { ProjectDomainTab } from './ProjectDetails'
-import { ProjectDraftPanel } from './ProjectDraftPanel'
 import { ProjectList, useProjectList } from './ProjectList'
 import { ResearchStart } from './ResearchStart'
 import type { ResearchPresetSelection } from './ResearchStart'
@@ -26,12 +21,18 @@ import { errorMessage } from './projects'
 import type { Project } from './projects'
 import type { TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
-import { WorkspaceBackup } from './WorkspaceBackup'
-import { WorkspaceComponents } from './WorkspaceComponents'
 import { WorkbenchAssistant } from './WorkbenchAssistant'
 import type { AssistantQuickTarget } from './WorkbenchAssistant'
 import { useWorkbenchPreferences, WorkbenchPreferences } from './WorkbenchPreferences'
 import { LocaleProvider, t } from './i18n'
+
+const ProjectDetails = lazy(() => import('./ProjectDetails').then((m) => ({ default: m.ProjectDetails })))
+const ModelConnection = lazy(() => import('./ModelConnection').then((m) => ({ default: m.ModelConnection })))
+const ComputeNode = lazy(() => import('./ComputeNode').then((m) => ({ default: m.ComputeNode })))
+const WorkspaceBackup = lazy(() => import('./WorkspaceBackup').then((m) => ({ default: m.WorkspaceBackup })))
+const WorkspaceComponents = lazy(() => import('./WorkspaceComponents').then((m) => ({ default: m.WorkspaceComponents })))
+const ProjectDraftPanel = lazy(() => import('./ProjectDraftPanel').then((m) => ({ default: m.ProjectDraftPanel })))
+const ProjectArchiveImport = lazy(() => import('./ProjectArchiveImport').then((m) => ({ default: m.ProjectArchiveImport })))
 
 type Catalog = { kind: 'loading' } | { kind: 'ready'; items: ProjectTemplate[] } | { kind: 'error'; message: string }
 type SystemSection = 'model' | 'compute' | 'backup' | 'components'
@@ -147,6 +148,8 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   const [projectLaunch, setProjectLaunch] = useState<(CreateProjectLaunchOptions & { projectId: string }) | undefined>()
   const [catalog, setCatalog] = useState<Catalog>({ kind: 'loading' })
   const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
+  const [systemMounted, setSystemMounted] = useState(false)
+  const [mountedCreateTabs, setMountedCreateTabs] = useState<ReadonlySet<CreateModeTab>>(() => new Set(['form']))
   const [modelSetupContext, setModelSetupContext] = useState<{
     role: ExecutorRole
     projectId: string | null
@@ -262,8 +265,19 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     })
   }
 
+  function selectCreateTab(tab: CreateModeTab) {
+    setCreateTab(tab)
+    setMountedCreateTabs((prev) => {
+      if (prev.has(tab)) return prev
+      const next = new Set(prev)
+      next.add(tab)
+      return next
+    })
+  }
+
   function openSystem(section: SystemSection, options?: { forceOpen?: boolean; preserveModelContext?: boolean }) {
     const opening = options?.forceOpen ? true : systemSection !== section
+    if (opening) setSystemMounted(true)
     if (!opening && systemSection === 'model') {
       setReadinessRevision((rev) => rev + 1)
     }
@@ -273,16 +287,20 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     setSystemSection(opening ? section : null)
     closeSidebarOnNarrow()
     if (!opening) return
-    window.setTimeout(() => {
-      const selector = section === 'model' ? '.model-connection'
-        : section === 'compute' ? '.compute-node'
-          : section === 'backup' ? '.workspace-backup' : '.workspace-components'
+    const selector = section === 'model' ? '.model-connection'
+      : section === 'compute' ? '.compute-node'
+        : section === 'backup' ? '.workspace-backup' : '.workspace-components'
+    let attempts = 8
+    const focusSection = () => {
       const el = document.querySelector<HTMLDetailsElement>(selector)
       if (el) {
         el.open = true
         el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      } else if (attempts-- > 0) {
+        window.setTimeout(focusSection, 40)
       }
-    }, 40)
+    }
+    window.setTimeout(focusSection, 40)
   }
 
   function handleConfigureModel(role: ExecutorRole) {
@@ -338,7 +356,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
               className="button primary sidebar-create-btn"
               href={projectUrl(null)}
               onClick={(event) => {
-                setCreateTab('form')
+                selectCreateTab('form')
                 followProjectLink(event, null)
               }}
             >
@@ -453,16 +471,20 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                 </button>
               </header>
               <div className="system-sections">
-                <ModelConnection
-                  targetRole={modelSetupContext?.role}
-                  targetProjectId={modelSetupContext?.projectId ?? selectedId}
-                  targetProjectTitle={modelSetupContext?.projectTitle ?? (currentProject?.displayName || currentProject?.title)}
-                  forceOpen={systemSection === 'model' && modelSetupContext !== null}
-                  onResumeCaller={leaveSystemView}
-                />
-                <ComputeNode />
-                <WorkspaceBackup />
-                <WorkspaceComponents />
+                {(systemMounted || systemSection !== null) && (
+                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                    <ModelConnection
+                      targetRole={modelSetupContext?.role}
+                      targetProjectId={modelSetupContext?.projectId ?? selectedId}
+                      targetProjectTitle={modelSetupContext?.projectTitle ?? (currentProject?.displayName || currentProject?.title)}
+                      forceOpen={systemSection === 'model' && modelSetupContext !== null}
+                      onResumeCaller={leaveSystemView}
+                    />
+                    <ComputeNode />
+                    <WorkspaceBackup />
+                    <WorkspaceComponents />
+                  </Suspense>
+                )}
               </div>
             </section>
 
@@ -477,7 +499,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                 recentProjects={list.items}
                 activeIntent={presetSelection?.intent}
                 onSelectPreset={(preset) => {
-                  setCreateTab('form')
+                  selectCreateTab('form')
                   setPresetSelection(preset)
                 }}
                 onOpenProject={(pid) => navigate(pid)}
@@ -486,15 +508,15 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
 
               <div className="segmented-tabs" role="tablist" aria-label={t(locale, 'app.newProject')}>
                 <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'form'} onClick={() => setCreateTab('form')}>
+                  aria-selected={createTab === 'form'} onClick={() => selectCreateTab('form')}>
                   {t(locale, 'shell.createTabForm')}
                 </button>
                 <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'draft'} onClick={() => setCreateTab('draft')}>
+                  aria-selected={createTab === 'draft'} onClick={() => selectCreateTab('draft')}>
                   {t(locale, 'shell.createTabDraft')}
                 </button>
                 <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'import'} onClick={() => setCreateTab('import')}>
+                  aria-selected={createTab === 'import'} onClick={() => selectCreateTab('import')}>
                   {t(locale, 'shell.createTabImport')}
                 </button>
               </div>
@@ -523,37 +545,47 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                   presetSelection={presetSelection}
                 />
               </div>
-              <div className="surface-card" hidden={createTab !== 'draft'}>
-                <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
-              </div>
-              <div className="surface-card" hidden={createTab !== 'import'}>
-                <ProjectArchiveImport onImported={handleCreated} />
-              </div>
+              {mountedCreateTabs.has('draft') && (
+                <div className="surface-card" hidden={createTab !== 'draft'}>
+                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                    <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
+                  </Suspense>
+                </div>
+              )}
+              {mountedCreateTabs.has('import') && (
+                <div className="surface-card" hidden={createTab !== 'import'}>
+                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                    <ProjectArchiveImport onImported={handleCreated} />
+                  </Suspense>
+                </div>
+              )}
             </section>
 
             {/* Selected Project Workspace (kept mounted when hidden to preserve tabs & unsaved drafts) */}
             {selectedId !== null && (
               <div className="project-stage-host" hidden={systemSection !== null}>
-                <ProjectDetails
-                  key={selectedId}
-                  projectId={selectedId}
-                  launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
-                  taskLink={target?.taskId ? target : undefined}
-                  workflowRunLink={target?.workflowRunId ? target : undefined}
-                  reviewLink={target?.reviewId ? target : undefined}
-                  scriptRunLink={target?.scriptRunId ? target : undefined}
-                  onClearTarget={clearTarget}
-                  copilotOpen={copilotOpen}
-                  onToggleCopilot={toggleCopilot}
-                  requestedTab={requestedTab}
-                  readinessRevision={readinessRevision}
-                  onConfigureModel={handleConfigureModel}
-                  onUpdated={list.refresh}
-                  onDeleted={() => {
-                    list.refresh()
-                    navigate(null)
-                  }}
-                />
+                <Suspense fallback={<div className="project-tab-body"><p className="workspace-note" role="status">{t(locale, 'details.loading')}</p></div>}>
+                  <ProjectDetails
+                    key={selectedId}
+                    projectId={selectedId}
+                    launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
+                    taskLink={target?.taskId ? target : undefined}
+                    workflowRunLink={target?.workflowRunId ? target : undefined}
+                    reviewLink={target?.reviewId ? target : undefined}
+                    scriptRunLink={target?.scriptRunId ? target : undefined}
+                    onClearTarget={clearTarget}
+                    copilotOpen={copilotOpen}
+                    onToggleCopilot={toggleCopilot}
+                    requestedTab={requestedTab}
+                    readinessRevision={readinessRevision}
+                    onConfigureModel={handleConfigureModel}
+                    onUpdated={list.refresh}
+                    onDeleted={() => {
+                      list.refresh()
+                      navigate(null)
+                    }}
+                  />
+                </Suspense>
               </div>
             )}
           </main>

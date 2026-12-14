@@ -7,7 +7,7 @@ import {
   registerPushSubscription, unregisterPushSubscription,
 } from './notificationApi'
 import type { NotificationPage, PushConfig, TaskNotification } from './notificationApi'
-import { ProjectDate } from './ProjectDetails'
+import { ProjectDate } from './ui/Primitives'
 import { taskStatusLabels } from './tasks'
 import { localizedTaskStatus, pushSubscriptionCountLabel, t, unreadCountLabel, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ProjectDate } from './ProjectDetails'
+import { ProjectDate } from './ui/Primitives'
 import { errorMessage, request } from './projects'
 import { taskStatusLabels } from './tasks'
 import type { TaskInputVersion, TaskStatus } from './tasks'

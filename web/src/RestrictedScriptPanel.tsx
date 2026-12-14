@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { t, useLocale } from './i18n'
-import { ProjectDate } from './ProjectDetails'
+import { ProjectDate } from './ui/Primitives'
 import { errorMessage } from './projects'
 import {
   cancelScriptRun, createScriptRun, getScriptRun, isScriptRunActive, listScriptRuns, publishScriptArtifact,

@@ -70,15 +70,15 @@
   --green-active: var(--primary-hover);
   --selected: var(--primary-soft);
 
-  /* Radii & shadows */
+  /* Radii & shadows (Restrained product discipline: crisp 1px borders on static cards; shadows reserved for interactive hover, primary CTAs, and floating popovers) */
   --radius-sm: 0.375rem;
   --radius: 0.5rem;
   --radius-md: 0.75rem;
   --radius-lg: 1rem;
   --radius-pill: 999px;
-  --shadow-card: 0 1px 2px oklch(0.35 0.06 235 / 0.05), 0 4px 16px oklch(0.45 0.08 230 / 0.06);
-  --shadow-card-hover: 0 2px 4px oklch(0.35 0.06 235 / 0.06), 0 10px 28px oklch(0.45 0.10 230 / 0.12);
-  --shadow-primary: 0 1px 2px oklch(0.40 0.12 235 / 0.18), 0 4px 12px oklch(0.55 0.13 232 / 0.22);
+  --shadow-card: none;
+  --shadow-card-hover: 0 2px 8px oklch(0.40 0.08 232 / 0.10);
+  --shadow-primary: 0 1px 2px oklch(0.40 0.12 235 / 0.18), 0 3px 8px oklch(0.55 0.13 232 / 0.20);
   --shadow-popover: 0 10px 30px oklch(0.30 0.06 240 / 0.12), 0 2px 6px oklch(0.30 0.06 240 / 0.06);
 
   /* Z-index scale */
@@ -148,9 +148,9 @@
   --green: var(--primary-text);
   --green-active: var(--primary-hover);
   --selected: var(--primary-soft);
-  --shadow-card: 0 1px 2px oklch(0 0 0 / 0.25), 0 4px 16px oklch(0 0 0 / 0.20);
-  --shadow-card-hover: 0 2px 4px oklch(0 0 0 / 0.30), 0 10px 28px oklch(0 0 0 / 0.35);
-  --shadow-primary: 0 1px 2px oklch(0 0 0 / 0.30), 0 4px 14px oklch(0.55 0.13 232 / 0.30);
+  --shadow-card: none;
+  --shadow-card-hover: 0 2px 8px oklch(0 0 0 / 0.32);
+  --shadow-primary: 0 1px 2px oklch(0 0 0 / 0.30), 0 3px 8px oklch(0.55 0.13 232 / 0.26);
   --shadow-popover: 0 12px 32px oklch(0 0 0 / 0.50), 0 2px 6px oklch(0 0 0 / 0.30);
 }
 
@@ -1437,8 +1437,16 @@ textarea[readonly] {
 }
 .ready-label { color: var(--success); font-weight: 640; }
 
-/* Consistent soft elevation for every top-level panel card
-   (declared here so it applies after component stylesheets). */
+/* Flatten concentric nested cards (max 2 elevation tiers: canvas -> card -> hairline divider) */
+:is(.surface-card, .workspace-section-card, .workspace-subpanel-body, .workspace-bundle, .workflow-panel, .task-panel)
+  :is(.workspace-section-card, .execution-preview-card) {
+  padding: 0.875rem 0 0;
+  border: none;
+  border-block-start: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 .workflow-panel,
 .task-panel,
 .survey-panel,
@@ -1524,11 +1532,10 @@ textarea[readonly] {
 .turn-quote { flex: 0 0 100%; font-size: 0.8125rem; }
 .turn-quote > blockquote {
   margin: 0.375rem 0 0;
-  padding: 0.4375rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--line);
-  border-inline-start: 3px solid var(--primary-border);
   border-radius: var(--radius-sm);
-  background: var(--bg);
+  background: var(--bg-subtle);
   color: var(--ink-secondary);
 }
 .draft-references {
