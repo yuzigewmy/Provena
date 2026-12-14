@@ -227,6 +227,14 @@ func (s *Store) upsertRoleRoutes(ctx context.Context, scope string, routes []ccs
 		}
 		policy := strings.TrimSpace(r.AdversarialPolicy)
 		if policy == "" {
+			_ = tx.QueryRowContext(ctx, `SELECT adversarial_policy FROM executor_routing WHERE scope = ? AND role = ?`, scope, string(r.Role)).Scan(&policy)
+			policy = strings.TrimSpace(policy)
+		}
+		if policy == "" && scope != "global" {
+			_ = tx.QueryRowContext(ctx, `SELECT adversarial_policy FROM executor_routing WHERE scope = 'global' AND role = ?`, string(r.Role)).Scan(&policy)
+			policy = strings.TrimSpace(policy)
+		}
+		if policy == "" {
 			if r.Role == executor.RoleBlindReview {
 				policy = ccswitch.AdversarialPolicyWarnAllowWaive
 			} else {

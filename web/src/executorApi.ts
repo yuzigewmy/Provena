@@ -76,12 +76,15 @@ export interface UpsertCCSwitchProfileInput {
 }
 
 export interface RoleRoute {
+  scope?: string
   role: ExecutorRole
   engine: EngineKind
   profileId: string
   maxTurns: number
   allowWebSearch: boolean
   enablePeerMcp: boolean
+  adversarialPolicy?: string
+  updatedAt?: string
 }
 
 export type ReadinessPrerequisite = 'missing_profile' | 'missing_key' | 'missing_login' | 'missing_cli' | string

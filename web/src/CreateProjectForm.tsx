@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
-import type { RoleReadiness } from './executorApi'
+import type { ExecutorRole, RoleReadiness } from './executorApi'
 import { startModeHelp, startModeLabel, t, useLocale } from './i18n'
 import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
 import type { ReviewDraftOptions } from './ProjectTemplatePicker'
@@ -22,9 +22,16 @@ function newRequestId() {
   ).join('')
 }
 
-export function CreateProjectForm({ templateItems, onCreated }: {
+export function CreateProjectForm({
+  templateItems,
+  onCreated,
+  readinessRevision = 0,
+  onConfigureModel,
+}: {
   templateItems: ProjectTemplate[]
   onCreated: (project: Project, options?: CreateProjectLaunchOptions) => void
+  readinessRevision?: number
+  onConfigureModel?: (role: ExecutorRole) => void
 }) {
   const locale = useLocale()
   const [title, setTitle] = useState('')
@@ -65,6 +72,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
   const [titleError, setTitleError] = useState('')
   const [submitError, setSubmitError] = useState('')
   const [workflowReadiness, setWorkflowReadiness] = useState<RoleReadiness>()
+  const [conversationReadiness, setConversationReadiness] = useState<RoleReadiness>()
   const titleInput = useRef<HTMLInputElement>(null)
   const attempt = useRef<CreateProject | null>(null)
   const saving = useRef(false)
@@ -74,12 +82,13 @@ export function CreateProjectForm({ templateItems, onCreated }: {
     void getExecutorStatus(undefined, controller.signal).then((st) => {
       if (!controller.signal.aborted) {
         setWorkflowReadiness(st.roleReadiness?.workflow_execute)
+        setConversationReadiness(st.roleReadiness?.conversation)
       }
     }).catch(() => {
       // Optional status lookup; submission still validates authoritatively on server.
     })
     return () => controller.abort()
-  }, [])
+  }, [readinessRevision])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -241,9 +250,62 @@ export function CreateProjectForm({ templateItems, onCreated }: {
           </select>
           <p className="workflow-note" id="project-start-mode-help">{startModeHelp(locale, effectiveStartMode)}</p>
           {effectiveStartMode === 'start_workflow' && workflowReadiness && !workflowReadiness.dispatchable && (
-            <p className="workflow-note" role="status">
-              当前 AI 工作流执行尚未就绪（缺项：{formatPrerequisites(workflowReadiness.prerequisites, locale === 'en')}）。可先改选「{startModeLabel(locale, 'save_only')}」直接使用本地稿件编辑、数字检查与配对计算，或先配置模型连接。
-            </p>
+            <div className="workflow-bridge-banner warn" role="status">
+              <div className="workflow-bridge-copy">
+                <strong>
+                  {locale === 'en'
+                    ? `Workflow model is not ready (${formatPrerequisites(workflowReadiness.prerequisites, true)})`
+                    : `当前 AI 工作流执行尚未就绪（缺项：${formatPrerequisites(workflowReadiness.prerequisites, false)}）`}
+                </strong>
+                <span className="workflow-note">
+                  {locale === 'en'
+                    ? `Connect a model for workflow_execute and return to this form with your inputs preserved, or switch to "${startModeLabel(locale, 'save_only')}" to use local editing and checks first.`
+                    : `可先配置工作流模型并原处返回继续（当前填写的题目、目标、模板与选项将完整保留），或改选「${startModeLabel(locale, 'save_only')}」直接使用本地编辑、数字检查与配对计算。`}
+                </span>
+              </div>
+              <div className="workflow-actions">
+                {onConfigureModel && (
+                  <button type="button" className="button primary" onClick={() => onConfigureModel('workflow_execute')}>
+                    {locale === 'en' ? 'Connect Workflow Model →' : '连接工作流模型 →'}
+                  </button>
+                )}
+                <button type="button" className="button outline" onClick={() => {
+                  setStartMode('save_only')
+                  setSubmitError('')
+                }}>
+                  {locale === 'en' ? `Switch to "${startModeLabel(locale, 'save_only')}"` : `改选「${startModeLabel(locale, 'save_only')}」`}
+                </button>
+              </div>
+            </div>
+          )}
+          {effectiveStartMode === 'collaborate' && conversationReadiness && !conversationReadiness.dispatchable && (
+            <div className="workflow-bridge-banner warn" role="status">
+              <div className="workflow-bridge-copy">
+                <strong>
+                  {locale === 'en'
+                    ? `Conversation model is not ready (${formatPrerequisites(conversationReadiness.prerequisites, true)})`
+                    : `当前对话副驾驶尚未就绪（缺项：${formatPrerequisites(conversationReadiness.prerequisites, false)}）`}
+                </strong>
+                <span className="workflow-note">
+                  {locale === 'en'
+                    ? `Connect a model for conversation and return here, or switch to "${startModeLabel(locale, 'save_only')}" to create the project locally without calling a model.`
+                    : `可连接对话模型后原处返回继续，或改选「${startModeLabel(locale, 'save_only')}」仅保存本地项目（不调用模型）。`}
+                </span>
+              </div>
+              <div className="workflow-actions">
+                {onConfigureModel && (
+                  <button type="button" className="button primary" onClick={() => onConfigureModel('conversation')}>
+                    {locale === 'en' ? 'Connect Conversation Model →' : '连接对话模型 →'}
+                  </button>
+                )}
+                <button type="button" className="button outline" onClick={() => {
+                  setStartMode('save_only')
+                  setSubmitError('')
+                }}>
+                  {locale === 'en' ? `Switch to "${startModeLabel(locale, 'save_only')}"` : `改选「${startModeLabel(locale, 'save_only')}」`}
+                </button>
+              </div>
+            </div>
           )}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。

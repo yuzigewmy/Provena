@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { t, useLocale } from './i18n'
+import { formatPrerequisites, getExecutorStatus } from './executorApi'
+import type { ExecutorRole, RoleReadiness } from './executorApi'
 import './markdown-preview.css'
 
 const MarkdownAnswer = lazy(() => import('./MarkdownPreviewContent'))
@@ -171,10 +173,12 @@ interface ConversationProps {
   onClearManuscriptSelections: (sent: readonly ManuscriptSelectionInput[]) => void
   onWorkflowConfirmed?: () => void
   taskSync?: TaskPanelSync
+  readinessRevision?: number
+  onConfigureModel?: (role: ExecutorRole) => void
 }
 
 export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = false, references, onClearReferences, manuscriptSelections,
-  onClearManuscriptSelections, onWorkflowConfirmed, taskSync }: ConversationProps) {
+  onClearManuscriptSelections, onWorkflowConfirmed, taskSync, readinessRevision = 0, onConfigureModel }: ConversationProps) {
   const locale = useLocale()
   const attemptKey = `research.turn.${projectId}`
   const draftKey = `research.draft.${projectId}`
@@ -200,6 +204,7 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
   const [connectionLost, setConnectionLost] = useState(false)
   const [stopState, setStopState] = useState<StopState>()
   const [reload, setReload] = useState(0)
+  const [convReadiness, setConvReadiness] = useState<RoleReadiness>()
   const runningTurn = turns.find((turn) => turn.status === 'RUNNING')
   const automaticTurnId = turns.filter((turn) => turn.workflowProposal?.automatic).at(-1)?.turnId
   const streamId = loading ? undefined : runningTurn?.turnId
@@ -267,7 +272,19 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [projectId, reload])
+  }, [projectId, reload, readinessRevision])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getExecutorStatus(projectId, controller.signal).then((st) => {
+      if (!controller.signal.aborted) {
+        setConvReadiness(st.roleReadiness?.conversation)
+      }
+    }).catch(() => {
+      // Optional status lookup; page.modelConfigured remains authoritative.
+    })
+    return () => controller.abort()
+  }, [projectId, reload, readinessRevision])
 
   useEffect(() => {
     const requests = stopRequests.current
@@ -519,7 +536,27 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
       </ol>
       {error && <p className="form-error" role="alert">{error}</p>}
       {error && <button className="button outline" type="button" disabled={loading || sending} onClick={refresh}>刷新会话</button>}
-      {!loading && !configured && !error && <p className="turn-status">配置对话模型后即可提问。</p>}
+      {!loading && !configured && !error && (
+        <div className="workflow-bridge-banner warn" role="status">
+          <div className="workflow-bridge-copy">
+            <strong>
+              {locale === 'en'
+                ? `Conversation model is not ready (${formatPrerequisites(convReadiness?.prerequisites, true)})`
+                : `对话模型尚未就绪（缺项：${formatPrerequisites(convReadiness?.prerequisites, false)}）`}
+            </strong>
+            <span className="workflow-note">
+              {locale === 'en'
+                ? 'Connect a conversation model and return here; selected excerpts and draft text stay preserved and will not send automatically.'
+                : '配置对话模型后返回此处即可提问；当前已选资料节选与输入草稿均完整保留，返回后不会自动发送。'}
+            </span>
+          </div>
+          {onConfigureModel && (
+            <button type="button" className="button primary" onClick={() => onConfigureModel('conversation')}>
+              {locale === 'en' ? 'Connect Conversation Model →' : '连接对话模型 →'}
+            </button>
+          )}
+        </div>
+      )}
       {references.length > 0 && <div className="turn-references draft-references" aria-labelledby="draft-references-title">
         <p id="draft-references-title">已选资料</p>
         <p className="turn-status">发送消息时，模型会收到已选资料的文字节选。PDF 只发送所选文字和页码，Word 选区只发送所选文字。</p>

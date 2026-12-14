@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { ComputeNode } from './ComputeNode'
+import type { ExecutorRole } from './executorApi'
 import { CreateProjectForm } from './CreateProjectForm'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import {
@@ -144,6 +145,12 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   const [projectLaunch, setProjectLaunch] = useState<(CreateProjectLaunchOptions & { projectId: string }) | undefined>()
   const [catalog, setCatalog] = useState<Catalog>({ kind: 'loading' })
   const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
+  const [modelSetupContext, setModelSetupContext] = useState<{
+    role: ExecutorRole
+    projectId: string | null
+    projectTitle?: string
+  } | null>(null)
+  const [readinessRevision, setReadinessRevision] = useState(0)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
   const [requestedTab, setRequestedTab] = useState<{ projectId: string; tab: ProjectDomainTab; seq: number } | undefined>()
@@ -166,10 +173,17 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     return () => controller.abort()
   }, [creating, catalogLoading])
 
+  function leaveSystemView() {
+    setSystemSection((prev) => {
+      if (prev === 'model') setReadinessRevision((rev) => rev + 1)
+      return null
+    })
+  }
+
   const syncSelection = useEffectEvent(() => {
     const next = selectedFromUrl()
     if (sameSelection(next, selection)) return
-    setSystemSection(null)
+    leaveSystemView()
     setRequestedTab(undefined)
     focusOnNavigate.current = true
     setSelection(next)
@@ -195,7 +209,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   }
 
   function navigate(projectId: string | null, nextTarget?: ProjectTarget) {
-    setSystemSection(null)
+    leaveSystemView()
     setRequestedTab(undefined)
     closeSidebarOnNarrow()
     const next = { projectId, target: nextTarget }
@@ -245,8 +259,14 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     })
   }
 
-  function openSystem(section: SystemSection, options?: { forceOpen?: boolean }) {
+  function openSystem(section: SystemSection, options?: { forceOpen?: boolean; preserveModelContext?: boolean }) {
     const opening = options?.forceOpen ? true : systemSection !== section
+    if (!opening && systemSection === 'model') {
+      setReadinessRevision((rev) => rev + 1)
+    }
+    if (opening && section === 'model' && !options?.preserveModelContext) {
+      setModelSetupContext(null)
+    }
     setSystemSection(opening ? section : null)
     closeSidebarOnNarrow()
     if (!opening) return
@@ -262,12 +282,22 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     }, 40)
   }
 
+  function handleConfigureModel(role: ExecutorRole) {
+    const proj = selectedId ? list.items.find((p) => p.projectId === selectedId) : undefined
+    setModelSetupContext({
+      role,
+      projectId: selectedId,
+      projectTitle: proj?.displayName || proj?.title,
+    })
+    openSystem('model', { forceOpen: true, preserveModelContext: true })
+  }
+
   function handleQuickNavigate(quick: AssistantQuickTarget) {
     if (quick === 'components') {
       openSystem('components', { forceOpen: true })
       return
     }
-    setSystemSection(null)
+    leaveSystemView()
     if (selectedId === null) return
     setRequestedTab((prev) => ({ projectId: selectedId, tab: quick, seq: (prev?.seq ?? 0) + 1 }))
   }
@@ -415,12 +445,18 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                   <h2>{t(locale, 'shell.systemTitle')}</h2>
                   <p className="home-subtitle">{t(locale, 'shell.systemSubtitle')}</p>
                 </div>
-                <button type="button" className="button outline" onClick={() => setSystemSection(null)}>
+                <button type="button" className="button outline" onClick={leaveSystemView}>
                   {t(locale, 'shell.backToWorkspace')}
                 </button>
               </header>
               <div className="system-sections">
-                <ModelConnection />
+                <ModelConnection
+                  targetRole={modelSetupContext?.role}
+                  targetProjectId={modelSetupContext?.projectId ?? selectedId}
+                  targetProjectTitle={modelSetupContext?.projectTitle ?? (currentProject?.displayName || currentProject?.title)}
+                  forceOpen={systemSection === 'model' && modelSetupContext !== null}
+                  onResumeCaller={leaveSystemView}
+                />
                 <ComputeNode />
                 <WorkspaceBackup />
                 <WorkspaceComponents />
@@ -462,7 +498,12 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
               )}
 
               <div className="surface-card" hidden={createTab !== 'form'}>
-                <CreateProjectForm templateItems={templateItems} onCreated={handleCreated} />
+                <CreateProjectForm
+                  templateItems={templateItems}
+                  onCreated={handleCreated}
+                  readinessRevision={readinessRevision}
+                  onConfigureModel={handleConfigureModel}
+                />
               </div>
               <div className="surface-card" hidden={createTab !== 'draft'}>
                 <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
@@ -487,6 +528,8 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                   copilotOpen={copilotOpen}
                   onToggleCopilot={toggleCopilot}
                   requestedTab={requestedTab}
+                  readinessRevision={readinessRevision}
+                  onConfigureModel={handleConfigureModel}
                   onUpdated={list.refresh}
                   onDeleted={() => {
                     list.refresh()

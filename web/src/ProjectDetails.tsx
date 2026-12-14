@@ -7,7 +7,7 @@ import {
 } from './Icons'
 import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
-import type { RoleReadiness } from './executorApi'
+import type { ExecutorRole, RoleReadiness } from './executorApi'
 import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import { EngineeringPreview } from './EngineeringPreview'
@@ -189,6 +189,7 @@ export function ProjectDetails({
   projectId, launch, taskLink, workflowRunLink, reviewLink, scriptRunLink,
   onClearTarget,
   copilotOpen = false, onToggleCopilot, requestedTab,
+  readinessRevision = 0, onConfigureModel,
   onUpdated, onDeleted,
 }: {
   projectId: string
@@ -201,6 +202,8 @@ export function ProjectDetails({
   copilotOpen?: boolean
   onToggleCopilot?: () => void
   requestedTab?: { projectId: string; tab: ProjectDomainTab; seq: number }
+  readinessRevision?: number
+  onConfigureModel?: (role: ExecutorRole) => void
   onUpdated: (project: Project) => void
   onDeleted?: (projectId: string) => void
 }) {
@@ -243,7 +246,7 @@ export function ProjectDetails({
       // Executor bridge may be disabled in legacy-only mode; keep local UI functional.
     })
     return () => controller.abort()
-  }, [projectId, workflowRefresh])
+  }, [projectId, workflowRefresh, readinessRevision])
 
   const selectTab = useCallback((nextTab: ProjectDomainTab, options?: { pushHistory?: boolean; hash?: string }) => {
     setActiveTab(nextTab)
@@ -536,6 +539,8 @@ export function ProjectDetails({
       onClearManuscriptSelections={clearManuscriptSelections}
       onWorkflowConfirmed={refreshWorkflow}
       taskSync={taskSync}
+      readinessRevision={readinessRevision}
+      onConfigureModel={onConfigureModel}
     />
   )
 
@@ -555,7 +560,19 @@ export function ProjectDetails({
               {aiReadiness && (
                 aiReadiness.dispatchable
                   ? <span className="badge badge-success" title={`${aiReadiness.engine ?? ''} · ${aiReadiness.resolvedProfileId ?? ''}`}>{t(locale, 'details.capability.aiReady')}</span>
-                  : <span className="badge badge-warning" title={formatPrerequisites(aiReadiness.prerequisites, locale === 'en')}>{t(locale, 'details.capability.aiPending')}</span>
+                  : onConfigureModel
+                    ? (
+                        <button
+                          type="button"
+                          className="badge badge-warning"
+                          style={{ cursor: 'pointer' }}
+                          title={formatPrerequisites(aiReadiness.prerequisites, locale === 'en')}
+                          onClick={() => onConfigureModel('workflow_execute')}
+                        >
+                          {t(locale, 'details.capability.aiPending')}
+                        </button>
+                      )
+                    : <span className="badge badge-warning" title={formatPrerequisites(aiReadiness.prerequisites, locale === 'en')}>{t(locale, 'details.capability.aiPending')}</span>
               )}
             </div>
             <div className="project-banner-meta">
@@ -636,6 +653,8 @@ export function ProjectDetails({
                   projectId={project.projectId}
                   templateId={templateId}
                   refreshVersion={workflowRefresh}
+                  readinessRevision={readinessRevision}
+                  onConfigureModel={onConfigureModel}
                   initialContestId={launch?.contestId}
                   workflowRunLink={workflowRunLink}
                   onDismissWorkflowRun={workflowRunLink ? () => onClearTarget?.(true) : undefined}

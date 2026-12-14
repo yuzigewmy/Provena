@@ -220,3 +220,157 @@ func TestExecutorReadinessMatchesDispatch(t *testing.T) {
 		t.Fatal("expected HasConfiguredRoute=false when selected profile's CLI binary is missing")
 	}
 }
+
+func TestExecutorReadinessProjectOverride(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PROVENA_RUNTIME_DIR", t.TempDir())
+	t.Setenv("PROVENA_ALLOW_HOST_CLI_FALLBACK", "0")
+
+	binDir := t.TempDir()
+	fakeClaude := writeFakeCLIBinary(t, binDir, "claude", "claude-code 1.2.3")
+	fakeCodex := writeFakeCLIBinary(t, binDir, "codex", "codex-cli 0.42.0")
+	t.Setenv("PROVENA_CLAUDE_BIN", fakeClaude)
+	t.Setenv("PROVENA_CODEX_BIN", fakeCodex)
+
+	store, bridge, handler, _ := newTestV12Workbench(t)
+
+	proj, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:  "r3-proj-override",
+		Title:      "按需角色接入不覆盖盲审策略",
+		TemplateID: "paper",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := bridge.CCSwitch.UpsertProfile(ctx, ccswitch.UpsertProfileInput{
+		ID:       "codex-blind-reviewer",
+		AppType:  ccswitch.AppCodex,
+		Name:     "Codex Blind Reviewer",
+		BaseURL:  "http://127.0.0.1:19881/v1",
+		APIKey:   "test-token-r3-codex-review-1122",
+		Model:    "gpt-5.2-pro",
+		AuthMode: ccswitch.AuthModeAPIKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.upsertRoleRoutes(ctx, proj.ProjectID, []ccswitch.RoleRoute{
+		{
+			Role:              executor.RoleBlindReview,
+			Engine:            executor.EngineCodexCLI,
+			ProfileID:         "codex-blind-reviewer",
+			MaxTurns:          9,
+			AllowWebSearch:    false,
+			EnablePeerMCP:     false,
+			AdversarialPolicy: "block_same_model",
+		},
+		{
+			Role:           executor.RoleWorkflowExecute,
+			Engine:         executor.EngineClaudeCLI,
+			ProfileID:      "claude-oauth",
+			MaxTurns:       16,
+			AllowWebSearch: true,
+			EnablePeerMCP:  true,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if bridge.HasConfiguredRoute(ctx, proj.ProjectID, executor.RoleWorkflowExecute) {
+		t.Fatal("expected workflow_execute initially unready before connecting Claude profile")
+	}
+	if !bridge.HasConfiguredRoute(ctx, proj.ProjectID, executor.RoleBlindReview) {
+		t.Fatal("expected blind_review initially ready")
+	}
+
+	if _, err := bridge.CCSwitch.UpsertProfile(ctx, ccswitch.UpsertProfileInput{
+		ID:       "claude-writer",
+		AppType:  ccswitch.AppClaude,
+		Name:     "Claude Writer",
+		BaseURL:  "http://127.0.0.1:19882",
+		APIKey:   "test-token-r3-claude-writer-3344",
+		Model:    "claude-sonnet-4-6",
+		AuthMode: ccswitch.AuthModeAPIKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	getRes := httptest.NewRecorder()
+	handler.ServeHTTP(getRes, v12Req(http.MethodGet, "/api/v1/executor/routing?projectId="+proj.ProjectID, ""))
+	if getRes.Code != http.StatusOK {
+		t.Fatalf("GET routing = %d: %s", getRes.Code, getRes.Body.String())
+	}
+	var before struct {
+		Routes []ccswitch.RoleRoute `json:"routes"`
+	}
+	if err := json.Unmarshal(getRes.Body.Bytes(), &before); err != nil {
+		t.Fatal(err)
+	}
+	beforeByRole := make(map[executor.Role]ccswitch.RoleRoute, len(before.Routes))
+	var savePayload []map[string]any
+	for _, rt := range before.Routes {
+		beforeByRole[rt.Role] = rt
+		entry := map[string]any{
+			"role":           rt.Role,
+			"engine":         rt.Engine,
+			"profileId":      rt.ProfileID,
+			"maxTurns":       rt.MaxTurns,
+			"allowWebSearch": rt.AllowWebSearch,
+			"enablePeerMcp":  rt.EnablePeerMCP,
+		}
+		if rt.Role == executor.RoleWorkflowExecute {
+			entry["engine"] = executor.EngineClaudeCLI
+			entry["profileId"] = "claude-writer"
+		}
+		savePayload = append(savePayload, entry)
+	}
+	putBytes, _ := json.Marshal(map[string]any{
+		"scope":  proj.ProjectID,
+		"routes": savePayload,
+	})
+	putRes := httptest.NewRecorder()
+	handler.ServeHTTP(putRes, v12Req(http.MethodPut, "/api/v1/executor/routing", string(putBytes)))
+	if putRes.Code != http.StatusOK {
+		t.Fatalf("PUT routing = %d: %s", putRes.Code, putRes.Body.String())
+	}
+
+	stRes := httptest.NewRecorder()
+	handler.ServeHTTP(stRes, v12Req(http.MethodGet, "/api/v1/executor/status?projectId="+proj.ProjectID, ""))
+	if stRes.Code != http.StatusOK {
+		t.Fatalf("GET status = %d: %s", stRes.Code, stRes.Body.String())
+	}
+	var stOut struct {
+		Routes        []ccswitch.RoleRoute            `json:"routes"`
+		RoleReadiness map[executor.Role]roleReadiness `json:"roleReadiness"`
+	}
+	if err := json.Unmarshal(stRes.Body.Bytes(), &stOut); err != nil {
+		t.Fatal(err)
+	}
+	wfRR := stOut.RoleReadiness[executor.RoleWorkflowExecute]
+	if !wfRR.Dispatchable || wfRR.Engine != executor.EngineClaudeCLI || wfRR.ResolvedProfileID != "claude-writer" || wfRR.Model != "claude-sonnet-4-6" {
+		t.Fatalf("expected workflow_execute dispatchable on claude-writer, got %+v", wfRR)
+	}
+	dispWF, err := bridge.ResolveDispatch(ctx, executor.TaskSpec{
+		ProjectID: proj.ProjectID,
+		Role:      executor.RoleWorkflowExecute,
+	})
+	if err != nil || dispWF.Engine != wfRR.Engine || dispWF.ProfileID != wfRR.ResolvedProfileID || dispWF.Model != wfRR.Model {
+		t.Fatalf("ResolveDispatch(workflow_execute) mismatch: disp=%+v rr=%+v err=%v", dispWF, wfRR, err)
+	}
+
+	for _, rt := range stOut.Routes {
+		if rt.Role == executor.RoleWorkflowExecute {
+			if rt.Engine != executor.EngineClaudeCLI || rt.ProfileID != "claude-writer" || rt.MaxTurns != 16 {
+				t.Fatalf("unexpected updated workflow_execute route: %+v", rt)
+			}
+			continue
+		}
+		orig := beforeByRole[rt.Role]
+		if rt.Engine != orig.Engine || rt.ProfileID != orig.ProfileID || rt.MaxTurns != orig.MaxTurns ||
+			rt.AllowWebSearch != orig.AllowWebSearch || rt.EnablePeerMCP != orig.EnablePeerMCP ||
+			rt.AdversarialPolicy != orig.AdversarialPolicy {
+			t.Fatalf("role %s was unintentionally altered: got %+v, want %+v", rt.Role, rt, orig)
+		}
+	}
+}

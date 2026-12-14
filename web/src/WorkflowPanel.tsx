@@ -5,6 +5,8 @@ import {
 } from './i18n'
 import { errorMessage, ProjectApiError } from './projects'
 import type { TemplateId } from './projects'
+import { formatPrerequisites, getExecutorStatus } from './executorApi'
+import type { ExecutorRole, RoleReadiness } from './executorApi'
 import { WorkflowArtifactHistory } from './WorkflowArtifactHistory'
 import { initialCourseDraft, prepareCourse, WorkflowCourseOptions, WorkflowCourseSummary } from './WorkflowCourseOptions'
 import { WorkflowPatentFigureLinks } from './WorkflowPatentFigureLinks'
@@ -254,12 +256,15 @@ function ManuscriptHandoff({ projectId, runId, artifactId, onSaved }: {
 }
 
 export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refreshVersion = 0,
+  readinessRevision = 0, onConfigureModel,
   initialContestId, workflowRunLink, onDismissWorkflowRun, acceptanceDraft, onClearAcceptanceDraft, bundleSelection, onNavigateTab }: {
   projectId: string
   templateId: Exclude<TemplateId, 'freeform' | 'automatic_review' | 'interactive_survey' | 'engineering_project'>
   bundleSelection: BundleSelection
   onManuscriptSaved: (path: string) => void
   refreshVersion?: number
+  readinessRevision?: number
+  onConfigureModel?: (role: ExecutorRole) => void
   initialContestId?: string
   workflowRunLink?: WorkflowRunLink
   onDismissWorkflowRun?: () => void
@@ -385,6 +390,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const [rerunTarget, setRerunTarget] = useState<RerunTarget | null>(null)
   const [cancelTarget, setCancelTarget] = useState<CancelTarget | null>(null)
   const [pending, setPending] = useState<Attempt['kind'] | null>(null)
+  const [execReadiness, setExecReadiness] = useState<RoleReadiness>()
   const run = snapshot?.run ?? null
   const acceptStep = run?.steps.find((step) => step.key === run.acceptStepKey)
   const skipStep = run?.steps.find((step) => step.key === run.skipStepKey)
@@ -534,7 +540,19 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [projectId, reload, refreshVersion])
+  }, [projectId, reload, refreshVersion, readinessRevision])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getExecutorStatus(projectId, requestSignal(controller)).then((st) => {
+      if (!controller.signal.aborted) {
+        setExecReadiness(st.roleReadiness?.workflow_execute)
+      }
+    }).catch(() => {
+      // Optional readiness probe; snapshot.modelConfigured remains authoritative fallback.
+    })
+    return () => controller.abort()
+  }, [projectId, reload, refreshVersion, readinessRevision])
 
   useEffect(() => () => submission.current?.abort(), [])
 
@@ -894,7 +912,29 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         </div>
       )}
       {feedback && <p className="workflow-note" role="status">{feedback}</p>}
-      {modelUnavailable && <p className="workflow-note">{en ? 'Configure a research model first, then refresh workflow status.' : '请配置研究模型，然后刷新工作流状态。'}</p>}
+      {(modelUnavailable || (execReadiness && !execReadiness.dispatchable)) && (
+        <div className="workflow-bridge-banner warn" role="status">
+          <div className="workflow-bridge-copy">
+            <strong>
+              {en
+                ? `Workflow model is not ready (${formatPrerequisites(execReadiness?.prerequisites, true)})`
+                : `工作流模型尚未就绪（缺项：${formatPrerequisites(execReadiness?.prerequisites, false)}）`}
+            </strong>
+            <span className="workflow-note">
+              {en
+                ? 'Connect a model for workflow_execute and return here; your current workflow settings stay intact and only start when you explicitly confirm.'
+                : '配置工作流模型后返回此处会自动刷新就绪状态；当前选项与参数完整保留，不会自动启动，需再次显式确认。'}
+            </span>
+          </div>
+          <div className="workflow-actions">
+            {onConfigureModel && (
+              <button type="button" className="button primary" onClick={() => onConfigureModel('workflow_execute')}>
+                {en ? 'Connect Workflow Model →' : '连接工作流模型 →'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {(canStart || canCancel || readError || modelUnavailable) && (
         <div className="workflow-controls">
           {canStart && startModel && (modelOptions.length > 1 ? <div className="field">
