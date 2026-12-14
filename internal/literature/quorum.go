@@ -24,6 +24,10 @@ const (
 	semanticScholarOrigin = "https://api.semanticscholar.org"
 	arxivOrigin           = "https://export.arxiv.org"
 	quorumMinSimilarity   = 0.85
+
+	AlignmentNoObviousMismatch = "no_obvious_mismatch"
+	AlignmentNeedsManualReview = "needs_manual_review"
+	AlignmentMismatch          = "mismatch"
 )
 
 var (
@@ -46,14 +50,15 @@ type Candidate struct {
 // QuorumResult captures the 3-source (Crossref + OpenAlex + Semantic Scholar / arXiv)
 // verification outcome and abstract-claim semantic alignment check.
 type QuorumResult struct {
-	Verified       bool     `json:"verified"`
-	Work           Work     `json:"work,omitempty"`
-	HitSources     []string `json:"hitSources,omitempty"`
-	MissedSources  []string `json:"missedSources,omitempty"`
-	TitleSim       float64  `json:"titleSimilarity"`
-	ClaimAligned   bool     `json:"claimAligned"`
-	ClaimMismatch  bool     `json:"claimMismatch"`
-	Reason         string   `json:"reason,omitempty"`
+	Verified        bool     `json:"verified"`
+	Work            Work     `json:"work,omitempty"`
+	HitSources      []string `json:"hitSources,omitempty"`
+	MissedSources   []string `json:"missedSources,omitempty"`
+	TitleSim        float64  `json:"titleSimilarity"`
+	ClaimAligned    bool     `json:"claimAligned"`
+	ClaimMismatch   bool     `json:"claimMismatch"`
+	AlignmentStatus string   `json:"alignmentStatus,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
 }
 
 // QuorumVerifier concurrently verifies bibliographic candidates across Crossref,
@@ -123,24 +128,50 @@ func NormalizeArXivID(raw string) (string, error) {
 	return strings.ToLower(m[1]), nil
 }
 
+// VerifyMetadata runs concurrent multi-source bibliographic quorum verification
+// without evaluating manuscript prose alignment. Only identifier lookups (DOI / arXiv ID)
+// are sent to bibliographic services; manuscript sentences are never transmitted.
+func (v *QuorumVerifier) VerifyMetadata(ctx context.Context, cand Candidate) (QuorumResult, error) {
+	doi, doiErr := NormalizeDOI(cand.DOI)
+	arxivID, arxivErr := NormalizeArXivID(cand.ArXivID)
+	if doiErr != nil && arxivErr != nil {
+		return QuorumResult{Reason: "缺少合法 DOI 或 arXiv ID"}, ErrInvalidDOI
+	}
+	if doiErr == nil {
+		return v.verifyDOIMetadata(ctx, doi, cand)
+	}
+	return v.verifyArXivMetadata(ctx, arxivID, cand)
+}
+
 // VerifyCandidate runs concurrent multi-source quorum verification:
 //   - Formal DOI: requires >= 2 of {Crossref, OpenAlex, Semantic Scholar} hits with
 //     title/first-author similarity >= 0.85.
 //   - Pure arXiv preprint: requires arXiv official API + >= 1 of {OpenAlex, Semantic Scholar}
 //     and marks Work.IsPreprint = true with "[Preprint]" journal label.
 //   - Abstract-to-Claim alignment: flags ClaimMismatch when ClaimContext has zero domain overlap
-//     with verified Title + Abstract.
+//     with verified Title + Abstract, and marks missing-abstract or cross-language cases as
+//     AlignmentNeedsManualReview (never claiming confirmed alignment).
 func (v *QuorumVerifier) VerifyCandidate(ctx context.Context, cand Candidate) (QuorumResult, error) {
-	doi, doiErr := NormalizeDOI(cand.DOI)
-	arxivID, arxivErr := NormalizeArXivID(cand.ArXivID)
-	if doiErr != nil && arxivErr != nil {
-		return QuorumResult{Reason: "缺少合法 DOI 或 arXiv ID"}, ErrInvalidDOI
+	qr, err := v.VerifyMetadata(ctx, cand)
+	if err != nil || !qr.Verified {
+		return qr, err
 	}
-
-	if doiErr == nil {
-		return v.verifyDOIQuorum(ctx, doi, cand)
+	status, alignReason := EvaluateSentenceClaimAlignment(qr.Work.Title, qr.Work.Abstract, cand.ClaimContext)
+	qr.AlignmentStatus = status
+	if status == AlignmentMismatch {
+		qr.Verified = false
+		qr.ClaimAligned = false
+		qr.ClaimMismatch = true
+		qr.Reason = alignReason
+		return qr, ErrCitationClaimMismatch
 	}
-	return v.verifyArXivQuorum(ctx, arxivID, cand)
+	qr.ClaimAligned = status == AlignmentNoObviousMismatch
+	qr.Work.VerificationScope = status
+	qr.Work.AuthorConfirmed = false
+	if alignReason != "" {
+		qr.Reason = alignReason
+	}
+	return qr, nil
 }
 
 type sourceHit struct {
@@ -149,7 +180,7 @@ type sourceHit struct {
 	err    error
 }
 
-func (v *QuorumVerifier) verifyDOIQuorum(ctx context.Context, doi string, cand Candidate) (QuorumResult, error) {
+func (v *QuorumVerifier) verifyDOIMetadata(ctx context.Context, doi string, cand Candidate) (QuorumResult, error) {
 	results := make([]sourceHit, 3)
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -230,31 +261,16 @@ func (v *QuorumVerifier) verifyDOIQuorum(ctx context.Context, doi string, cand C
 		}
 	}
 
-	aligned, alignReason := CheckAbstractClaimAlignment(merged.Title, merged.Abstract, cand.ClaimContext)
-	if !aligned {
-		return QuorumResult{
-			Verified:      false,
-			Work:          merged,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      candSim,
-			ClaimAligned:  false,
-			ClaimMismatch: true,
-			Reason:        alignReason,
-		}, ErrCitationClaimMismatch
-	}
-
 	return QuorumResult{
 		Verified:      true,
 		Work:          merged,
 		HitSources:    hitNames,
 		MissedSources: missed,
 		TitleSim:      candSim,
-		ClaimAligned:  true,
 	}, nil
 }
 
-func (v *QuorumVerifier) verifyArXivQuorum(ctx context.Context, arxivID string, cand Candidate) (QuorumResult, error) {
+func (v *QuorumVerifier) verifyArXivMetadata(ctx context.Context, arxivID string, cand Candidate) (QuorumResult, error) {
 	results := make([]sourceHit, 3)
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -324,53 +340,41 @@ func (v *QuorumVerifier) verifyArXivQuorum(ctx context.Context, arxivID string, 
 		}, ErrQuorumNotMet
 	}
 
-	aligned, alignReason := CheckAbstractClaimAlignment(merged.Title, merged.Abstract, cand.ClaimContext)
-	if !aligned {
-		return QuorumResult{
-			Verified:      false,
-			Work:          merged,
-			HitSources:    hitNames,
-			MissedSources: missed,
-			TitleSim:      sim,
-			ClaimAligned:  false,
-			ClaimMismatch: true,
-			Reason:        alignReason,
-		}, ErrCitationClaimMismatch
-	}
 	return QuorumResult{
 		Verified:      true,
 		Work:          merged,
 		HitSources:    hitNames,
 		MissedSources: missed,
 		TitleSim:      sim,
-		ClaimAligned:  true,
 	}, nil
 }
 
-// CheckAbstractClaimAlignment verifies that a paper's verified title+abstract
-// shares meaningful domain concepts with the manuscript sentence citing it (PaperQA defense).
-func CheckAbstractClaimAlignment(title, abstract, claimContext string) (bool, string) {
-	claim := strings.TrimSpace(claimContext)
-	source := strings.TrimSpace(title + " " + abstract)
-	if claim == "" || len(strings.TrimSpace(abstract)) < 30 {
-		// No claim context supplied or source provides no abstract to contradict.
-		return true, ""
+// EvaluateSentenceClaimAlignment compares a citing manuscript sentence against
+// verified title+abstract locally and classifies the result into:
+//   - AlignmentNoObviousMismatch: shared domain terms found (never overstated as author-confirmed)
+//   - AlignmentNeedsManualReview: missing sentence, missing/short abstract, or cross-language without shared terms
+//   - AlignmentMismatch: comparable script/tokens with zero domain overlap
+func EvaluateSentenceClaimAlignment(title, abstract, sentence string) (string, string) {
+	claim := strings.TrimSpace(sentence)
+	if claim == "" {
+		return AlignmentNeedsManualReview, "未定位到正文引用原句，待人工复核"
 	}
+	if len(strings.TrimSpace(abstract)) < 30 {
+		return AlignmentNeedsManualReview, "书目源缺少有效摘要，待人工复核"
+	}
+	source := strings.TrimSpace(title + " " + abstract)
 	claimTokens := extractDomainTokens(claim)
 	sourceTokens := extractDomainTokens(source)
 	if len(claimTokens) < 2 || len(sourceTokens) < 3 {
-		return true, ""
+		return AlignmentNeedsManualReview, "可比对术语不足，待人工复核"
 	}
-	// If claim and source are completely different scripts (e.g., Chinese claim citing English paper
-	// without shared Latin technical tokens), avoid false positives by only enforcing when both share
-	// the same script family or contain Latin technical terms.
 	claimLatin, claimCJK := splitScriptTokens(claimTokens)
 	srcLatin, srcCJK := splitScriptTokens(sourceTokens)
 	if len(claimLatin) == 0 && len(srcCJK) == 0 {
-		return true, ""
+		return AlignmentNeedsManualReview, "跨语种引用缺少共享术语，待人工复核"
 	}
 	if len(claimCJK) == 0 && len(srcLatin) == 0 {
-		return true, ""
+		return AlignmentNeedsManualReview, "跨语种引用缺少共享术语，待人工复核"
 	}
 
 	overlap := 0
@@ -380,7 +384,17 @@ func CheckAbstractClaimAlignment(title, abstract, claimContext string) (bool, st
 		}
 	}
 	if overlap == 0 {
-		return false, fmt.Sprintf("citation_claim_mismatch：文献「%s」的真实摘要与正文引用主张无核心术语交集，疑似张冠李戴", excerptTitle(title, 80))
+		return AlignmentMismatch, fmt.Sprintf("citation_claim_mismatch：文献「%s」的真实摘要与正文引用主张无核心术语交集，疑似张冠李戴", excerptTitle(title, 80))
+	}
+	return AlignmentNoObviousMismatch, ""
+}
+
+// CheckAbstractClaimAlignment verifies that a paper's verified title+abstract
+// does not contradict the citing sentence's domain vocabulary.
+func CheckAbstractClaimAlignment(title, abstract, claimContext string) (bool, string) {
+	status, reason := EvaluateSentenceClaimAlignment(title, abstract, claimContext)
+	if status == AlignmentMismatch {
+		return false, reason
 	}
 	return true, ""
 }

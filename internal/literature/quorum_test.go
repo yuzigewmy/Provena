@@ -98,3 +98,81 @@ func TestQuorumVerifierTwoOfThreePassAndClaimMismatchCatch(t *testing.T) {
 		t.Fatalf("expected verified arXiv preprint, got res=%+v err=%v", preRes, err)
 	}
 }
+
+func TestQuorumAlignmentSemantics(t *testing.T) {
+	noAbsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(strings.ToLower(r.URL.String()), "secretprose") {
+			t.Errorf("bibliographic request leaked manuscript prose: %s", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "no-abstract") {
+			_, _ = w.Write([]byte(`{"status":"ok","message-type":"work","message":{"DOI":"10.1000/no-abstract","title":["Topological Data Analysis of Complex Networks"],"published":{"date-parts":[[2025]]},"author":[{"given":"Henri","family":"Poincare"}]}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "en-kuramoto") {
+			_, _ = w.Write([]byte(`{"status":"ok","message-type":"work","message":{"DOI":"10.1000/en-kuramoto","title":["Explosive Kuramoto Synchronization on Simplicial Complexes"],"published":{"date-parts":[[2025]]},"author":[{"given":"Yoshiki","family":"Kuramoto"}],"abstract":"We analyze explosive phase synchronization transitions in higher-order coupled oscillator networks."}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer noAbsSrv.Close()
+
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(strings.ToLower(r.URL.String()), "secretprose") {
+			t.Errorf("openalex request leaked manuscript prose: %s", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "no-abstract") {
+			_, _ = w.Write([]byte(`{"doi":"https://doi.org/10.1000/no-abstract","title":"Topological Data Analysis of Complex Networks","publication_year":2025,"authorships":[{"author":{"display_name":"Henri Poincare"}}]}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "en-kuramoto") {
+			_, _ = w.Write([]byte(`{"doi":"https://doi.org/10.1000/en-kuramoto","title":"Explosive Kuramoto Synchronization on Simplicial Complexes","publication_year":2025,"authorships":[{"author":{"display_name":"Yoshiki Kuramoto"}}],"abstract_inverted_index":{"We":[0],"analyze":[1],"explosive":[2],"phase":[3],"synchronization":[4],"transitions":[5],"in":[6],"higher-order":[7],"oscillator":[8],"networks.":[9]}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer oaSrv.Close()
+
+	s2Down := httptest.NewServer(http.NotFoundHandler())
+	defer s2Down.Close()
+
+	v := NewQuorumVerifierWithEndpoints(noAbsSrv.URL, oaSrv.URL, s2Down.URL, s2Down.URL)
+	ctx := context.Background()
+
+	// 1. Missing abstract -> Verified metadata, but AlignmentNeedsManualReview and ClaimAligned=false (never overstated).
+	noAbs, err := v.VerifyCandidate(ctx, Candidate{
+		DOI:          "10.1000/no-abstract",
+		ClaimContext: "Topological data analysis secretprose reveals persistent homology cycles.",
+	})
+	if err != nil || !noAbs.Verified || noAbs.ClaimAligned || noAbs.AlignmentStatus != AlignmentNeedsManualReview {
+		t.Fatalf("expected needs_manual_review with ClaimAligned=false when abstract missing, got %+v err=%v", noAbs, err)
+	}
+	if noAbs.Work.VerificationScope != AlignmentNeedsManualReview || noAbs.Work.AuthorConfirmed {
+		t.Fatalf("unexpected work scope/confirmation: %+v", noAbs.Work)
+	}
+
+	// 2. Empty citing sentence -> needs_manual_review, ClaimAligned=false.
+	noSent, err := v.VerifyCandidate(ctx, Candidate{DOI: "10.1000/en-kuramoto"})
+	if err != nil || !noSent.Verified || noSent.ClaimAligned || noSent.AlignmentStatus != AlignmentNeedsManualReview {
+		t.Fatalf("expected needs_manual_review when sentence empty, got %+v err=%v", noSent, err)
+	}
+
+	// 3. Pure Chinese sentence citing pure English abstract without shared Latin terms -> needs_manual_review, ClaimAligned=false.
+	crossLang, err := v.VerifyCandidate(ctx, Candidate{
+		DOI:          "10.1000/en-kuramoto",
+		ClaimContext: "高阶单纯形耦合能够诱发多层振子系统的爆炸同步相变。",
+	})
+	if err != nil || !crossLang.Verified || crossLang.ClaimAligned || crossLang.AlignmentStatus != AlignmentNeedsManualReview {
+		t.Fatalf("expected cross-language citation without shared script to be needs_manual_review (ClaimAligned=false), got %+v err=%v", crossLang, err)
+	}
+
+	// 4. Shared domain vocabulary -> no_obvious_mismatch, AuthorConfirmed still false.
+	shared, err := v.VerifyCandidate(ctx, Candidate{
+		DOI:          "10.1000/en-kuramoto",
+		ClaimContext: "高阶 Kuramoto synchronization 耦合诱发爆炸同步相变。",
+	})
+	if err != nil || !shared.Verified || !shared.ClaimAligned || shared.AlignmentStatus != AlignmentNoObviousMismatch || shared.Work.AuthorConfirmed {
+		t.Fatalf("expected no_obvious_mismatch with AuthorConfirmed=false, got %+v err=%v", shared, err)
+	}
+}

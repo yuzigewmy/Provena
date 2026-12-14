@@ -885,7 +885,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
           <div className="workflow-bridge-copy">
             <strong>{actionError ? '需要先在项目文献库核验并保存至少 1 篇文献' : '文献综述基于项目文献库中的已核验来源生成'}</strong>
             <span className="workflow-note">
-              前往「资料与文献」通过 Crossref 检索或输入 DOI 保存书目登记后，回到此处即可启动综述工作流（核对文献登记信息，正文引用需复核）。
+              前往「资料与文献」通过 Crossref 检索或输入 DOI 保存书目登记后，回到此处即可启动综述工作流（手动 DOI 登记与机器初筛不等同于主张已证实，正文引用仍待作者复核确认）。
             </span>
           </div>
           <button type="button" className="button primary" onClick={() => onNavigateTab('materials')}>

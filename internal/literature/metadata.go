@@ -22,8 +22,10 @@ type Work struct {
 	Abstract        string   `json:"abstract,omitempty"`
 	URL             string   `json:"url,omitempty"`
 	OpenAccessURL   string   `json:"openAccessUrl,omitempty"`
-	IsPreprint      bool     `json:"isPreprint,omitempty"`
-	VerifiedSources []string `json:"verifiedSources,omitempty"`
+	IsPreprint        bool     `json:"isPreprint,omitempty"`
+	VerifiedSources   []string `json:"verifiedSources,omitempty"`
+	VerificationScope string   `json:"verificationScope,omitempty"`
+	AuthorConfirmed   bool     `json:"authorConfirmed,omitempty"`
 }
 
 const (

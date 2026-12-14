@@ -593,26 +593,17 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 	combinedGate := func(gCtx context.Context, staged *executor.StagedSandbox, res *executor.ExecResult) (string, error) {
 		var issues []string
 
-		// Gate A: 3-source 2/3 Quorum verification + abstract-claim check for newly discovered citations (§5.3).
-		if b.Quorum != nil && len(res.DiscoveredCitations) > 0 {
-			for _, dc := range res.DiscoveredCitations {
-				qr, qErr := b.Quorum.VerifyCandidate(gCtx, literature.Candidate{
-					DOI:          dc.DOI,
-					ArXivID:      dc.ArXivID,
-					Title:        dc.Title,
-					Authors:      dc.Authors,
-					Year:         dc.Year,
-					ClaimContext: dc.ClaimContext,
-				})
-				if qErr != nil || !qr.Verified {
-					reason := qr.Reason
-					if reason == "" && qErr != nil {
-						reason = qErr.Error()
-					}
-					issues = append(issues, fmt.Sprintf("新发现文献验真未通过（%s / %s）：%s。请重新联网检索核实真实 DOI/arXiv 或删除该未核实引用改标「待补」。", dc.DOI, dc.ArXivID, reason))
-					continue
-				}
-				if _, created, saveErr := b.Store.saveCitation(gCtx, spec.ProjectID, qr.Work); saveErr == nil && created {
+		// Gate A: 3-source 2/3 Quorum verification + actual manuscript sentence-to-abstract screening (§5.3).
+		var existingCitations []Citation
+		if b.Store != nil && spec.ProjectID != "" {
+			existingCitations, _ = b.Store.listCitations(gCtx, spec.ProjectID, 0, -1)
+		}
+		verifiedWorks, _, citeIssues := b.evaluateAttemptCitations(gCtx, res.Deliverable, res.DiscoveredCitations, existingCitations)
+		if len(citeIssues) > 0 {
+			issues = append(issues, citeIssues...)
+		} else if b.Store != nil && spec.ProjectID != "" {
+			for _, w := range verifiedWorks {
+				if _, created, saveErr := b.Store.saveCitation(gCtx, spec.ProjectID, w); saveErr == nil && created {
 					verifiedNewDOIs++
 				}
 			}

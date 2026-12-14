@@ -119,6 +119,8 @@ func (api literatureLibrary) add(w http.ResponseWriter, r *http.Request) {
 		writeLiteratureError(w, err)
 		return
 	}
+	work.VerificationScope = "metadata_only"
+	work.AuthorConfirmed = false
 	citation, created, err := api.store.saveCitation(ctx, projectID, work)
 	if err != nil {
 		writeStoreError(w, "save verified literature", err)

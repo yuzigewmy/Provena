@@ -1,7 +1,10 @@
 import { ProjectApiError, request } from './projects'
 
+export type CitationVerificationScope = 'metadata_only' | 'no_obvious_mismatch' | 'needs_manual_review'
+
 export interface Work {
   doi: string
+  arxivId?: string
   title?: string
   journal?: string
   year?: number
@@ -10,6 +13,10 @@ export interface Work {
   abstract?: string
   url?: string
   openAccessUrl?: string
+  isPreprint?: boolean
+  verifiedSources?: string[]
+  verificationScope?: CitationVerificationScope
+  authorConfirmed?: boolean
 }
 
 export interface Citation extends Work {
@@ -26,12 +33,20 @@ function isDOI(value: unknown): value is string {
     && segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..')
 }
 
+function isVerificationScope(value: unknown): value is CitationVerificationScope {
+  return value === 'metadata_only' || value === 'no_obvious_mismatch' || value === 'needs_manual_review'
+}
+
 function isWork(value: unknown): value is Work {
   const work = value as Partial<Work> | null
   return !!work && isDOI(work.doi)
-    && [work.title, work.journal, work.language, work.abstract, work.url, work.openAccessUrl].every((text) => text === undefined || typeof text === 'string')
+    && [work.arxivId, work.title, work.journal, work.language, work.abstract, work.url, work.openAccessUrl].every((text) => text === undefined || typeof text === 'string')
     && (work.year === undefined || (typeof work.year === 'number' && Number.isInteger(work.year)))
     && (work.authors === undefined || (Array.isArray(work.authors) && work.authors.every((author) => typeof author === 'string')))
+    && (work.isPreprint === undefined || typeof work.isPreprint === 'boolean')
+    && (work.verifiedSources === undefined || (Array.isArray(work.verifiedSources) && work.verifiedSources.every((src) => typeof src === 'string')))
+    && (work.verificationScope === undefined || isVerificationScope(work.verificationScope))
+    && (work.authorConfirmed === undefined || typeof work.authorConfirmed === 'boolean')
 }
 
 export function isCitation(value: unknown): value is Citation {

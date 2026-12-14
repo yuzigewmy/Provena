@@ -265,8 +265,8 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		}
 		if status == taskFailed && err != nil && s.ExecutorBridge() != nil && !errors.Is(ctx.Err(), context.Canceled) {
 			if detail := strings.TrimSpace(err.Error()); detail != "" && !strings.Contains(message, detail) {
-				if len(detail) > 180 {
-					detail = detail[:180] + "…"
+				if runes := []rune(detail); len(runes) > 240 {
+					detail = string(runes[:240]) + "…"
 				}
 				message = message + "（原因：" + detail + "）"
 			}

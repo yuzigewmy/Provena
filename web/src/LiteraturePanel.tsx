@@ -8,6 +8,12 @@ import './literature.css'
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
 
+function citationScopeLabel(locale: ReturnType<typeof useLocale>, citation: Citation) {
+  if (citation.verificationScope === 'no_obvious_mismatch') return t(locale, 'literature.scope.noObviousMismatch')
+  if (citation.verificationScope === 'needs_manual_review') return t(locale, 'literature.scope.needsManualReview')
+  return t(locale, 'literature.scope.metadataOnly')
+}
+
 function workTitle(work: Work) {
   return work.title?.trim() || work.doi
 }
@@ -203,7 +209,7 @@ function ProjectLiterature({ projectId }: { projectId: string }) {
           <strong dir="auto">{workTitle(citation)}</strong>
           <WorkDetails work={citation} />
           <p className="literature-note">
-            书目信息已登记（Crossref 元数据） · 核对日期 <time dateTime={citation.verifiedAt}>{dateFormat.format(new Date(citation.verifiedAt))}</time> · 正文引用需复核
+            {citationScopeLabel(locale, citation)} · {citation.authorConfirmed ? t(locale, 'literature.author.confirmed') : t(locale, 'literature.author.unconfirmed')} · 核对日期 <time dateTime={citation.verifiedAt}>{dateFormat.format(new Date(citation.verifiedAt))}</time>
           </p>
         </li>)}
       </ul>}
