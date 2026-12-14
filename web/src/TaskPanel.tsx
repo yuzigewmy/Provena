@@ -327,6 +327,7 @@ export function TaskPanel({
   taskLink,
   sync,
   onReportSaved,
+  defaultProposalKind,
   comparisonReviewTarget,
   onReturnToEvidenceReview,
   onDismissComparisonTarget,
@@ -338,6 +339,7 @@ export function TaskPanel({
   taskLink?: TaskLink
   sync?: TaskPanelSync
   onReportSaved?: (path: string) => void
+  defaultProposalKind?: ProposalInput['kind']
   comparisonReviewTarget?: ComparisonReviewTarget
   onReturnToEvidenceReview?: (target: ComparisonReviewTarget) => void
   onDismissComparisonTarget?: () => void
@@ -358,7 +360,7 @@ export function TaskPanel({
   const prefill = initialInstruction.trim()
   const prefillTooLong = instructionEncoder.encode(prefill).length > taskInstructionLimit
   const [draft, setDraft] = useState(() => instructionError(prefill) ? '' : prefill)
-  const [proposalKind, setProposalKind] = useState<ProposalInput['kind']>()
+  const [proposalKind, setProposalKind] = useState<ProposalInput['kind']>(defaultProposalKind)
   const [draftInputs, setDraftInputs] = useState<TaskInputVersion[]>([])
   const [inputError, setInputError] = useState('')
   const [actionError, setActionError] = useState('')

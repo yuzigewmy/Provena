@@ -182,6 +182,9 @@ function initialDomainTab(
   if (taskLink || scriptRunLink) return 'compute'
   if (reviewLink) return 'overview'
   if (launch?.startMode === 'collaborate') return 'conversation'
+  if (launch?.intent === 'manuscript' || launch?.intent === 'topic') return 'manuscript'
+  if (launch?.intent === 'comparison' || launch?.intent === 'example') return 'compute'
+  if (launch?.intent === 'survey') return 'materials'
   return tabFromLocation() ?? 'overview'
 }
 
@@ -213,6 +216,7 @@ export function ProjectDetails({
   const hasExplicitTab = Boolean(
     workflowRunLink || taskLink || scriptRunLink || reviewLink
     || launch?.startMode === 'start_workflow' || launch?.startMode === 'collaborate'
+    || launch?.intent
     || tabFromLocation(),
   )
   const smartTabApplied = useRef(hasExplicitTab)
@@ -605,6 +609,80 @@ export function ProjectDetails({
 
         {/* Tabbed Domain Content (lazy-mounted on first visit; hidden preserves all in-memory drafts & state) */}
         <div className="project-tab-body">
+          {launch?.intent && (
+            <div className="workflow-bridge-banner" role="region" aria-label={locale === 'en' ? 'Quick start guide' : '当前入口下一步操作引导'}>
+              <div className="workflow-bridge-copy">
+                {launch.intent === 'example' && (
+                  <>
+                    <strong>
+                      {locale === 'en'
+                        ? 'Example Walkthrough · Campus Pocket Green (0 Model Calls)'
+                        : '示例引导 · 校园绿地（全程本机运行 · 0 模型调用 · 不计入正式试点登记）'}
+                    </strong>
+                    <span className="workflow-note">
+                      {locale === 'en'
+                        ? 'Step 1: Confirm the proposed paired-comparison task below (variantMean = 12) → Step 2: Open "Manuscripts" (paper/main.md), bind line 5 to variantMean → Step 3: Click "Detailed Check" to catch the 15 vs. 12 mismatch.'
+                        : '第 1 步：在「实验与计算」任务卡点击「确认运行」算出方案均值 12 → 第 2 步：前往「稿件与排版」打开 paper/main.md，将第 5 行句子绑定到方案均值（12） → 第 3 步：点击「详细检查」定位 15 与 12 的不一致。'}
+                    </span>
+                  </>
+                )}
+                {launch.intent === 'manuscript' && (
+                  <>
+                    <strong>{locale === 'en' ? 'Draft Manuscript Ready for Import' : '已进入稿件工作区：导入初稿即可运行本地检查'}</strong>
+                    <span className="workflow-note">
+                      {locale === 'en'
+                        ? 'Import your Markdown, Word (.docx), or text PDF file below, save it to the workspace, and run Detailed Check immediately.'
+                        : '点击下方「导入稿件（MD / Word / PDF）」转换并保存后，即可直接运行详细结构与数字证据一致性检查。'}
+                    </span>
+                  </>
+                )}
+                {launch.intent === 'comparison' && (
+                  <>
+                    <strong>{locale === 'en' ? 'Paired CSV Comparison Workflow' : '配对对比数据入口：先保存含 baseline / variant 的 CSV，再确认运行'}</strong>
+                    <span className="workflow-note">
+                      {locale === 'en'
+                        ? 'Save your CSV containing baseline and variant columns in Manuscripts/Workspace, then select that version in the Paired Metric Comparison selector below.'
+                        : '先在「稿件与排版」保存含 baseline 与 variant 列的 CSV 文件，再回到「实验与计算」配对指标对比中选择该版本运行本机计算。'}
+                    </span>
+                  </>
+                )}
+                {launch.intent === 'survey' && (
+                  <>
+                    <strong>{locale === 'en' ? 'Ordinary Survey Table Analysis (No Online Questionnaire Required)' : '普通问卷数据表分析（无需先发或填写互动问卷）'}</strong>
+                    <span className="workflow-note">
+                      {locale === 'en'
+                        ? 'Step 1: Upload your survey CSV/TSV file under "Materials & Literature" → Step 2: Switch to "Lab & Compute → Survey Analysis" and select the uploaded table directly.'
+                        : '第 1 步：在当前「资料与文献」上传已回收的问卷 CSV/TSV 数据表 → 第 2 步：切到「实验与计算 → 问卷统计分析」直接选择已上传文件分析。'}
+                    </span>
+                  </>
+                )}
+                {launch.intent === 'topic' && (
+                  <>
+                    <strong>{locale === 'en' ? 'Offline Topic & Literature Organization' : '选题与资料整理（离线可直接保存）'}</strong>
+                    <span className="workflow-note">
+                      {locale === 'en'
+                        ? 'Create a research brief or notes in the workspace and upload existing papers under Materials & Literature without needing a model connection.'
+                        : '可直接在下方新建研究简报记录研究问题，并在「资料与文献」保存已有参考资料，未连接模型也可完整保存。'}
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="workflow-actions">
+                {(launch.intent === 'example' || launch.intent === 'comparison') && effectiveTab !== 'manuscript' && (
+                  <button type="button" className="button outline" onClick={() => selectTab('manuscript', { pushHistory: true })}>
+                    {locale === 'en' ? 'Open Manuscripts (CSV / Draft) →' : '前往「稿件与排版」 →'}
+                  </button>
+                )}
+                {(launch.intent === 'example' || launch.intent === 'survey') && effectiveTab !== 'compute' && (
+                  <button type="button" className="button primary" onClick={() => selectTab('compute', { pushHistory: true })}>
+                    {launch.intent === 'survey'
+                      ? (locale === 'en' ? 'Open Survey Analysis →' : '前往「问卷统计分析」 →')
+                      : (locale === 'en' ? 'Open Paired Calculation →' : '前往「实验与计算」 →')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {/* 1. Overview & Memory */}
           {shouldMountTab('overview') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'overview'}>
@@ -677,7 +755,7 @@ export function ProjectDetails({
                   projectId={project.projectId}
                   publishedPaths={publishedPaths}
                   onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
-                  manuscriptIntake={project.templateId === 'automatic_review'}
+                  manuscriptIntake={project.templateId === 'automatic_review' || launch?.intent === 'manuscript'}
                   isEngineering={project.templateId === 'engineering_project'}
                   onOpenEngineeringPreview={project.templateId === 'engineering_project'
                     ? () => selectTab('diagrams', { pushHistory: true })
@@ -719,7 +797,7 @@ export function ProjectDetails({
           {/* 5. Lab, Compute & Survey (Survey/Questionnaire prioritized at top for interactive_survey & market_research) */}
           {shouldMountTab('compute') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'compute'}>
-              {(project.templateId === 'interactive_survey' || project.templateId === 'market_research') && (
+              {project.templateId === 'interactive_survey' && (
                 <>
                   <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
                   <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
@@ -727,11 +805,20 @@ export function ProjectDetails({
                   </Suspense>
                 </>
               )}
+              {project.templateId === 'market_research' && (
+                <>
+                  <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
+                    <SurveyPanel projectId={project.projectId} />
+                  </Suspense>
+                  <QuestionnairePanel projectId={project.projectId} archived={project.status === 'ARCHIVED'} />
+                </>
+              )}
               <TaskPanel
                 projectId={project.projectId}
                 taskLink={taskLink}
                 sync={taskSync}
                 onReportSaved={addWorkspacePath}
+                defaultProposalKind={launch?.intent === 'comparison' ? 'experiment-comparison' : undefined}
                 comparisonReviewTarget={comparisonReviewTarget}
                 onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
                 onReturnToEvidenceReview={(target) => {

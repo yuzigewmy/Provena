@@ -17,6 +17,8 @@ import { ProjectDetails } from './ProjectDetails'
 import type { ProjectDomainTab } from './ProjectDetails'
 import { ProjectDraftPanel } from './ProjectDraftPanel'
 import { ProjectList, useProjectList } from './ProjectList'
+import { ResearchStart } from './ResearchStart'
+import type { ResearchPresetSelection } from './ResearchStart'
 import { MeteorEffect } from './MeteorEffect'
 import { listProjectTemplates } from './projectTemplates'
 import type { ProjectTemplate } from './projectTemplates'
@@ -152,6 +154,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   } | null>(null)
   const [readinessRevision, setReadinessRevision] = useState(0)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
+  const [presetSelection, setPresetSelection] = useState<ResearchPresetSelection>()
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
   const [requestedTab, setRequestedTab] = useState<{ projectId: string; tab: ProjectDomainTab; seq: number } | undefined>()
   const list = useProjectList()
@@ -470,6 +473,17 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                 <p className="home-subtitle">{t(locale, 'shell.createSubtitle')}</p>
               </header>
 
+              <ResearchStart
+                recentProjects={list.items}
+                activeIntent={presetSelection?.intent}
+                onSelectPreset={(preset) => {
+                  setCreateTab('form')
+                  setPresetSelection(preset)
+                }}
+                onOpenProject={(pid) => navigate(pid)}
+                onExampleCreated={(project) => handleCreated(project, { startMode: 'save_only', intent: 'example' })}
+              />
+
               <div className="segmented-tabs" role="tablist" aria-label={t(locale, 'app.newProject')}>
                 <button type="button" role="tab" className="segmented-tab"
                   aria-selected={createTab === 'form'} onClick={() => setCreateTab('form')}>
@@ -500,9 +514,13 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
               <div className="surface-card" hidden={createTab !== 'form'}>
                 <CreateProjectForm
                   templateItems={templateItems}
-                  onCreated={handleCreated}
+                  onCreated={(project, opts) => {
+                    setPresetSelection(undefined)
+                    handleCreated(project, opts)
+                  }}
                   readinessRevision={readinessRevision}
                   onConfigureModel={handleConfigureModel}
+                  presetSelection={presetSelection}
                 />
               </div>
               <div className="surface-card" hidden={createTab !== 'draft'}>

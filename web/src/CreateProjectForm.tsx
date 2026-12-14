@@ -9,6 +9,7 @@ import type { ReviewDraftOptions } from './ProjectTemplatePicker'
 import { createProject, errorMessage, ProjectApiError, projectStartModeLabels } from './projects'
 import type { CreateProject, Project, ProjectStartMode, TemplateId } from './projects'
 import type { ProjectTemplate } from './projectTemplates'
+import type { ResearchLaunchIntent, ResearchPresetSelection } from './ResearchStart'
 import { isExecutionPreview, previewTemplateWorkflow } from './workflow'
 import type { ExecutionPreview } from './workflow'
 
@@ -17,6 +18,7 @@ const titleLimit = 200
 export interface CreateProjectLaunchOptions {
   startMode?: ProjectStartMode
   contestId?: string
+  intent?: ResearchLaunchIntent
 }
 
 function newRequestId() {
@@ -30,11 +32,13 @@ export function CreateProjectForm({
   onCreated,
   readinessRevision = 0,
   onConfigureModel,
+  presetSelection,
 }: {
   templateItems: ProjectTemplate[]
   onCreated: (project: Project, options?: CreateProjectLaunchOptions) => void
   readinessRevision?: number
   onConfigureModel?: (role: ExecutorRole) => void
+  presetSelection?: ResearchPresetSelection
 }) {
   const locale = useLocale()
   const [title, setTitle] = useState('')
@@ -42,6 +46,16 @@ export function CreateProjectForm({
   const [preferredTemplate, setTemplate] = useState<TemplateId>('freeform')
   const [startMode, setStartMode] = useState<ProjectStartMode>('save_only')
   const [preferredContestId, setContestId] = useState('')
+  const [selectedIntent, setSelectedIntent] = useState<ResearchLaunchIntent>()
+
+  useEffect(() => {
+    if (!presetSelection) return
+    setTemplate(presetSelection.templateId)
+    setStartMode(presetSelection.startMode)
+    setSelectedIntent(presetSelection.intent)
+    setTitleError('')
+    setSubmitError('')
+  }, [presetSelection])
   const reviewTemplate = templateItems.find((item) => item.id === 'automatic_review')
   const [reviewDraft, setReviewDraft] = useState<ReviewDraftOptions>(() => ({
     maxRounds: String(reviewTemplate?.defaults.maxRounds ?? 4),
@@ -189,6 +203,7 @@ export function CreateProjectForm({
       const launch: CreateProjectLaunchOptions = {
         startMode: effectiveStartMode,
         contestId: contest?.id,
+        intent: selectedIntent,
       }
       attempt.current = null
       setTitle('')
@@ -196,6 +211,7 @@ export function CreateProjectForm({
       setTemplate('freeform')
       setStartMode('save_only')
       setContestId('')
+      setSelectedIntent(undefined)
       reviewDraftEdited.current = false
       setReviewDraft({
         maxRounds: String(reviewTemplate?.defaults.maxRounds ?? 4),
@@ -267,6 +283,7 @@ export function CreateProjectForm({
         }}
         onChange={(next) => {
           setTemplate(next)
+          setSelectedIntent(undefined)
           setTitleError('')
           setSubmitError('')
         }} />
