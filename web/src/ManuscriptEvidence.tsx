@@ -13,9 +13,9 @@ const metricLabels = {
 
 type Metric = keyof typeof metricLabels
 type CreateLink = Pick<ManuscriptSelection, 'startByte' | 'endByte'> & { taskId: string; metric: Metric }
-type Link = CreateLink & { linkId: string; value: string; text: string; input: TaskInputVersion; sourceChanged: boolean }
+type Link = CreateLink & { linkId: string; value: string; text: string; input: TaskInputVersion; sourceChanged: boolean; historicalSource?: boolean }
 type LinkPage = { items: Link[] }
-type Props = { projectId: string; versionId: string } & (
+type Props = { projectId: string; versionId: string; externalRevision?: number } & (
   { readOnly: true } | { readOnly?: false; selection?: ManuscriptSelection; blockReason?: string; onLinked?: () => void }
 )
 
@@ -37,6 +37,7 @@ function isLink(value: unknown): value is Link {
     && typeof link.input?.path === 'string' && link.input.path.length > 0 && isId(link.input.versionId)
     && typeof link.input.sha256 === 'string' && /^[a-f\d]{64}$/i.test(link.input.sha256)
     && typeof link.sourceChanged === 'boolean'
+    && (link.historicalSource === undefined || typeof link.historicalSource === 'boolean')
 }
 
 function isLinkPage(value: unknown): value is LinkPage {
@@ -50,16 +51,18 @@ function requestSignal(controller: AbortController) {
 
 function EvidenceList({ items, projectId }: { items: Link[]; projectId: string }) {
   return <ul className="manuscript-evidence-list" role="list" aria-label="本稿件版本的配对证据">
-    {items.map(({ linkId, taskId, metric, value, text, input, sourceChanged }) => (
+    {items.map(({ linkId, taskId, metric, value, text, input, sourceChanged, historicalSource }) => (
       <li key={linkId} data-link-id={linkId}>
         <p><strong>{metricLabels[metric]}</strong> <code className="manuscript-evidence-value">{value}</code></p>
         <pre className="workspace-text" tabIndex={0} aria-label="关联选区" dir="auto">{text}</pre>
         <p className="workspace-note manuscript-evidence-source">
           CSV <bdi>{input.path}</bdi> · 版本 <bdi>{input.versionId}</bdi> · SHA-256 <code>{input.sha256}</code>
         </p>
-        {sourceChanged && <p className="workspace-note manuscript-evidence-source-changed">
-          CSV 已换版。此结果仍使用上方的原始数据版本。
-        </p>}
+        {sourceChanged && (
+          <p className="workspace-note manuscript-evidence-source-changed">
+            {historicalSource ? '采用历史来源 · 作者已记录保留原始数据版本口径。' : 'CSV 已换版。此结果仍使用上方的原始数据版本。'}
+          </p>
+        )}
         <p><a href={`?${new URLSearchParams({ project: projectId, task: taskId })}`} target="_blank" rel="noopener">
           打开原任务（新标签页）
         </a></p>
@@ -194,7 +197,7 @@ function VersionEvidence(props: Props & { route: string }) {
       setLoading(false)
     })
     return () => controller.abort()
-  }, [route, refresh])
+  }, [route, refresh, props.externalRevision])
 
   useEffect(() => () => mutation.current?.abort(), [])
 

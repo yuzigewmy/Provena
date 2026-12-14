@@ -16,6 +16,7 @@ import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
 import type { ReviewLink } from './notificationApi'
 import { ProjectAdministration } from './ProjectAdministration'
 import { ProjectArtifacts } from './ProjectArtifacts'
+import type { ComparisonReviewTarget } from './EvidenceReview'
 import { ProjectEventsPanel } from './ProjectEventsPanel'
 import { ProjectMemorySummary } from './ProjectMemorySummary'
 import { ProjectTaskQueue } from './ProjectTaskQueue'
@@ -228,6 +229,9 @@ export function ProjectDetails({
   const [acceptanceDraft, setAcceptanceDraft] = useState<{ file: FileRecord; openId: number }>()
   const [taskUpdates, setTaskUpdates] = useState<Task[]>([])
   const [aiReadiness, setAiReadiness] = useState<RoleReadiness>()
+  const [comparisonReviewTarget, setComparisonReviewTarget] = useState<ComparisonReviewTarget>()
+  const [focusSourceLinkId, setFocusSourceLinkId] = useState<string>()
+  const [externalEvidenceRevision, setExternalEvidenceRevision] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -663,6 +667,12 @@ export function ProjectDetails({
                   onManuscriptSelection={addManuscriptSelection}
                   pdfReferences={references.filter(isPDFEvidenceReference)}
                   bundleSelection={bundleSelection}
+                  externalEvidenceRevision={externalEvidenceRevision}
+                  focusSourceLinkId={focusSourceLinkId}
+                  onRequestComparisonRerun={(target) => {
+                    setComparisonReviewTarget(target)
+                    selectTab('compute', { pushHistory: true })
+                  }}
                 />
               </Suspense>
             </div>
@@ -698,7 +708,19 @@ export function ProjectDetails({
                   </Suspense>
                 </>
               )}
-              <TaskPanel projectId={project.projectId} taskLink={taskLink} sync={taskSync} onReportSaved={addWorkspacePath} />
+              <TaskPanel
+                projectId={project.projectId}
+                taskLink={taskLink}
+                sync={taskSync}
+                onReportSaved={addWorkspacePath}
+                comparisonReviewTarget={comparisonReviewTarget}
+                onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
+                onReturnToEvidenceReview={(target) => {
+                  setFocusSourceLinkId(target.sourceLinkId)
+                  setExternalEvidenceRevision((rev) => rev + 1)
+                  selectTab('manuscript', { pushHistory: true })
+                }}
+              />
               <RestrictedScriptPanel projectId={project.projectId} linkedRunId={scriptRunLink?.scriptRunId} onArtifactPublished={addWorkspacePath} />
               {project.templateId !== 'interactive_survey' && project.templateId !== 'market_research' && (
                 <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>

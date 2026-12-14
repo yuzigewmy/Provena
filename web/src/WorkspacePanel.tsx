@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ChangeEvent, ComponentProps, FormEvent } from 'react'
 import { EditHistoryPanel } from './EditHistoryPanel'
 import { t, useLocale } from './i18n'
+import type { ComparisonReviewTarget } from './EvidenceReview'
 import { LatexExportPanel } from './LatexExportPanel'
 import { ManuscriptCheckPanel } from './ManuscriptCheckPanel'
 import { ManuscriptEvidence } from './ManuscriptEvidence'
@@ -377,13 +378,30 @@ type WorkspaceProps = {
   onManuscriptSelection: (selection: ManuscriptSelection) => void
   pdfReferences: readonly PDFEvidenceReference[]
   bundleSelection: BundleSelection
+  externalEvidenceRevision?: number
+  focusSourceLinkId?: string
+  onRequestComparisonRerun?: (target: ComparisonReviewTarget) => void
 }
 
 export function WorkspacePanel(props: WorkspaceProps) {
   return <ProjectWorkspace key={props.projectId} {...props} />
 }
 
-function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscriptIntake, isEngineering, onOpenEngineeringPreview, manuscriptSelections, onManuscriptSelection, pdfReferences, bundleSelection }: WorkspaceProps) {
+function ProjectWorkspace({
+  projectId,
+  publishedPaths,
+  onFileDeleted,
+  manuscriptIntake,
+  isEngineering,
+  onOpenEngineeringPreview,
+  manuscriptSelections,
+  onManuscriptSelection,
+  pdfReferences,
+  bundleSelection,
+  externalEvidenceRevision = 0,
+  focusSourceLinkId,
+  onRequestComparisonRerun,
+}: WorkspaceProps) {
   const availableTemplates: ReadonlyArray<ResearchDocumentTemplate> = isEngineering
     ? [...engineeringDocumentTemplates, ...researchDocumentTemplates]
     : researchDocumentTemplates
@@ -885,6 +903,7 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
         <h5 className="workspace-section-title">预览与证据溯源</h5>
         <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
         <ManuscriptEvidence projectId={projectId} versionId={document.versionId}
+          externalRevision={evidenceRevision + externalEvidenceRevision}
           selection={selectedQuote} blockReason={restoreBlocked}
           onLinked={() => setEvidenceRevision((rev) => rev + 1)} />
         <ManuscriptPDFEvidence projectId={projectId} versionId={document.versionId}
@@ -894,8 +913,11 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
         <div className="workspace-section-card">
           <h5 className="workspace-section-title">排版、核对与导出</h5>
           <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
-            selection={selectedQuote} evidenceRevision={evidenceRevision}
+            selection={selectedQuote}
+            focusSourceLinkId={focusSourceLinkId}
+            evidenceRevision={evidenceRevision + externalEvidenceRevision}
             onEvidenceReviewed={() => setEvidenceRevision((rev) => rev + 1)}
+            onRequestRerun={onRequestComparisonRerun}
             onJumpToLine={jumpToLine}
             onInspectVersion={(sourceVerId) => {
               setHistory(true)

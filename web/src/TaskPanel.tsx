@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { ComparisonReviewTarget } from './EvidenceReview'
 import { t, useLocale } from './i18n'
 import { ExperimentAttempts } from './ExperimentAttempts'
 import { ExperimentEvidence } from './ExperimentEvidence'
@@ -14,6 +15,7 @@ import {
   taskArtifactPath, taskInputLimit, taskInstructionLimit, taskStatusLabels,
 } from './tasks'
 import type { ProposalInput, Task, TaskAction, TaskInputVersion, TaskLink, TaskPage } from './tasks'
+import { readVersion } from './workspace'
 import type { FileRecord } from './workspace'
 import './tasks.css'
 
@@ -317,7 +319,18 @@ function TaskCard({ projectId, task, statusId, modelConfigured, pending, onActio
   )
 }
 
-export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', proposedTaskId, taskLink, sync, onReportSaved }: {
+export function TaskPanel({
+  projectId,
+  sourceTurnId,
+  initialInstruction = '',
+  proposedTaskId,
+  taskLink,
+  sync,
+  onReportSaved,
+  comparisonReviewTarget,
+  onReturnToEvidenceReview,
+  onDismissComparisonTarget,
+}: {
   projectId: string
   sourceTurnId?: string
   initialInstruction?: string
@@ -325,6 +338,9 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
   taskLink?: TaskLink
   sync?: TaskPanelSync
   onReportSaved?: (path: string) => void
+  comparisonReviewTarget?: ComparisonReviewTarget
+  onReturnToEvidenceReview?: (target: ComparisonReviewTarget) => void
+  onDismissComparisonTarget?: () => void
 }) {
   const locale = useLocale()
   const panelId = useId()
@@ -440,6 +456,28 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       controller.abort()
     }
   }, [hasActiveTasks, projectId, sourceTurnId])
+
+  useEffect(() => {
+    if (!comparisonReviewTarget || sourceTurnId) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
+    setProposalKind('experiment-comparison')
+    setActionError('')
+    setInputError('')
+    void readVersion(projectId, comparisonReviewTarget.inputVersionId, signal).then((doc) => {
+      if (controller.signal.aborted) return
+      setDraftInputs([{ versionId: doc.versionId, path: doc.path, sha256: doc.sha256 }])
+      setDraft((prev) => prev.trim() || `按新版数据 ${doc.path} 重算配对指标对比（复核稿件证据）`)
+      instructionField.current?.focus()
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setActionError(errorMessage(cause))
+    })
+    return () => controller.abort()
+  }, [comparisonReviewTarget, projectId, sourceTurnId])
+
+  const completedRerunForTarget = comparisonReviewTarget
+    ? tasks.find((tk) => tk.kind === 'experiment-comparison' && tk.status === 'SUCCEEDED' && tk.inputs?.[0]?.versionId === comparisonReviewTarget.inputVersionId)
+    : undefined
 
   useEffect(() => () => {
     submission.current?.abort()
@@ -630,6 +668,32 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
   return (
     <section className="task-panel" aria-labelledby={`${panelId}-heading`}>
       <h4 id={`${panelId}-heading`}>{sourceTurnId ? t(locale, 'panel.turnTasks') : t(locale, 'panel.researchPlan')}</h4>
+      {comparisonReviewTarget && !sourceTurnId && (
+        <div className="request-error" role="region" aria-label="新版数据重算核对引导">
+          <p className="task-note" role="status">
+            <strong>已预填新版 CSV 配对重算任务</strong>（数据版本 <code>{comparisonReviewTarget.inputVersionId.slice(0, 12)}</code>）。
+            {completedRerunForTarget
+              ? ` 该版数据已完成重算（任务 ${completedRerunForTarget.taskId.slice(-8)}），可返回稿件对照新旧结果并确认引用或保留原口径。`
+              : ' 请核对下方输入文件并点击「提交提议」→「确认运行」，系统不会未经确认自动执行。'}
+          </p>
+          <div className="task-actions">
+            {completedRerunForTarget && onReturnToEvidenceReview && (
+              <button
+                className="button primary"
+                type="button"
+                onClick={() => onReturnToEvidenceReview(comparisonReviewTarget)}
+              >
+                返回稿件核对并确认结果 →
+              </button>
+            )}
+            {onDismissComparisonTarget && (
+              <button className="button outline" type="button" onClick={onDismissComparisonTarget}>
+                关闭重算提示
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {configured === false && <p className="task-note" role="status">研究计划需要配置模型。只读稿件检查和配对指标对比可在本机运行。</p>}
       {!proposedTaskId && proposalForm}
       {taskLink && !linkedTask && <p className="task-note" role="status">正在打开链接的任务…</p>}

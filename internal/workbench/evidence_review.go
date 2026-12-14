@@ -11,23 +11,24 @@ import (
 const evidenceReviewPageSize = 25
 
 type evidenceReviewItem struct {
-	SourceLinkID         string `json:"sourceLinkId"`
-	SourceOrdinal        int64  `json:"-"`
-	SourceVersionID      string `json:"sourceVersionId"`
-	SourcePath           string `json:"sourcePath"`
-	InputPath            string `json:"inputPath,omitempty"`
-	InputVersionID       string `json:"inputVersionId"`
-	LatestInputVersionID string `json:"latestInputVersionId,omitempty"`
-	TaskID               string `json:"taskId"`
-	Metric               string `json:"metric"`
-	Value                string `json:"value"`
-	Text                 string `json:"text"`
-	ContextExcerpt       string `json:"contextExcerpt,omitempty"`
-	Match                string `json:"match"`
-	SourceChanged        bool   `json:"sourceChanged"`
-	StartByte            *int   `json:"startByte,omitempty"`
-	EndByte              *int   `json:"endByte,omitempty"`
-	Line                 int    `json:"line,omitempty"`
+	SourceLinkID          string `json:"sourceLinkId"`
+	SourceOrdinal         int64  `json:"-"`
+	SourceVersionID       string `json:"sourceVersionId"`
+	SourcePath            string `json:"sourcePath"`
+	InputPath             string `json:"inputPath,omitempty"`
+	InputVersionID        string `json:"inputVersionId"`
+	LatestInputVersionID  string `json:"latestInputVersionId,omitempty"`
+	TaskID                string `json:"taskId"`
+	Metric                string `json:"metric"`
+	Value                 string `json:"value"`
+	Text                  string `json:"text"`
+	ContextExcerpt        string `json:"contextExcerpt,omitempty"`
+	Match                 string `json:"match"`
+	SourceChanged         bool   `json:"sourceChanged"`
+	SameManuscriptVersion bool   `json:"sameManuscriptVersion,omitempty"`
+	StartByte             *int   `json:"startByte,omitempty"`
+	EndByte               *int   `json:"endByte,omitempty"`
+	Line                  int    `json:"line,omitempty"`
 }
 
 type evidenceReviewSummary struct {
@@ -275,17 +276,17 @@ func (s *Store) evidenceReviewFromLoadedTx(
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT l.ordinal, l.link_id, l.manuscript_version_id, mw.path,
-		       l.task_id, l.metric, l.value, l.selected_text,
+		       l.task_id, l.metric, l.value, l.selected_text, l.start_byte, l.end_byte,
 		       iv.path, l.input_version_id,
 		       COALESCE((
 		         SELECT lv.version_id FROM workspace_versions lv
 		         WHERE lv.project_id = l.project_id AND lv.path = iv.path
 		         ORDER BY lv.ordinal DESC LIMIT 1
-		       ), '')
+		       ), '') AS latest_input_ver
 		FROM manuscript_comparison_links l
 		JOIN workspace_versions mw ON mw.project_id = l.project_id AND mw.version_id = l.manuscript_version_id
 		JOIN workspace_versions iv ON iv.project_id = l.project_id AND iv.version_id = l.input_version_id
-		WHERE l.project_id = ? AND mw.path = ? AND mw.ordinal < ?
+		WHERE l.project_id = ? AND mw.path = ? AND mw.ordinal <= ?
 		  AND NOT EXISTS (
 		    SELECT 1 FROM manuscript_evidence_reviews r
 		    JOIN workspace_versions tv ON tv.project_id = r.project_id AND tv.version_id = r.target_version_id
@@ -295,8 +296,31 @@ func (s *Store) evidenceReviewFromLoadedTx(
 		      AND tv.ordinal <= ?
 		      AND r.action IN ('rebind', 'dismiss')
 		  )
+		  AND (
+		    mw.ordinal < ?
+		    OR (
+		      l.manuscript_version_id = ?
+		      AND l.input_version_id <> COALESCE((
+		        SELECT lv2.version_id FROM workspace_versions lv2
+		        WHERE lv2.project_id = l.project_id AND lv2.path = iv.path
+		        ORDER BY lv2.ordinal DESC LIMIT 1
+		      ), l.input_version_id)
+		      AND NOT EXISTS (
+		        SELECT 1 FROM manuscript_evidence_reviews rk
+		        WHERE rk.project_id = l.project_id
+		          AND rk.source_link_id = l.link_id
+		          AND rk.target_version_id = l.manuscript_version_id
+		          AND rk.action = 'keep_original'
+		          AND rk.observed_input_version_id = (
+		            SELECT lv3.version_id FROM workspace_versions lv3
+		            WHERE lv3.project_id = l.project_id AND lv3.path = iv.path
+		            ORDER BY lv3.ordinal DESC LIMIT 1
+		          )
+		      )
+		    )
+		  )
 		ORDER BY l.ordinal DESC`,
-		projectID, targetFile.Path, targetFile.ordinal, targetFile.ordinal,
+		projectID, targetFile.Path, targetFile.ordinal, targetFile.ordinal, targetFile.ordinal, targetFile.VersionID,
 	)
 	if err != nil {
 		return evidenceReviewSummary{}, err
@@ -310,21 +334,35 @@ func (s *Store) evidenceReviewFromLoadedTx(
 			linkID, srcVerID   string
 			srcPath, taskID    string
 			metric, value, txt string
+			origStart, origEnd int
 			inPath, inVerID    string
 			latestInVerID      string
 		)
-		if err := rows.Scan(&ord, &linkID, &srcVerID, &srcPath, &taskID, &metric, &value, &txt, &inPath, &inVerID, &latestInVerID); err != nil {
+		if err := rows.Scan(&ord, &linkID, &srcVerID, &srcPath, &taskID, &metric, &value, &txt, &origStart, &origEnd, &inPath, &inVerID, &latestInVerID); err != nil {
 			return evidenceReviewSummary{}, err
 		}
-		match, startPtr, endPtr, line := locateEvidenceTextInTarget(targetContent, txt)
-		if match == "unique" && startPtr != nil && endPtr != nil {
-			if satisfied[linkKey{
-				taskID: taskID,
-				metric: metric,
-				start:  *startPtr,
-				end:    *endPtr,
-			}] {
-				continue
+		sameVer := srcVerID == targetFile.VersionID
+		var (
+			match            string
+			startPtr, endPtr *int
+			line             int
+		)
+		if sameVer {
+			sCopy, eCopy := origStart, origEnd
+			match = "unique"
+			startPtr, endPtr = &sCopy, &eCopy
+			line = evidenceLinkLine(targetContent, origStart)
+		} else {
+			match, startPtr, endPtr, line = locateEvidenceTextInTarget(targetContent, txt)
+			if match == "unique" && startPtr != nil && endPtr != nil {
+				if satisfied[linkKey{
+					taskID: taskID,
+					metric: metric,
+					start:  *startPtr,
+					end:    *endPtr,
+				}] {
+					continue
+				}
 			}
 		}
 		srcChanged := latestInVerID != "" && latestInVerID != inVerID
@@ -333,23 +371,24 @@ func (s *Store) evidenceReviewFromLoadedTx(
 			ctxExcerpt = candidateContextExcerpt(targetContent, line)
 		}
 		allPending = append(allPending, evidenceReviewItem{
-			SourceLinkID:         linkID,
-			SourceOrdinal:        ord,
-			SourceVersionID:      srcVerID,
-			SourcePath:           srcPath,
-			InputPath:            inPath,
-			InputVersionID:       inVerID,
-			LatestInputVersionID: latestInVerID,
-			TaskID:               taskID,
-			Metric:               metric,
-			Value:                value,
-			Text:                 txt,
-			ContextExcerpt:       ctxExcerpt,
-			Match:                match,
-			SourceChanged:        srcChanged,
-			StartByte:            startPtr,
-			EndByte:              endPtr,
-			Line:                 line,
+			SourceLinkID:          linkID,
+			SourceOrdinal:         ord,
+			SourceVersionID:       srcVerID,
+			SourcePath:            srcPath,
+			InputPath:             inPath,
+			InputVersionID:        inVerID,
+			LatestInputVersionID:  latestInVerID,
+			TaskID:                taskID,
+			Metric:                metric,
+			Value:                 value,
+			Text:                  txt,
+			ContextExcerpt:        ctxExcerpt,
+			Match:                 match,
+			SourceChanged:         srcChanged,
+			SameManuscriptVersion: sameVer,
+			StartByte:             startPtr,
+			EndByte:               endPtr,
+			Line:                  line,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -358,7 +397,7 @@ func (s *Store) evidenceReviewFromLoadedTx(
 
 	summary.PendingCount = len(allPending)
 	for _, it := range allPending {
-		if it.SourceChanged {
+		if !it.SameManuscriptVersion && it.SourceChanged {
 			summary.SourceChangedCount++
 		}
 	}

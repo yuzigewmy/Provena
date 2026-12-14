@@ -108,7 +108,7 @@ func (s *Store) applyEvidenceReview(ctx context.Context, projectID, versionID st
 		if input.StartByte == nil || input.EndByte == nil || *input.StartByte < 0 || *input.EndByte <= *input.StartByte {
 			return empty, false, errInvalidManuscriptSelection
 		}
-	case "dismiss":
+	case "dismiss", "keep_original":
 		if trimmedReason == "" || len(trimmedReason) > 2048 || !utf8.ValidString(trimmedReason) || strings.ContainsRune(trimmedReason, 0) {
 			return empty, false, errEvidenceInvalidReason
 		}
@@ -202,7 +202,7 @@ func (s *Store) applyEvidenceReview(ctx context.Context, projectID, versionID st
 	if srcPath != targetFile.Path {
 		return empty, false, errEvidenceInvalidDecision
 	}
-	if srcOrdinal >= targetFile.ordinal {
+	if srcOrdinal > targetFile.ordinal {
 		return empty, false, errWorkspaceConflict
 	}
 
@@ -216,6 +216,15 @@ func (s *Store) applyEvidenceReview(ctx context.Context, projectID, versionID st
 	}
 	if latestCSV.VersionID != input.ObservedInputVersionID {
 		return empty, false, errEvidenceInputConflict
+	}
+	if srcVerID == versionID {
+		// Same-manuscript-version decisions apply when the pinned CSV source has changed.
+		if latestCSV.VersionID == srcInputVerID {
+			return empty, false, errEvidenceInvalidDecision
+		}
+	} else if input.Action == "keep_original" {
+		// Prior-version links must first be rebound or dismissed onto the current manuscript version.
+		return empty, false, errEvidenceInvalidDecision
 	}
 
 	// 5. Reject if sourceLink was already replaced or dismissed up to targetFile.ordinal, or concurrent decision exists.
@@ -257,6 +266,9 @@ func (s *Store) applyEvidenceReview(ctx context.Context, projectID, versionID st
 			return empty, false, rErr
 		}
 		if report.Input.Path != inputCSVPath {
+			return empty, false, errEvidenceInvalidDecision
+		}
+		if srcVerID == versionID && report.Input.VersionID != latestCSV.VersionID {
 			return empty, false, errEvidenceInvalidDecision
 		}
 		replacingID := ""

@@ -644,3 +644,233 @@ func TestEvidenceReviewDecision(t *testing.T) {
 		t.Fatalf("expected 101 items across 5 pages (25*4 + 1), got %d items across %d pages", len(seenIDs), pages)
 	}
 }
+
+func TestEvidenceReviewSourceChange(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	handler := NewHandler(store, nil, HandlerConfig{})
+
+	callHTTP := func(method, path, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, res.Code, want, res.Body.String())
+		}
+		return res
+	}
+
+	proj, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:  "e3-src-proj",
+		Title:      "数据换版重算与保留历史口径",
+		TemplateID: "paper",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// CSV v1: baselineMean = 10, variantMean = 12.
+	csvV1, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "data/visits.csv", "", "baseline,variant\n10,12\n10,12\n10,12\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task1 := runLocalPairedComparisonForEvidenceTest(t, store, proj.ProjectID, "e3-cmp-v1", csvV1.VersionID)
+
+	// Manuscript v1: same line binds two metrics (variantMean=12 on "实验组均值 12 分钟", baselineMean=10 on "基线均值 10 分钟").
+	clauseVar := "实验组均值 12 分钟"
+	clauseBase := "基线均值 10 分钟"
+	msV1 := "# 摘要\n\n摘要。\n\n# 结果\n\n" + clauseVar + "，高于" + clauseBase + "。\n"
+	v1, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "paper/main.md", "", msV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	varStart := strings.Index(msV1, clauseVar)
+	linkVar1, _, err := store.createManuscriptEvidence(ctx, proj.ProjectID, v1.VersionID, manuscriptEvidenceInput{
+		TaskID: task1.TaskID,
+		Metric: "variantMean",
+		Start:  varStart,
+		End:    varStart + len(clauseVar),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseStart := strings.Index(msV1, clauseBase)
+	linkBase1, _, err := store.createManuscriptEvidence(ctx, proj.ProjectID, v1.VersionID, manuscriptEvidenceInput{
+		TaskID: task1.TaskID,
+		Metric: "baselineMean",
+		Start:  baseStart,
+		End:    baseStart + len(clauseBase),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Update CSV to v2 (variant: 11, 14, 14 -> variantMean = 13; baselineMean = 10) on the SAME manuscript version v1!
+	csvV2, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "data/visits.csv", csvV1.SHA256, "baseline,variant\n10,11\n10,14\n10,14\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chk1 := callHTTP(http.MethodPost, fmt.Sprintf("%s/%s/files/versions/%s/check", projectsPath, proj.ProjectID, v1.VersionID), `{"stage":"draft"}`, http.StatusOK)
+	var rep1 paperCheckReport
+	if err := json.Unmarshal(chk1.Body.Bytes(), &rep1); err != nil {
+		t.Fatal(err)
+	}
+	if rep1.EvidenceReview == nil || rep1.EvidenceReview.PendingCount != 2 || rep1.EvidenceReview.SourceChangedCount != 2 {
+		t.Fatalf("expected 2 pending sourceChanged items on same manuscript version v1 after CSV update, got %+v", rep1.EvidenceReview)
+	}
+
+	// Stale observedInputVersionId (csvV1 instead of csvV2) -> 409 Conflict.
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		fmt.Sprintf(`{"requestId":"e3-stale-obs","sourceLinkId":%q,"observedInputVersionId":%q,"action":"keep_original","reason":"保留首轮"}`,
+			linkBase1.LinkID, csvV1.VersionID),
+		http.StatusConflict)
+
+	// keep_original without reason -> 422.
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		fmt.Sprintf(`{"requestId":"e3-keep-noreason","sourceLinkId":%q,"observedInputVersionId":%q,"action":"keep_original","reason":""}`,
+			linkBase1.LinkID, csvV2.VersionID),
+		http.StatusUnprocessableEntity)
+
+	// 1. Author chooses keep_original on linkBase1 for csvV2 -> 201 Created, replay 200 OK, shows historicalSource ("采用历史来源").
+	keepBody := fmt.Sprintf(`{"requestId":"e3-keep-base","sourceLinkId":%q,"observedInputVersionId":%q,"action":"keep_original","reason":"基线对照组采用首轮冻结样本口径"}`,
+		linkBase1.LinkID, csvV2.VersionID)
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		keepBody, http.StatusCreated)
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		keepBody, http.StatusOK)
+
+	// 2. Run rerun comparison task2 on csvV2 (variantMean = 13). Also verify cancelled/failed rerun proposal does not mutate linkVar1.
+	cancelledProp, _, err := store.applyTaskRequest(ctx, taskRequest{
+		ProjectID:       proj.ProjectID,
+		RequestID:       "e3-rerun-cancel-prop",
+		Action:          proposeTask,
+		Kind:            experimentComparisonTask,
+		Instruction:     "取消的重算尝试",
+		InputVersionIDs: []string{csvV2.VersionID},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.applyTaskRequest(ctx, taskRequest{
+		ProjectID:        proj.ProjectID,
+		TaskID:           cancelledProp.TaskID,
+		RequestID:        "e3-rerun-cancel-do",
+		Action:           cancelTask,
+		ExpectedRevision: cancelledProp.Revision,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	task2 := runLocalPairedComparisonForEvidenceTest(t, store, proj.ProjectID, "e3-cmp-v2", csvV2.VersionID)
+
+	// Same-version rebind must reject old task1 (pinned to csvV1, not latest csvV2) -> 422.
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		fmt.Sprintf(`{"requestId":"e3-rebind-oldtask","sourceLinkId":%q,"observedInputVersionId":%q,"action":"rebind","taskId":%q,"metric":"variantMean","startByte":%d,"endByte":%d}`,
+			linkVar1.LinkID, csvV2.VersionID, task1.TaskID, varStart, varStart+len(clauseVar)),
+		http.StatusUnprocessableEntity)
+
+	// Same-version rebind of linkVar1 to rerun task2 (variantMean = 13) -> 201 Created!
+	rebindRes := callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		fmt.Sprintf(`{"requestId":"e3-rebind-var2","sourceLinkId":%q,"observedInputVersionId":%q,"action":"rebind","taskId":%q,"metric":"variantMean","startByte":%d,"endByte":%d}`,
+			linkVar1.LinkID, csvV2.VersionID, task2.TaskID, varStart, varStart+len(clauseVar)),
+		http.StatusCreated)
+	var rebindRec evidenceReviewReceipt
+	if err := json.Unmarshal(rebindRes.Body.Bytes(), &rebindRec); err != nil || rebindRec.ResultLinkID == "" {
+		t.Fatalf("expected resultLinkId from same-version rerun rebind, got %+v (%v)", rebindRec, err)
+	}
+
+	// Verify original linkVar1 is preserved in SQLite history (3 total rows), while active links on v1 are only linkBase1 (historicalSource=true) + linkVar2 (value=13).
+	var rawTotalLinks int
+	_ = store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM manuscript_comparison_links WHERE project_id = ?`, proj.ProjectID).Scan(&rawTotalLinks)
+	if rawTotalLinks != 3 {
+		t.Fatalf("expected 3 immutable rows in manuscript_comparison_links (original preserved), got %d", rawTotalLinks)
+	}
+	activeLinksRes := callHTTP(http.MethodGet, fmt.Sprintf("%s/%s/files/versions/%s/comparison-links", projectsPath, proj.ProjectID, v1.VersionID), "", http.StatusOK)
+	var activeLinksPage struct {
+		Items []manuscriptEvidenceLink `json:"items"`
+	}
+	if err := json.Unmarshal(activeLinksRes.Body.Bytes(), &activeLinksPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(activeLinksPage.Items) != 2 {
+		t.Fatalf("expected 2 active links on v1 (superseded linkVar1 excluded), got %+v", activeLinksPage.Items)
+	}
+
+	// Re-check v1: pendingCount=0, sourceChangedCount=0, compared=2, mismatched=1 (prose still says 12 vs rerun 13; base 10 matches 10 via historical source!).
+	chk2 := callHTTP(http.MethodPost, fmt.Sprintf("%s/%s/files/versions/%s/check", projectsPath, proj.ProjectID, v1.VersionID), `{"stage":"draft"}`, http.StatusOK)
+	var rep2 paperCheckReport
+	_ = json.Unmarshal(chk2.Body.Bytes(), &rep2)
+	if rep2.EvidenceReview == nil || rep2.EvidenceReview.PendingCount != 0 || rep2.EvidenceReview.SourceChangedCount != 0 ||
+		rep2.EvidenceReview.Compared != 2 || rep2.EvidenceReview.Mismatched != 1 {
+		t.Fatalf("expected pending=0 sourceChanged=0 compared=2 mismatched=1 (12 vs 13), got %+v", rep2.EvidenceReview)
+	}
+
+	// Project memory summary: 0 unresolved AffectedClaims on csvV2, and EvidenceChain labels historical source!
+	mem2, err := store.projectMemorySummary(ctx, proj.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mem2.AffectedClaims) != 0 {
+		t.Fatalf("expected 0 unresolved AffectedClaims after keep_original + rebind on csvV2, got %+v", mem2.AffectedClaims)
+	}
+	sawHistoricalLabel := false
+	for _, ec := range mem2.EvidenceChain {
+		if ec.LinkID == linkVar1.LinkID {
+			t.Fatalf("superseded linkVar1 must not appear in active project EvidenceChain: %+v", ec)
+		}
+		if ec.LinkID == linkBase1.LinkID && strings.Contains(ec.SourceSummary, "采用历史来源") {
+			sawHistoricalLabel = true
+		}
+	}
+	if !sawHistoricalLabel {
+		t.Fatalf("expected keep_original link in EvidenceChain to display '采用历史来源', got %+v", mem2.EvidenceChain)
+	}
+
+	// 3. Third CSV update (csvV3):
+	//    - Superseded linkVar1 MUST NOT revive!
+	//    - Active linkVar2 (rebindRec.ResultLinkID) AND kept-original linkBase1 BOTH reopen for csvV3!
+	csvV3, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "data/visits.csv", csvV2.SHA256, "baseline,variant\n11,15\n11,15\n11,15\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stale confirmation referencing csvV2 when csvV3 is now current -> 409 Conflict!
+	callHTTP(http.MethodPost,
+		fmt.Sprintf("%s/%s/files/versions/%s/evidence-reviews", projectsPath, proj.ProjectID, v1.VersionID),
+		fmt.Sprintf(`{"requestId":"e3-stale-v2-after-v3","sourceLinkId":%q,"observedInputVersionId":%q,"action":"keep_original","reason":"stale v2"}`,
+			rebindRec.ResultLinkID, csvV2.VersionID),
+		http.StatusConflict)
+
+	chk3 := callHTTP(http.MethodPost, fmt.Sprintf("%s/%s/files/versions/%s/check", projectsPath, proj.ProjectID, v1.VersionID), `{"stage":"draft"}`, http.StatusOK)
+	var rep3 paperCheckReport
+	_ = json.Unmarshal(chk3.Body.Bytes(), &rep3)
+	if rep3.EvidenceReview == nil || rep3.EvidenceReview.PendingCount != 2 {
+		t.Fatalf("expected 2 reopened items on csvV3 (linkBase1 + linkVar2, without reviving linkVar1), got %+v", rep3.EvidenceReview)
+	}
+	for _, it := range rep3.EvidenceReview.Items {
+		if it.SourceLinkID == linkVar1.LinkID {
+			t.Fatalf("superseded linkVar1 resurrected on third CSV update: %+v", rep3.EvidenceReview.Items)
+		}
+		if it.LatestInputVersionID != csvV3.VersionID {
+			t.Fatalf("expected latestInputVersionId=%s, got %+v", csvV3.VersionID, it)
+		}
+	}
+	mem3, err := store.projectMemorySummary(ctx, proj.ProjectID)
+	if err != nil || len(mem3.AffectedClaims) != 2 {
+		t.Fatalf("expected 2 reopened AffectedClaims after third CSV update, got %+v (%v)", mem3.AffectedClaims, err)
+	}
+}

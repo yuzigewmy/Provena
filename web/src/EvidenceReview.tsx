@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { t, useLocale } from './i18n'
-import { errorMessage, ProjectApiError } from './projects'
+import { errorMessage, ProjectApiError, request } from './projects'
+import { listTasks, taskArtifactPath } from './tasks'
 import type { ManuscriptSelection } from './turns'
 import { applyEvidenceReview, listEvidenceReviews } from './workspace'
 import type {
@@ -16,12 +17,29 @@ const metricLabels: Record<string, string> = {
   meanDifference: '平均差',
 }
 
-export interface ComparisonReviewTarget {
+export type ComparisonReviewTarget = {
   manuscriptVersionId: string
   sourceLinkId: string
-  inputPath?: string
   inputVersionId: string
-  metric: EvidenceMetric
+  metric: 'baselineMean' | 'variantMean' | 'meanDifference'
+}
+
+interface RerunTaskCandidate {
+  taskId: string
+  inputVersionId: string
+  metrics: Partial<Record<EvidenceMetric, string>>
+}
+
+interface ComparisonReportPayload {
+  metrics?: {
+    baselineMean?: number | string
+    variantMean?: number | string
+    meanDifference?: number | string
+  }
+}
+
+function isComparisonReportPayload(value: unknown): value is ComparisonReportPayload {
+  return !!value && typeof value === 'object'
 }
 
 export function EvidenceReview({
@@ -57,7 +75,10 @@ export function EvidenceReview({
   const [loadingMore, setLoadingMore] = useState(false)
   const [busyLinkId, setBusyLinkId] = useState<string>()
   const [dismissOpenId, setDismissOpenId] = useState<string>()
+  const [keepOpenId, setKeepOpenId] = useState<string>()
   const [dismissReasons, setDismissReasons] = useState<Record<string, string>>({})
+  const [keepReasons, setKeepReasons] = useState<Record<string, string>>({})
+  const [rerunsByInputVer, setRerunsByInputVer] = useState<Record<string, RerunTaskCandidate>>({})
   const [actionError, setActionError] = useState('')
   const [feedback, setFeedback] = useState('')
   const requestIds = useRef<Map<string, string>>(new Map())
@@ -69,6 +90,55 @@ export function EvidenceReview({
   }, [versionId, summary])
 
   useEffect(() => () => activeReq.current?.abort(), [])
+
+  const hasSourceChanged = items.some((it) => it.sourceChanged && !!it.latestInputVersionId)
+
+  useEffect(() => {
+    if (!hasSourceChanged) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
+    void (async () => {
+      try {
+        const page = await listTasks(projectId, signal)
+        if (controller.signal.aborted) return
+        const wantedInputVers = new Set(
+          items.filter((it) => it.sourceChanged && it.latestInputVersionId).map((it) => it.latestInputVersionId!),
+        )
+        const matchedTasks = page.items.filter(
+          (tk) => tk.kind === 'experiment-comparison'
+            && tk.status === 'SUCCEEDED'
+            && tk.inputs?.[0]?.versionId
+            && wantedInputVers.has(tk.inputs[0].versionId),
+        )
+        const nextMap: Record<string, RerunTaskCandidate> = {}
+        for (const tk of matchedTasks) {
+          const inVer = tk.inputs![0].versionId
+          if (nextMap[inVer]) continue
+          try {
+            const rep = await request(taskArtifactPath(projectId, tk.taskId), isComparisonReportPayload, { signal })
+            const m = rep.metrics ?? {}
+            nextMap[inVer] = {
+              taskId: tk.taskId,
+              inputVersionId: inVer,
+              metrics: {
+                baselineMean: m.baselineMean !== undefined ? String(m.baselineMean) : undefined,
+                variantMean: m.variantMean !== undefined ? String(m.variantMean) : undefined,
+                meanDifference: m.meanDifference !== undefined ? String(m.meanDifference) : undefined,
+              },
+            }
+          } catch {
+            // Keep UI interactive even if one historical artifact fails to load.
+          }
+        }
+        if (!controller.signal.aborted) {
+          setRerunsByInputVer(nextMap)
+        }
+      } catch {
+        // Non-blocking enrichment for side-by-side rerun comparison.
+      }
+    })()
+    return () => controller.abort()
+  }, [hasSourceChanged, items, projectId])
 
   function getOrCreateRequestId(fingerprint: string) {
     const existing = requestIds.current.get(fingerprint)
@@ -122,11 +192,12 @@ export function EvidenceReview({
       await applyEvidenceReview(projectId, versionId, { requestId, ...payload }, signal)
       if (controller.signal.aborted) return
       setDismissOpenId((cur) => (cur === item.sourceLinkId ? undefined : cur))
+      setKeepOpenId((cur) => (cur === item.sourceLinkId ? undefined : cur))
       setFeedback(
         payload.action === 'dismiss'
-          ? (en ? 'Recorded dismissal for historical link.' : '已排除该历史证据关联，后续保存不再重复提醒。')
+          ? (en ? 'Recorded dismissal for historical link.' : '已排除该证据关联，原始记录仍保留备查。')
           : payload.action === 'keep_original'
-            ? (en ? 'Recorded choice to keep pinned historical source.' : '已记录采用历史数据口径。')
+            ? (en ? 'Recorded choice to keep pinned historical source.' : '已记录采用历史来源口径，继续按原计算结果核对。')
             : (en ? 'Confirmed link on current version; rerunning manuscript check…' : '已确认关联到当前版本，正在重新运行稿件检查…'),
       )
       onReviewed()
@@ -162,7 +233,7 @@ export function EvidenceReview({
         <p className="workspace-note">当前查看的是历史只读版本；如需确认或排除待复核证据，请回到最新已保存稿件版本操作。</p>
       )}
       {blockedByDraft && summary.pendingCount > 0 && (
-        <p className="workspace-note">编辑器存在未保存修改（本地草稿已完整保留）；请先保存稿件后再确认绑定或排除历史关联。</p>
+        <p className="workspace-note">编辑器存在未保存修改（本地草稿已完整保留）；请先保存稿件后再确认绑定或记录口径选择。</p>
       )}
       {actionError && <p className="form-error" role="alert">{actionError}</p>}
       {feedback && <p className="workspace-note" role="status">{feedback}</p>}
@@ -173,10 +244,17 @@ export function EvidenceReview({
             const isBusy = busyLinkId === item.sourceLinkId
             const canAct = !readOnly && !blockedByDraft && !busyLinkId
             const dismissOpen = dismissOpenId === item.sourceLinkId
+            const keepOpen = keepOpenId === item.sourceLinkId
             const reasonValue = dismissReasons[item.sourceLinkId] ?? ''
-            const metricKey = (item.metric === 'baselineMean' || item.metric === 'variantMean' || item.metric === 'meanDifference')
+            const keepReasonValue = keepReasons[item.sourceLinkId] ?? ''
+            const metricKey: EvidenceMetric = (item.metric === 'baselineMean' || item.metric === 'variantMean' || item.metric === 'meanDifference')
               ? item.metric
               : 'variantMean'
+            const rerun = item.latestInputVersionId ? rerunsByInputVer[item.latestInputVersionId] : undefined
+            const rerunValue = rerun?.metrics[metricKey]
+            const rebindStart = validSelection ? validSelection.startByte : item.startByte
+            const rebindEnd = validSelection ? validSelection.endByte : item.endByte
+
             return (
               <li
                 key={item.sourceLinkId}
@@ -199,6 +277,12 @@ export function EvidenceReview({
                   {item.sourceChanged && <> · <span className="workspace-stale-badge" data-stale="true">{t(locale, 'evidence.csvChangedBadge')}</span></>}
                 </p>
                 <pre className="workspace-text" tabIndex={0} aria-label="原关联语句" dir="auto">{item.text}</pre>
+                {rerun && rerunValue !== undefined && (
+                  <p className="workspace-note" role="status">
+                    <strong>新旧数据计算对照：</strong>
+                    原数据版 <code>{item.value}</code> → 新版数据重算 <code>{rerunValue}</code>（任务 <code>{rerun.taskId.slice(-8)}</code>）
+                  </p>
+                )}
                 {item.match === 'unique' && item.contextExcerpt && !item.sameManuscriptVersion && (
                   <details>
                     <summary>查看本版候选位置上下文（第 {item.line} 行）</summary>
@@ -226,9 +310,27 @@ export function EvidenceReview({
                   </p>
                 )}
                 <div className="workspace-actions">
-                  {!item.sameManuscriptVersion && item.match === 'unique' && item.startByte !== undefined && item.endByte !== undefined && !readOnly && (
+                  {rerun && rebindStart !== undefined && rebindEnd !== undefined && !readOnly && (
                     <button
                       className="button primary"
+                      type="button"
+                      disabled={!canAct}
+                      onClick={() => void submitDecision(item, {
+                        sourceLinkId: item.sourceLinkId,
+                        observedInputVersionId: observedVer,
+                        action: 'rebind',
+                        taskId: rerun.taskId,
+                        metric: metricKey,
+                        startByte: rebindStart,
+                        endByte: rebindEnd,
+                      })}
+                    >
+                      {isBusy ? '正在改绑…' : `确认引用新版结果${rerunValue !== undefined ? `（${rerunValue}）` : ''}`}
+                    </button>
+                  )}
+                  {!item.sameManuscriptVersion && item.match === 'unique' && item.startByte !== undefined && item.endByte !== undefined && !readOnly && (
+                    <button
+                      className={rerun ? 'button outline' : 'button primary'}
                       type="button"
                       disabled={!canAct}
                       onClick={() => void submitDecision(item, {
@@ -267,18 +369,31 @@ export function EvidenceReview({
                   )}
                   {item.sourceChanged && item.latestInputVersionId && onRequestRerun && !readOnly && (
                     <button
-                      className="button primary"
+                      className={rerun ? 'button outline' : 'button primary'}
                       type="button"
                       disabled={!canAct}
                       onClick={() => onRequestRerun({
                         manuscriptVersionId: versionId,
                         sourceLinkId: item.sourceLinkId,
-                        inputPath: item.inputPath,
                         inputVersionId: item.latestInputVersionId!,
                         metric: metricKey,
                       })}
                     >
                       用新版重算
+                    </button>
+                  )}
+                  {item.sameManuscriptVersion && item.sourceChanged && !readOnly && (
+                    <button
+                      className="button outline"
+                      type="button"
+                      disabled={!canAct}
+                      aria-expanded={keepOpen}
+                      onClick={() => {
+                        setDismissOpenId(undefined)
+                        setKeepOpenId((cur) => (cur === item.sourceLinkId ? undefined : item.sourceLinkId))
+                      }}
+                    >
+                      {keepOpen ? '收起保留表单' : '保留原版口径'}
                     </button>
                   )}
                   {!readOnly && (
@@ -287,7 +402,10 @@ export function EvidenceReview({
                       type="button"
                       disabled={!canAct}
                       aria-expanded={dismissOpen}
-                      onClick={() => setDismissOpenId((cur) => (cur === item.sourceLinkId ? undefined : item.sourceLinkId))}
+                      onClick={() => {
+                        setKeepOpenId(undefined)
+                        setDismissOpenId((cur) => (cur === item.sourceLinkId ? undefined : item.sourceLinkId))
+                      }}
                     >
                       {dismissOpen ? '收起排除表单' : '排除此关联'}
                     </button>
@@ -306,6 +424,37 @@ export function EvidenceReview({
                     {t(locale, 'evidence.openTask')}
                   </a>
                 </div>
+                {keepOpen && !readOnly && (
+                  <div className="field" style={{ marginTop: '0.5rem' }}>
+                    <label htmlFor={`${id}-keep-${item.sourceLinkId}`}>保留历史数据口径理由（必填）</label>
+                    <input
+                      id={`${id}-keep-${item.sourceLinkId}`}
+                      type="text"
+                      value={keepReasonValue}
+                      disabled={!canAct}
+                      placeholder="例如：该段引用首轮冻结基线数据，新版 CSV 为补充敏感性样本"
+                      onChange={(event) => {
+                        const val = event.currentTarget.value
+                        setKeepReasons((prev) => ({ ...prev, [item.sourceLinkId]: val }))
+                      }}
+                    />
+                    <div className="workspace-actions" style={{ marginTop: '0.35rem' }}>
+                      <button
+                        className="button primary"
+                        type="button"
+                        disabled={!canAct || !keepReasonValue.trim()}
+                        onClick={() => void submitDecision(item, {
+                          sourceLinkId: item.sourceLinkId,
+                          observedInputVersionId: observedVer,
+                          action: 'keep_original',
+                          reason: keepReasonValue.trim(),
+                        })}
+                      >
+                        {isBusy ? '正在保存决定…' : '确认采用历史来源'}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {dismissOpen && !readOnly && (
                   <div className="field" style={{ marginTop: '0.5rem' }}>
                     <label htmlFor={`${id}-reason-${item.sourceLinkId}`}>排除理由（必填）</label>

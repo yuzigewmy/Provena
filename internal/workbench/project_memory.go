@@ -251,27 +251,51 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 		iv.path, iv.version_id, iv.sha256,
 		iv.version_id IS NOT (
 			SELECT version_id FROM workspace_versions WHERE project_id = l.project_id AND path = iv.path ORDER BY ordinal DESC LIMIT 1
+		),
+		EXISTS (
+			SELECT 1 FROM manuscript_evidence_reviews rk
+			WHERE rk.project_id = l.project_id
+			  AND rk.source_link_id = l.link_id
+			  AND rk.target_version_id = l.manuscript_version_id
+			  AND rk.action = 'keep_original'
+			  AND rk.observed_input_version_id = (
+				SELECT version_id FROM workspace_versions WHERE project_id = l.project_id AND path = iv.path ORDER BY ordinal DESC LIMIT 1
+			  )
 		)
 		FROM manuscript_comparison_links l
 		JOIN workspace_versions mv ON mv.project_id = l.project_id AND mv.version_id = l.manuscript_version_id
 		JOIN workspace_versions iv ON iv.project_id = l.project_id AND iv.version_id = l.input_version_id
 		WHERE l.project_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM manuscript_evidence_reviews r
+			WHERE r.project_id = l.project_id
+			  AND r.source_link_id = l.link_id
+			  AND r.action IN ('rebind', 'dismiss')
+		  )
 		ORDER BY l.ordinal DESC LIMIT 100`, projectID)
 	if err != nil {
 		return ProjectMemorySummary{}, err
 	}
+	keptHistoricalLinks := make(map[string]bool)
 	for compRows.Next() {
 		var item projectEvidenceChain
+		var historicalSource bool
 		item.Kind = "comparison"
 		if err := compRows.Scan(
 			&item.LinkID, &item.ManuscriptPath, &item.ManuscriptVersionID, &item.ManuscriptOutdated,
 			&item.SelectedText, &item.TaskID, &item.Metric, &item.Value,
 			&item.SourcePath, &item.SourceVersionID, &item.SourceSHA256, &item.SourceChanged,
+			&historicalSource,
 		); err != nil {
 			compRows.Close()
 			return ProjectMemorySummary{}, err
 		}
-		item.SourceSummary = fmt.Sprintf("配对指标 %s = %s（来源：%s）", item.Metric, item.Value, item.SourcePath)
+		if historicalSource {
+			keptHistoricalLinks[item.LinkID] = true
+			item.SourceSummary = fmt.Sprintf("配对指标 %s = %s（来源：%s · 采用历史来源）", item.Metric, item.Value, item.SourcePath)
+		} else {
+			item.SourceSummary = fmt.Sprintf("配对指标 %s = %s（来源：%s）", item.Metric, item.Value, item.SourcePath)
+		}
 		summary.EvidenceChain = append(summary.EvidenceChain, item)
 	}
 	if err := compRows.Err(); err != nil {
@@ -332,7 +356,7 @@ func (s *Store) projectMemorySummary(ctx context.Context, projectID string) (Pro
 	pdfRows.Close()
 
 	for _, item := range summary.EvidenceChain {
-		if item.SourceChanged {
+		if item.SourceChanged && !keptHistoricalLinks[item.LinkID] {
 			claim := projectAffectedClaim{
 				Kind:                item.Kind,
 				LinkID:              item.LinkID,
