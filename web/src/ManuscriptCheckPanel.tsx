@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { t, useLocale } from './i18n'
 import { errorMessage, request } from './projects'
 import type { Document } from './workspace'
 
@@ -29,6 +30,7 @@ const ruleLabels: Record<string, string> = {
   overclaim_warning: '过强断言',
   evidence_source_changed: '来源换版',
   evidence_number_mismatch: '数值不符',
+  evidence_multiple_numbers: '多数字需人工确认',
   claim_ledger_unverified: '账本缺证据',
   claim_ledger_pending: '账本待证',
 }
@@ -57,6 +59,39 @@ interface PaperCheckClaimLedger {
   unverifiedEvidenceCount: number
 }
 
+const evidenceMetricLabels: Record<string, string> = {
+  baselineMean: '基线均值',
+  variantMean: '方案均值',
+  meanDifference: '平均差',
+}
+
+export interface EvidenceReviewItem {
+  sourceLinkId: string
+  sourceVersionId: string
+  sourcePath: string
+  inputPath?: string
+  inputVersionId: string
+  taskId: string
+  metric: string
+  value: string
+  text: string
+  match: 'unique' | 'multiple' | 'missing' | string
+  sourceChanged: boolean
+  startByte?: number
+  endByte?: number
+  line?: number
+}
+
+export interface EvidenceReviewSummary {
+  linked: number
+  compared: number
+  mismatched: number
+  pendingCount: number
+  sourceChangedCount: number
+  recentLinkedVersionId?: string
+  items: EvidenceReviewItem[]
+}
+
 interface PaperCheckReport {
   sourceVersionId?: string
   sourcePath?: string
@@ -75,6 +110,7 @@ interface PaperCheckReport {
     missing: string[]
   }
   claimLedger?: PaperCheckClaimLedger
+  evidenceReview?: EvidenceReviewSummary
   diagnostics: PaperCheckDiagnostic[]
 }
 
@@ -87,26 +123,36 @@ function isPaperCheckReport(value: unknown): value is PaperCheckReport {
     && !!report.citations && Array.isArray(report.citations.matched) && Array.isArray(report.citations.missing)
 }
 
-export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
+export function ManuscriptCheckPanel({ projectId, file, dirty, evidenceRevision = 0, onJumpToLine, onInspectVersion }: {
   projectId: string
   file: Document
   dirty: boolean
+  evidenceRevision?: number
   onJumpToLine: (line: number) => void
+  onInspectVersion?: (versionId: string) => void
 }) {
   const id = useId()
+  const locale = useLocale()
   const [stage, setStage] = useState<CheckStage>('final')
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [report, setReport] = useState<PaperCheckReport>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const active = useRef<AbortController | null>(null)
+  const lastEvidenceRev = useRef(evidenceRevision)
 
   useEffect(() => () => active.current?.abort(), [])
 
-  const stale = !!report && report.sourceSha256 !== file.sha256
+  const stale = !!report && (
+    (report.sourceVersionId ? report.sourceVersionId !== file.versionId : false)
+    || report.sourceSha256 !== file.sha256
+  )
 
-  async function runCheck() {
-    if (active.current) return
+  async function runCheck(targetStage: CheckStage = stage) {
+    if (active.current) {
+      active.current.abort()
+      active.current = null
+    }
     const controller = new AbortController()
     active.current = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
@@ -117,17 +163,29 @@ export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
       const next = await request(route, isPaperCheckReport, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stage }),
+        body: JSON.stringify({ stage: targetStage }),
         signal,
       })
       if (!controller.signal.aborted) setReport(next)
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     } finally {
-      active.current = null
+      if (active.current === controller) active.current = null
       if (!controller.signal.aborted) setBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (lastEvidenceRev.current === evidenceRevision) return
+    lastEvidenceRev.current = evidenceRevision
+    if (!report) return
+    const reportMatchesCurrentVersion = report.sourceVersionId
+      ? report.sourceVersionId === file.versionId
+      : report.sourceSha256 === file.sha256
+    if (reportMatchesCurrentVersion) {
+      void runCheck(report.stage)
+    }
+  }, [evidenceRevision])
 
   return <section className="workspace-subpanel workspace-paper-check" aria-labelledby={`${id}-title`}>
     <div className="workspace-heading">
@@ -147,12 +205,67 @@ export function ManuscriptCheckPanel({ projectId, file, dirty, onJumpToLine }: {
         {busy ? '正在检查稿件…' : '运行稿件检查'}
       </button>
     </div>
-    {dirty && <p className="workspace-note">当前有未保存修改；检查针对已保存版本（SHA-256 <code>{file.sha256.slice(0, 12)}</code>），保存后请重新检查。</p>}
+    {dirty && <p className="workspace-note">当前有未保存修改；检查仅作用于已保存版本（版本 <code>{file.versionId.slice(0, 12)}</code> · SHA-256 <code>{file.sha256.slice(0, 12)}</code>），保存后请重新检查。</p>}
     {stale && <p className="workspace-stale-banner" role="alert" data-stale="true">
-      当前检查报告已过期（对应旧版本），请重新检查
+      当前检查报告已过期（对应旧版本 <code>{(report.sourceVersionId ?? report.sourceSha256).slice(0, 12)}</code>），请重新检查
     </p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {report && <div className="workspace-check-report">
+      {report.evidenceReview && <div className="workspace-evidence-scope" role="region" aria-label={t(locale, 'evidence.scopeHeading')}>
+        <p className="workspace-note" role="status">
+          <strong>
+            {report.evidenceReview.pendingCount > 0
+              ? `本版已比对 ${report.evidenceReview.compared} 项，最近关联版有 ${report.evidenceReview.pendingCount} 项待复核`
+              : `本版已比对 ${report.evidenceReview.compared} 项，暂无历史待复核项`}
+          </strong>
+          {' · '}本版有效关联 {report.evidenceReview.linked} 项
+          {' · '}数值不符 {report.evidenceReview.mismatched} 项
+          {' · '}历史待复核 {report.evidenceReview.pendingCount} 项
+          {report.evidenceReview.sourceChangedCount > 0 && ` · 来源已换版 ${report.evidenceReview.sourceChangedCount} 项`}
+        </p>
+        {report.evidenceReview.items.length > 0 && (
+          <ul className="manuscript-evidence-list workspace-evidence-pending-list" role="list" aria-label="历史待复核配对证据">
+            {report.evidenceReview.items.map((item) => (
+              <li key={item.sourceLinkId} data-source-link-id={item.sourceLinkId}>
+                <p>
+                  <strong>{evidenceMetricLabels[item.metric] ?? item.metric}</strong>{' '}
+                  <code className="manuscript-evidence-value">{item.value}</code>
+                  {' · '}
+                  <span>
+                    {item.match === 'unique'
+                      ? `${t(locale, 'evidence.matchUnique')}（第 ${item.line} 行）`
+                      : item.match === 'multiple'
+                        ? t(locale, 'evidence.matchMultiple')
+                        : t(locale, 'evidence.matchMissing')}
+                  </span>
+                  {item.sourceChanged && <> · <span className="workspace-stale-badge" data-stale="true">{t(locale, 'evidence.csvChangedBadge')}</span></>}
+                </p>
+                <pre className="workspace-text" tabIndex={0} aria-label="旧版关联原句" dir="auto">{item.text}</pre>
+                <p className="workspace-note">
+                  旧版稿件 <code>{item.sourceVersionId.slice(0, 12)}</code>
+                  {item.inputPath && <> · CSV <bdi>{item.inputPath}</bdi></>}
+                  {' · '}数据版本 <code>{item.inputVersionId.slice(0, 12)}</code>
+                </p>
+                <div className="workspace-actions">
+                  {item.match === 'unique' && item.line && (
+                    <button className="button outline" type="button" onClick={() => onJumpToLine(item.line!)}>
+                      {t(locale, 'evidence.jumpCandidateLine')} {item.line} {locale === 'en' ? '' : '行'}
+                    </button>
+                  )}
+                  {onInspectVersion && (
+                    <button className="button outline" type="button" onClick={() => onInspectVersion(item.sourceVersionId)}>
+                      {t(locale, 'evidence.openSourceVersion')}
+                    </button>
+                  )}
+                  <a className="button outline" href={`?${new URLSearchParams({ project: projectId, task: item.taskId })}`} target="_blank" rel="noopener">
+                    {t(locale, 'evidence.openTask')}
+                  </a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>}
       <p className="workspace-note" role="status">{report.summary}</p>
       <p className="workspace-note">
         检查来源版本 SHA-256 <code>{report.sourceSha256.slice(0, 12)}</code> ·

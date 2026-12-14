@@ -402,6 +402,7 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
   const [history, setHistory] = useState(false)
   const [historyVersion, setHistoryVersion] = useState<string>()
   const [historyFinding, setHistoryFinding] = useState<InitialFinding>()
+  const [evidenceRevision, setEvidenceRevision] = useState(0)
   const [destination, setDestination] = useState<Destination>()
   const [busy, setBusy] = useState<Operation>()
   const [confirmDeletePath, setConfirmDeletePath] = useState<string>()
@@ -883,7 +884,8 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
         <h5 className="workspace-section-title">预览与证据溯源</h5>
         <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
         <ManuscriptEvidence projectId={projectId} versionId={document.versionId}
-          selection={selectedQuote} blockReason={restoreBlocked} />
+          selection={selectedQuote} blockReason={restoreBlocked}
+          onLinked={() => setEvidenceRevision((rev) => rev + 1)} />
         <ManuscriptPDFEvidence projectId={projectId} versionId={document.versionId}
           references={pdfReferences} selection={selectedQuote} blockReason={restoreBlocked} />
       </div>}
@@ -891,7 +893,12 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
         <div className="workspace-section-card">
           <h5 className="workspace-section-title">排版、核对与导出</h5>
           <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
-            onJumpToLine={jumpToLine} />
+            evidenceRevision={evidenceRevision} onJumpToLine={jumpToLine}
+            onInspectVersion={(sourceVerId) => {
+              setHistory(true)
+              setHistoryVersion(sourceVerId)
+              setHistoryFinding(undefined)
+            }} />
           <WordExport key={document.versionId} projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty} />
           <LatexExportPanel key={`latex:${document.path}`} projectId={projectId} file={document} dirty={dirty}
             onSavedTex={(savedPath) => setCreatedPaths((prev) => prev.includes(savedPath) ? prev : [savedPath, ...prev])}

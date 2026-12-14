@@ -16,7 +16,7 @@ type CreateLink = Pick<ManuscriptSelection, 'startByte' | 'endByte'> & { taskId:
 type Link = CreateLink & { linkId: string; value: string; text: string; input: TaskInputVersion; sourceChanged: boolean }
 type LinkPage = { items: Link[] }
 type Props = { projectId: string; versionId: string } & (
-  { readOnly: true } | { readOnly?: false; selection?: ManuscriptSelection; blockReason?: string }
+  { readOnly: true } | { readOnly?: false; selection?: ManuscriptSelection; blockReason?: string; onLinked?: () => void }
 )
 
 function isId(value: unknown): value is string {
@@ -215,6 +215,7 @@ function VersionEvidence(props: Props & { route: string }) {
       setLinks((current = []) => current.some(({ linkId }) => linkId === record.linkId)
         ? current.map((item) => item.linkId === record.linkId ? record : item) : [record, ...current])
       setSaved(true)
+      if (!props.readOnly) props.onLinked?.()
     } catch (cause) {
       if (controller.signal.aborted) return
       setSaveError(cause instanceof ProjectApiError && cause.status === 409 && cause.code === 'MANUSCRIPT_VERSION_CHANGED'

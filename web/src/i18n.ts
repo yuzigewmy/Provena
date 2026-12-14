@@ -187,6 +187,16 @@ const zhMessages = {
   'tab.diagrams': '图表与成果',
   'tab.conversation': '对话协同',
   'tab.settings': '项目设置',
+
+  // Evidence Review (E1)
+  'evidence.scopeHeading': '配对证据核对范围',
+  'evidence.openSourceVersion': '查看旧版稿件',
+  'evidence.openTask': '查看配对任务',
+  'evidence.jumpCandidateLine': '定位到当前稿第',
+  'evidence.matchUnique': '当前稿唯一命中',
+  'evidence.matchMultiple': '当前稿出现多处，需人工定位',
+  'evidence.matchMissing': '当前稿未找到原句（已改写或删除）',
+  'evidence.csvChangedBadge': '来源 CSV 已换版',
 } as const
 
 export type I18nKey = keyof typeof zhMessages
@@ -373,6 +383,16 @@ const enMessages: Record<I18nKey, string> = {
   'tab.diagrams': 'Diagrams & Output',
   'tab.conversation': 'Conversation',
   'tab.settings': 'Settings',
+
+  // Evidence Review (E1)
+  'evidence.scopeHeading': 'Paired Evidence Check Scope',
+  'evidence.openSourceVersion': 'Open Prior Manuscript',
+  'evidence.openTask': 'Open Paired Task',
+  'evidence.jumpCandidateLine': 'Jump to line',
+  'evidence.matchUnique': 'Unique match in current version',
+  'evidence.matchMultiple': 'Multiple matches; manual location required',
+  'evidence.matchMissing': 'Original sentence modified or removed',
+  'evidence.csvChangedBadge': 'Source CSV updated',
 }
 
 const messages: Record<WorkbenchLanguage, Record<I18nKey, string>> = {

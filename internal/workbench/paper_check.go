@@ -106,6 +106,7 @@ type paperCheckReport struct {
 	Sections        []paperCheckSection        `json:"sections"`
 	Citations       paperCheckCitations        `json:"citations"`
 	ClaimLedger     *projectClaimLedgerSummary `json:"claimLedger,omitempty"`
+	EvidenceReview  *evidenceReviewSummary     `json:"evidenceReview,omitempty"`
 	Diagnostics     []paperCheckDiagnostic     `json:"diagnostics"`
 }
 
@@ -628,7 +629,8 @@ func paperCheckDetailedWithEvidenceAndLedger(source string, stage string, validC
 		})
 	}
 	for _, link := range links {
-		lineNum := evidenceLinkLine(source, link.Start)
+		eval := evaluateComparisonLink(source, link)
+		lineNum := eval.Line
 		metricName := comparisonMetricLabel(link.Metric)
 		if link.SourceChanged {
 			diagnostics = append(diagnostics, paperCheckDiagnostic{
@@ -638,23 +640,21 @@ func paperCheckDetailedWithEvidenceAndLedger(source string, stage string, validC
 				Message:  fmt.Sprintf("第 %d 行关联的配对指标（%s = %s）数据源 %s 已换版，请按新版数据复验论点。", lineNum, metricName, link.Value, link.Input.Path),
 			})
 		}
-		if nums := evidenceNumberPattern.FindAllString(link.Text, -1); len(nums) > 0 {
-			targetRat, ok := new(big.Rat).SetString(strings.TrimSpace(link.Value))
-			matched := false
-			if ok {
-				for _, tok := range nums {
-					if evidenceTokenMatchesMetric(tok, targetRat) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
+		if eval.HasNumbers {
+			if !eval.Matched {
 				diagnostics = append(diagnostics, paperCheckDiagnostic{
 					Line:     lineNum,
 					Severity: "warning",
 					Rule:     "evidence_number_mismatch",
-					Message:  fmt.Sprintf("第 %d 行论点选区中的数字（%s）与关联配对指标（%s = %s）不一致，请核对正文数值。", lineNum, strings.Join(nums, "、"), metricName, link.Value),
+					Message:  fmt.Sprintf("第 %d 行论点选区中的数字（%s）与关联配对指标（%s = %s）不一致，请核对正文数值。", lineNum, strings.Join(eval.Tokens, "、"), metricName, link.Value),
+				})
+			}
+			if eval.MultipleDistinctNumbers {
+				diagnostics = append(diagnostics, paperCheckDiagnostic{
+					Line:     lineNum,
+					Severity: "info",
+					Rule:     "evidence_multiple_numbers",
+					Message:  fmt.Sprintf("第 %d 行论点选区包含多个不同数字（%s），多数字需人工确认对应口径（关联指标：%s = %s）。", lineNum, strings.Join(eval.Tokens, "、"), metricName, link.Value),
 				})
 			}
 		}
@@ -751,7 +751,26 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, projectID, versionID := r.Context(), r.PathValue("id"), r.PathValue("versionId")
-	file, err := s.workspaceVersion(ctx, projectID, versionID)
+	citations, err := s.listCitations(ctx, projectID, 0, -1)
+	if err != nil {
+		writeStoreError(w, "read citations for paper check", err)
+		return
+	}
+	validCiteKeys := make(map[string]bool, len(citations)*3)
+	for _, c := range citations {
+		validCiteKeys[citationKey(c.DOI)] = true
+		validCiteKeys[c.DOI] = true
+		validCiteKeys[strings.ToLower(c.DOI)] = true
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		writeStoreError(w, "open read snapshot for paper check", err)
+		return
+	}
+	defer tx.Rollback()
+
+	file, err := lookupWorkspaceVersion(ctx, tx, projectID, versionID)
 	if err != nil {
 		writeWorkspaceError(w, "read check source version", err)
 		return
@@ -767,28 +786,21 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "read document for paper check", err)
 		return
 	}
-	citations, err := s.listCitations(ctx, projectID, 0, -1)
-	if err != nil {
-		writeStoreError(w, "read citations for paper check", err)
-		return
-	}
-	validCiteKeys := make(map[string]bool, len(citations)*3)
-	for _, c := range citations {
-		validCiteKeys[citationKey(c.DOI)] = true
-		validCiteKeys[c.DOI] = true
-		validCiteKeys[strings.ToLower(c.DOI)] = true
-	}
-	links, err := s.listManuscriptComparisonLinks(ctx, projectID, versionID)
+	links, err := listManuscriptComparisonLinksTx(ctx, tx, projectID, versionID)
 	if err != nil {
 		writeStoreError(w, "read manuscript evidence for paper check", err)
 		return
 	}
-	var ledger *projectClaimLedgerSummary
-	if tx, txErr := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); txErr == nil {
-		ledger, _ = s.readProjectClaimLedger(ctx, tx, projectID)
-		_ = tx.Rollback()
+	evReview, err := s.evidenceReviewFromLoadedTx(ctx, tx, projectID, file, doc.Content, links)
+	if err != nil {
+		writeStoreError(w, "compute manuscript evidence review", err)
+		return
 	}
+	ledger, _ := s.readProjectClaimLedger(ctx, tx, projectID)
+	_ = tx.Rollback()
+
 	report := paperCheckDetailedWithEvidenceAndLedger(doc.Content, stage, validCiteKeys, links, ledger)
+	report.EvidenceReview = &evReview
 	if bb, _, _, bbErr := s.loadProjectBlackboard(ctx, projectID); bbErr == nil {
 		if bbDiags := checkBlackboardDrift(doc.Content, bb, stage); len(bbDiags) > 0 {
 			report.Diagnostics = append(report.Diagnostics, bbDiags...)
@@ -908,5 +920,6 @@ func paperCheck(source string) string {
 	for _, dup := range duplicateCaptions {
 		fmt.Fprintf(&report, "- 重复图表编号：%s %d，初次第 %d 行，重复第 %d 行。\n", dup.kind, dup.num, dup.first, dup.again)
 	}
+	report.WriteString("\n> 仅结构检查：本报告只核对章节标题、待补标记与图表题注，未核对配对实验数字。请打开「稿件与排版 → 分阶段稿件检查」运行详细检查。\n")
 	return report.String()
 }
