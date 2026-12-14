@@ -85,10 +85,12 @@ const experimentDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', ti
 export function ProjectMemorySummary({
   projectId,
   active = false,
+  eventTick = 0,
   onRunNextAction,
 }: {
   projectId: string
   active?: boolean
+  eventTick?: number
   onRunNextAction?: (action: ProjectNextAction) => void
 }) {
   const locale = useLocale()
@@ -131,7 +133,7 @@ export function ProjectMemorySummary({
       }
     })
     return () => controller.abort()
-  }, [projectId, active, open, attempt])
+  }, [projectId, active, open, attempt, eventTick])
 
   const data = 'data' in state ? state.data : undefined
   const nextAction = data?.nextAction

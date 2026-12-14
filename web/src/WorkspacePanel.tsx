@@ -59,21 +59,23 @@ function fileBadgeLabel(path: string) {
   if (/\.tex$/i.test(path)) return 'TEX'
   return 'TXT'
 }
+import type { I18nKey } from './i18n'
+
 const editorFontSizeKey = 'research-agent.editor.font-size'
 const editorLayoutKey = 'research-agent.editor.layout'
 type EditorFontSize = 'sm' | 'md' | 'lg' | 'xl'
 type EditorLayoutMode = 'write' | 'split' | 'preview'
 type ManuscriptInspectorTab = 'evidence' | 'review' | 'delivery'
-const editorFontSizes: ReadonlyArray<readonly [EditorFontSize, string]> = [
-  ['sm', '小'],
-  ['md', '标准'],
-  ['lg', '大'],
-  ['xl', '特大'],
+const editorFontSizes: ReadonlyArray<readonly [EditorFontSize, I18nKey]> = [
+  ['sm', 'workspace.fontSm'],
+  ['md', 'workspace.fontMd'],
+  ['lg', 'workspace.fontLg'],
+  ['xl', 'workspace.fontXl'],
 ]
-const editorLayoutModes: ReadonlyArray<readonly [EditorLayoutMode, string]> = [
-  ['write', '编辑'],
-  ['split', '双栏预览'],
-  ['preview', '仅预览'],
+const editorLayoutModes: ReadonlyArray<readonly [EditorLayoutMode, I18nKey]> = [
+  ['write', 'workspace.viewWrite'],
+  ['split', 'workspace.viewSplit'],
+  ['preview', 'workspace.viewPreview'],
 ]
 
 function storedEditorLayout(): EditorLayoutMode {
@@ -921,7 +923,9 @@ function ProjectWorkspace({
       <div className="workspace-heading">
         <div className="workspace-title-group">
           <h4 id={id}>{t(locale, 'panel.textWorkspace')}</h4>
-          <span className="workspace-count-badge">{paths.length} 份文件</span>
+          <span className="workspace-count-badge">
+            {locale === 'en' ? `${paths.length} ${paths.length === 1 ? 'file' : 'files'}` : `${paths.length} 份文件`}
+          </span>
           {document && <span className="badge badge-primary"><bdi>{document.path}</bdi></span>}
         </div>
         <div className="workspace-actions">
@@ -932,24 +936,24 @@ function ProjectWorkspace({
               aria-expanded={fileBrowserOpen}
               onClick={() => setFileBrowserOpen((open) => !open)}
             >
-              {fileBrowserOpen ? '收起文件列表' : `切换文件 (${paths.length})`}
+              {fileBrowserOpen ? t(locale, 'workspace.hideFiles') : `${t(locale, 'workspace.switchFiles')} (${paths.length})`}
             </button>
           )}
           {isEngineering && onOpenEngineeringPreview && (
             <button className="button primary" type="button" onClick={onOpenEngineeringPreview}>
-              前往工程隔离预览 →
+              {locale === 'en' ? 'Open Sandboxed Preview →' : '前往工程隔离预览 →'}
             </button>
           )}
           <input ref={manuscriptInput} type="file" accept=".md,.markdown,.docx,.dotx,.pdf" hidden onChange={importManuscript} />
           <button className={isEngineering || document ? 'button outline' : 'button primary'} type="button" disabled={locked} aria-describedby={`${id}-import-hint`}
-            onClick={() => manuscriptInput.current?.click()}>{manuscriptIntake ? '导入审稿稿件' : '导入稿件'}</button>
+            onClick={() => manuscriptInput.current?.click()}>{manuscriptIntake ? t(locale, 'workspace.importReviewDraft') : t(locale, 'workspace.importDraft')}</button>
           <button className="button outline" type="button" aria-expanded={creating} aria-controls={`${id}-create`}
             onClick={() => {
               if (creating && destination?.kind === 'create') setDestination(undefined)
               const nextCreating = !creating
               setCreating(nextCreating)
               if (nextCreating) setFileBrowserOpen(true)
-            }} disabled={locked}>{creating ? '取消新建' : (isEngineering ? '新建工程文件' : '新建文件')}</button>
+            }} disabled={locked}>{creating ? t(locale, 'workspace.cancelCreate') : (isEngineering ? t(locale, 'workspace.newEngFile') : t(locale, 'workspace.newFile'))}</button>
         </div>
       </div>
       {manuscriptIntake && paths.length === 0 && (
@@ -1081,14 +1085,14 @@ function ProjectWorkspace({
             <span className="workspace-file-ext">{fileBadgeLabel(document.path)}</span>
             <label htmlFor={`${id}-text`}><bdi>{document.path}</bdi></label>
             <span className={`workspace-save-pill${dirty ? ' dirty' : ' saved'}`} role="status">
-              {dirty ? '未保存' : '已保存'}
-              {jumpedLine !== undefined && ` · 第 ${jumpedLine} 行`}
+              {dirty ? t(locale, 'workspace.statusDirty') : t(locale, 'workspace.statusSaved')}
+              {jumpedLine !== undefined && (locale === 'en' ? ` · Line ${jumpedLine}` : ` · 第 ${jumpedLine} 行`)}
             </span>
           </div>
           <div className="workspace-editor-controls">
             {isMarkdown && (
-              <div className="workspace-view-modes" role="group" aria-label="编辑与预览视图">
-                {editorLayoutModes.map(([modeKey, modeLabel]) => (
+              <div className="workspace-view-modes" role="group" aria-label={t(locale, 'workspace.viewGroupAria')}>
+                {editorLayoutModes.map(([modeKey, labelKey]) => (
                   <button
                     key={modeKey}
                     type="button"
@@ -1096,17 +1100,17 @@ function ProjectWorkspace({
                     aria-pressed={editorLayout === modeKey}
                     onClick={() => changeEditorLayout(modeKey)}
                   >
-                    {modeLabel}
+                    {t(locale, labelKey)}
                   </button>
                 ))}
               </div>
             )}
-            <div className="workspace-zoom-group" role="group" aria-label="编辑器字号">
-              {editorFontSizes.map(([sizeKey, label]) => (
+            <div className="workspace-zoom-group" role="group" aria-label={t(locale, 'workspace.fontGroupAria')}>
+              {editorFontSizes.map(([sizeKey, labelKey]) => (
                 <button key={sizeKey} className="button outline workspace-zoom-btn" type="button"
                   aria-pressed={editorFontSize === sizeKey}
                   onClick={() => changeEditorFontSize(sizeKey)}>
-                  {label}
+                  {t(locale, labelKey)}
                 </button>
               ))}
             </div>
@@ -1145,18 +1149,18 @@ function ProjectWorkspace({
         <div className="workspace-editor-toolbar">
           <div className="workspace-actions">
             <button className="button primary" type="button" disabled={locked || !dirty || conflict}
-              onClick={() => void run('save', (signal) => saveText(projectId, document.path, draft, document.sha256, signal))}>保存修改</button>
+              onClick={() => void run('save', (signal) => saveText(projectId, document.path, draft, document.sha256, signal))}>{t(locale, 'workspace.saveChanges')}</button>
             <button className="button outline" type="button" disabled={locked}
               onClick={() => void run('reload', (signal) => readText(projectId, document.path, signal))}>
-              {dirty ? '放弃草稿并重新加载' : '重新加载'}
+              {dirty ? t(locale, 'workspace.discardAndReload') : t(locale, 'workspace.reload')}
             </button>
             <button className="button outline" type="button" aria-expanded={history} aria-controls={`${id}-history`}
-              disabled={applying} onClick={() => setHistory((value) => !value)}>版本历史</button>
+              disabled={applying} onClick={() => setHistory((value) => !value)}>{t(locale, 'workspace.versionHistory')}</button>
             <WorkspaceVersionBundleAdd version={document} selection={bundleSelection} />
             {isMarkdown && <button className="button outline" type="button" aria-describedby={`${id}-quote-hint`}
               aria-disabled={alreadyQuoted || undefined} disabled={locked || !selectedQuote || quoteLimitReached} onClick={() => {
                 if (!locked && selectedQuote && !alreadyQuoted && !quoteLimitReached) onManuscriptSelection(selectedQuote)
-              }}>引用稿件选区</button>}
+              }}>{t(locale, 'workspace.quoteSelection')}</button>}
             {isMarkdown && onOpenResearchContext && (
               <button
                 className="button outline"
@@ -1175,12 +1179,12 @@ function ProjectWorkspace({
                   })
                 }}
               >
-                核对论点与边界
+                {t(locale, 'workspace.verifyClaimScope')}
               </button>
             )}
             {isMarkdown && document.content.trim() && (
               <a className="button outline" href="#manuscript-check-anchor" onClick={() => setInspectorTab('evidence')}>
-                投稿前检查缺项
+                {t(locale, 'workspace.preSubmitCheck')}
               </a>
             )}
             {brief && <button className="button outline" type="button" aria-describedby={`${id}-brief-hint`}
@@ -1213,7 +1217,7 @@ function ProjectWorkspace({
       {htmlExtension.test(document.path) && <WorkspaceHTMLPreview key={document.versionId} projectId={projectId} file={document} />}
       {isMarkdown && (
         <div className="workspace-inspector">
-          <div className="workspace-inspector-bar" role="tablist" aria-label="稿件核对、审稿与交付检视器">
+          <div className="workspace-inspector-bar" role="tablist" aria-label={t(locale, 'workspace.inspectorAria')}>
             <button
               type="button"
               role="tab"
@@ -1221,7 +1225,7 @@ function ProjectWorkspace({
               aria-selected={inspectorTab === 'evidence'}
               onClick={() => setInspectorTab('evidence')}
             >
-              证据与检查
+              {t(locale, 'workspace.tabEvidence')}
             </button>
             <button
               type="button"
@@ -1230,7 +1234,7 @@ function ProjectWorkspace({
               aria-selected={inspectorTab === 'review'}
               onClick={() => setInspectorTab('review')}
             >
-              审稿与局部修订
+              {t(locale, 'workspace.tabReview')}
             </button>
             <button
               type="button"
@@ -1239,12 +1243,12 @@ function ProjectWorkspace({
               aria-selected={inspectorTab === 'delivery'}
               onClick={() => setInspectorTab('delivery')}
             >
-              导出与导师包
+              {t(locale, 'workspace.tabDelivery')}
             </button>
           </div>
 
           <div className="workspace-section-card" role="tabpanel" id="manuscript-evidence-anchor" hidden={inspectorTab !== 'evidence'}>
-            <h5 className="workspace-section-title">证据溯源与投稿前检查</h5>
+            <h5 className="workspace-section-title">{t(locale, 'workspace.headingEvidence')}</h5>
             {editorLayout === 'write' && (
               <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
             )}
@@ -1273,7 +1277,7 @@ function ProjectWorkspace({
           </div>
 
           <div className="workspace-section-card" role="tabpanel" hidden={inspectorTab !== 'review'}>
-            <h5 className="workspace-section-title">选区改稿与多轮审稿</h5>
+            <h5 className="workspace-section-title">{t(locale, 'workspace.headingReview')}</h5>
             {document.content.trim() ? (
               <>
                 <SelectionEdit projectId={projectId} versionId={document.versionId} selection={selection}
@@ -1288,7 +1292,7 @@ function ProjectWorkspace({
           </div>
 
           <div className="workspace-section-card" role="tabpanel" hidden={inspectorTab !== 'delivery'}>
-            <h5 className="workspace-section-title">排版导出与导师审阅包</h5>
+            <h5 className="workspace-section-title">{t(locale, 'workspace.headingDelivery')}</h5>
             {document.content.trim() && (
               <>
                 <WordExport key={document.versionId} projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} dirty={dirty} />
@@ -1304,7 +1308,7 @@ function ProjectWorkspace({
       )}
     </div>}
     <details className="workspace-subpanel workspace-tools-drawer">
-      <summary>工作区管理工具（{document && isMarkdown ? '批量恢复 · 编辑历史' : '跨来源打包 · 批量恢复 · 编辑历史'}）</summary>
+      <summary>{t(locale, document && isMarkdown ? 'workspace.toolsSummaryMarkdown' : 'workspace.toolsSummaryAll')}</summary>
       <div className="workspace-subpanel-body">
         {!(document && isMarkdown) && (
           <WorkspaceBundle projectId={projectId} selection={bundleSelection} />

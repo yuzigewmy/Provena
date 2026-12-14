@@ -8,16 +8,15 @@ import {
 import { t, templateLabel, useLocale } from './i18n'
 import { LoadingState, ProjectDate, RequestError } from './ui/Primitives'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
-import type { ExecutorRole, ResearchContext, RoleReadiness } from './executorApi'
+import type { ExecutorRole, RoleReadiness } from './executorApi'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
 import type { ReviewLink } from './notificationApi'
-import type { ComparisonReviewTarget } from './EvidenceReview'
 import { ProjectEventsPanel } from './ProjectEventsPanel'
 import { ProjectMemorySummary } from './ProjectMemorySummary'
+import { ProjectNavigationContext, useProjectNavigationController } from './ProjectNavigationContext'
 import { ProjectTaskQueue } from './ProjectTaskQueue'
 import type { Project, ProjectNextAction } from './projects'
-import type { WorkspaceReviewTarget } from './WorkspacePanel'
 import { ReviewNoticeDetail } from './ReviewNoticeDetail'
 import type { Task, TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
@@ -218,28 +217,9 @@ export function ProjectDetails({
   const [manuscriptSelections, setManuscriptSelections] = useState(() => readManuscriptSelections(manuscriptKey))
   const [publishedPaths, setPublishedPaths] = useState<string[]>([])
   const [bundleItems, setBundleItems] = useState<BundleEntry[]>([])
-  const [workflowRefresh, setWorkflowRefresh] = useState(0)
   const [acceptanceDraft, setAcceptanceDraft] = useState<{ file: FileRecord; openId: number }>()
   const [taskUpdates, setTaskUpdates] = useState<Task[]>([])
   const [aiReadiness, setAiReadiness] = useState<RoleReadiness>()
-  const [comparisonReviewTarget, setComparisonReviewTarget] = useState<ComparisonReviewTarget>()
-  const [focusSourceLinkId, setFocusSourceLinkId] = useState<string>()
-  const [workspaceReviewTarget, setWorkspaceReviewTarget] = useState<WorkspaceReviewTarget>()
-  const [externalEvidenceRevision, setExternalEvidenceRevision] = useState(0)
-  const [conversationPrefill, setConversationPrefill] = useState<{ text: string; contextScope?: 'project' | 'selected'; seq: number }>()
-  const [taskProposalPrefill, setTaskProposalPrefill] = useState<{ instruction: string; seq: number }>()
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void getExecutorStatus(projectId, controller.signal).then((st) => {
-      if (!controller.signal.aborted) {
-        setAiReadiness(st.roleReadiness?.workflow_execute)
-      }
-    }).catch(() => {
-      // Executor bridge may be disabled in legacy-only mode; keep local UI functional.
-    })
-    return () => controller.abort()
-  }, [projectId, workflowRefresh, readinessRevision])
 
   const selectTab = useCallback((nextTab: ProjectDomainTab, options?: { pushHistory?: boolean; hash?: string }) => {
     setActiveTab(nextTab)
@@ -261,6 +241,42 @@ export function ProjectDetails({
     }
     if (options?.hash) focusFragmentTarget(options.hash)
   }, [onClearTarget])
+
+  const templateId = detail.kind === 'ready' ? detail.project.templateId : undefined
+  const hasWorkflow = templateId !== undefined && templateId !== 'freeform'
+    && templateId !== 'automatic_review' && templateId !== 'interactive_survey' && templateId !== 'engineering_project'
+  const ready = detail.kind === 'ready'
+  const effectiveTab: ProjectDomainTab = ready && activeTab === 'workflow' && !hasWorkflow ? 'overview' : activeTab
+  const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
+
+  const nav = useProjectNavigationController({
+    projectId,
+    copilotOpen: showDockedCopilot,
+    selectTab,
+  })
+  const {
+    workspaceReviewTarget,
+    focusSourceLinkId,
+    comparisonReviewTarget,
+    conversationPrefill,
+    taskProposalPrefill,
+    workflowEventTick,
+    taskEventTick,
+    evidenceEventTick,
+    memoryEventTick,
+  } = nav.state
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getExecutorStatus(projectId, controller.signal).then((st) => {
+      if (!controller.signal.aborted) {
+        setAiReadiness(st.roleReadiness?.workflow_execute)
+      }
+    }).catch(() => {
+      // Executor bridge may be disabled in legacy-only mode; keep local UI functional.
+    })
+    return () => controller.abort()
+  }, [projectId, workflowEventTick, readinessRevision])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -316,8 +332,6 @@ export function ProjectDetails({
     selectTab(mappedTab, { pushHistory: true, hash })
   }, [copilotOpen, selectTab])
 
-  const refreshWorkflow = useCallback(() => setWorkflowRefresh((version) => version + 1), [])
-
   const onTaskChanged = useCallback((task: Task) => {
     setTaskUpdates((previous) => {
       const newer = previous.find((item) => item.taskId === task.taskId && item.revision >= task.revision)
@@ -325,13 +339,9 @@ export function ProjectDetails({
     })
   }, [])
 
-  const templateId = detail.kind === 'ready' ? detail.project.templateId : undefined
-  const hasWorkflow = templateId !== undefined && templateId !== 'freeform'
-    && templateId !== 'automatic_review' && templateId !== 'interactive_survey' && templateId !== 'engineering_project'
-
   function reviewAppliedFile(file: FileRecord) {
     setAcceptanceDraft((current) => ({ file, openId: (current?.openId ?? 0) + 1 }))
-    refreshWorkflow()
+    nav.bumpWorkflowRefresh()
     if (hasWorkflow) selectTab('workflow', { pushHistory: true, hash: '#project-workflow' })
   }
 
@@ -402,90 +412,13 @@ export function ProjectDetails({
 
   function extractPdfMethodScope(material: Material, page: number, quote: string) {
     addPdfQuote(material, page, quote)
-    setConversationPrefill((prev) => ({
-      text: `请基于已选 PDF 节选（${material.name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`,
-      contextScope: 'selected',
-      seq: (prev?.seq ?? 0) + 1,
-    }))
+    nav.prefillConversation(
+      `请基于已选 PDF 节选（${material.name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`,
+      'selected',
+    )
     if (!copilotOpen) {
       selectTab('conversation', { pushHistory: true, hash: '#conversation-title' })
     }
-  }
-
-  function handleOpenResearchContext(ctx: ResearchContext) {
-    if (ctx.kind === 'file' || ctx.kind === 'pdf') {
-      if (ctx.promptDraft) {
-        setConversationPrefill((prev) => ({
-          text: ctx.promptDraft!,
-          contextScope: 'selected',
-          seq: (prev?.seq ?? 0) + 1,
-        }))
-      }
-      if (!copilotOpen) {
-        selectTab('conversation', { pushHistory: true, hash: '#conversation-title' })
-      }
-      return
-    }
-    if (ctx.kind === 'result') {
-      setWorkspaceReviewTarget((prev) => ({
-        versionId: '',
-        fallbackToFirstMarkdown: true,
-        seq: (prev?.seq ?? 0) + 1,
-      }))
-      selectTab('manuscript', { pushHistory: true, hash: '#manuscript-evidence-anchor' })
-      return
-    }
-    // ctx.kind === 'ticket'
-    if (ctx.category === 'rerun_experiment') {
-      if (ctx.promptDraft) {
-        setTaskProposalPrefill((prev) => ({
-          instruction: ctx.promptDraft!,
-          seq: (prev?.seq ?? 0) + 1,
-        }))
-      }
-      selectTab('compute', { pushHistory: true })
-      return
-    }
-    if (ctx.category === 'update_contract_ledger') {
-      setWorkspaceReviewTarget((prev) => ({
-        versionId: '',
-        path: ctx.path || 'research/claim-ledger.md',
-        seq: (prev?.seq ?? 0) + 1,
-      }))
-      if (ctx.promptDraft) {
-        setConversationPrefill((prev) => ({
-          text: ctx.promptDraft!,
-          contextScope: 'project',
-          seq: (prev?.seq ?? 0) + 1,
-        }))
-      }
-      selectTab('manuscript', { pushHistory: true })
-      return
-    }
-    if (ctx.category === 'open_review' || !ctx.versionId) {
-      setWorkspaceReviewTarget((prev) => ({
-        versionId: '',
-        openReviewOnly: true,
-        fallbackToFirstMarkdown: true,
-        seq: (prev?.seq ?? 0) + 1,
-      }))
-      selectTab('manuscript', { pushHistory: true })
-      return
-    }
-    // prose_only with uniquely resolved sourceVersionId
-    setWorkspaceReviewTarget((prev) => ({
-      versionId: ctx.versionId!,
-      path: ctx.path,
-      line: ctx.line,
-      startByte: ctx.startByte,
-      endByte: ctx.endByte,
-      finding: ctx.reviewKind === 'manuscript' && ctx.reviewRunId && ctx.findingNumber
-        ? { reviewId: ctx.reviewRunId, number: ctx.findingNumber }
-        : undefined,
-      editInstruction: ctx.promptDraft ? `[仅润色表述，严禁修改定量实验数据] ${ctx.promptDraft}` : undefined,
-      seq: (prev?.seq ?? 0) + 1,
-    }))
-    selectTab('manuscript', { pushHistory: true })
   }
 
   function addWordQuote({ materialId, name, sha256 }: Material, wordQuote: string) {
@@ -531,9 +464,6 @@ export function ProjectDetails({
   })
   const conversationTabSlotRef = useRef<HTMLDivElement>(null)
   const copilotSlotRef = useRef<HTMLDivElement>(null)
-  const ready = detail.kind === 'ready'
-  const effectiveTab: ProjectDomainTab = ready && activeTab === 'workflow' && !hasWorkflow ? 'overview' : activeTab
-  const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
 
   useEffect(() => {
     if (!ready) return
@@ -624,7 +554,7 @@ export function ProjectDetails({
         onClearReferences={clearReferences}
         manuscriptSelections={manuscriptSelections}
         onClearManuscriptSelections={clearManuscriptSelections}
-        onWorkflowConfirmed={refreshWorkflow}
+        onWorkflowConfirmed={nav.bumpWorkflowRefresh}
         taskSync={taskSync}
         readinessRevision={readinessRevision}
         onConfigureModel={onConfigureModel}
@@ -634,6 +564,7 @@ export function ProjectDetails({
   ) : null
 
   return (
+    <ProjectNavigationContext.Provider value={nav}>
     <div className="workspace-split" data-copilot-open={showDockedCopilot} onClick={handleFragmentNavigation}>
       <div className="workspace-primary-col">
         {/* Project Context Banner & Horizontal Domain Tab Rail */}
@@ -653,8 +584,7 @@ export function ProjectDetails({
                     ? (
                         <button
                           type="button"
-                          className="badge badge-warning"
-                          style={{ cursor: 'pointer' }}
+                          className="badge badge-warning badge-btn"
                           title={formatPrerequisites(aiReadiness.prerequisites, locale === 'en')}
                           onClick={() => onConfigureModel('workflow_execute')}
                         >
@@ -774,6 +704,7 @@ export function ProjectDetails({
               <ProjectMemorySummary
                 projectId={project.projectId}
                 active={effectiveTab === 'overview'}
+                eventTick={memoryEventTick}
                 onRunNextAction={(action: ProjectNextAction) => {
                   if (action.kind === 'workflow') {
                     // Navigate to the workflow run only; never auto-execute Continue!
@@ -781,25 +712,27 @@ export function ProjectDetails({
                     return
                   }
                   if (action.kind === 'reviewEvidence' && action.versionId) {
-                    setFocusSourceLinkId(action.sourceLinkId)
-                    setWorkspaceReviewTarget((prev) => ({
-                      versionId: action.versionId!,
-                      path: action.path,
-                      sourceLinkId: action.sourceLinkId,
-                      line: action.line && action.line > 0 ? action.line : undefined,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }))
+                    nav.focusWorkspaceReview(
+                      {
+                        versionId: action.versionId,
+                        path: action.path,
+                        sourceLinkId: action.sourceLinkId,
+                        line: action.line && action.line > 0 ? action.line : undefined,
+                      },
+                      action.sourceLinkId ?? null,
+                    )
                     selectTab('manuscript', { pushHistory: true })
                     return
                   }
                   if (action.kind === 'resumeFile' && action.versionId) {
-                    setFocusSourceLinkId(undefined)
-                    setWorkspaceReviewTarget((prev) => ({
-                      versionId: action.versionId!,
-                      path: action.path,
-                      line: action.line && action.line > 0 ? action.line : undefined,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }))
+                    nav.focusWorkspaceReview(
+                      {
+                        versionId: action.versionId,
+                        path: action.path,
+                        line: action.line && action.line > 0 ? action.line : undefined,
+                      },
+                      null,
+                    )
                     selectTab('manuscript', { pushHistory: true })
                     return
                   }
@@ -820,8 +753,14 @@ export function ProjectDetails({
                 )}
                 <div><dt>{t(locale, 'details.template')}</dt><dd>{templateLabel(locale, project.templateId)}</dd></div>
                 {project.templateId === 'automatic_review' && project.reviewOptions && <>
-                  <div><dt>最多审稿轮次</dt><dd>{project.reviewOptions.maxRounds} 轮</dd></div>
-                  <div><dt>目标分数</dt><dd>{project.reviewOptions.targetScore} / 10 分</dd></div>
+                  <div>
+                    <dt>{t(locale, 'details.maxReviewRounds')}</dt>
+                    <dd>{locale === 'en' ? `${project.reviewOptions.maxRounds} rounds` : `${project.reviewOptions.maxRounds} 轮`}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(locale, 'details.targetScore')}</dt>
+                    <dd>{locale === 'en' ? `${project.reviewOptions.targetScore} / 10` : `${project.reviewOptions.targetScore} / 10 分`}</dd>
+                  </div>
                 </>}
                 {project.goal && <div><dt>{t(locale, 'details.goal')}</dt><dd className="turn-content" dir="auto">{project.goal}</dd></div>}
                 {project.deliverables && <div><dt>{t(locale, 'details.deliverables')}</dt><dd className="turn-content" dir="auto">{project.deliverables}</dd></div>}
@@ -834,9 +773,13 @@ export function ProjectDetails({
               </dl>
               {project.templateId === 'automatic_review' && project.reviewOptions?.reviewPrompt && (
                 <details className="workflow-artifact-history">
-                  <summary>默认审稿提示词（{project.reviewOptions.maxRounds} 轮 · 目标 {project.reviewOptions.targetScore} / 10 分）</summary>
+                  <summary>
+                    {locale === 'en'
+                      ? `${t(locale, 'picker.reviewPromptLabel')} (${project.reviewOptions.maxRounds} rounds · target ${project.reviewOptions.targetScore} / 10)`
+                      : `${t(locale, 'picker.reviewPromptLabel')}（${project.reviewOptions.maxRounds} 轮 · 目标 ${project.reviewOptions.targetScore} / 10 分）`}
+                  </summary>
                   <div className="workflow-run-history-content">
-                    <p className="turn-content workspace-note" dir="auto" style={{ whiteSpace: 'pre-wrap' }}>
+                    <p className="turn-content workspace-note review-prompt-pre" dir="auto">
                       {project.reviewOptions.reviewPrompt}
                     </p>
                   </div>
@@ -844,10 +787,10 @@ export function ProjectDetails({
               )}
               {!hasWorkflow && (
                 <Suspense fallback={null}>
-                  <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
+                  <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={nav.openResearchContext} />
                 </Suspense>
               )}
-              <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} onStopped={refreshWorkflow} />
+              <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} eventTick={taskEventTick} onStopped={nav.bumpWorkflowRefresh} />
               <ProjectEventsPanel projectId={project.projectId} />
             </div>
           )}
@@ -856,11 +799,11 @@ export function ProjectDetails({
           {hasWorkflow && shouldMountTab('workflow') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
               <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
-                <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
+                <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={nav.openResearchContext} />
                 <WorkflowPanel
                   projectId={project.projectId}
                   templateId={templateId}
-                  refreshVersion={workflowRefresh}
+                  refreshVersion={workflowEventTick}
                   readinessRevision={readinessRevision}
                   onConfigureModel={onConfigureModel}
                   initialContestId={launch?.contestId}
@@ -894,14 +837,11 @@ export function ProjectDetails({
                   onManuscriptSelection={addManuscriptSelection}
                   pdfReferences={references.filter(isPDFEvidenceReference)}
                   bundleSelection={bundleSelection}
-                  externalEvidenceRevision={externalEvidenceRevision}
+                  externalEvidenceRevision={evidenceEventTick}
                   focusSourceLinkId={focusSourceLinkId}
                   reviewTarget={workspaceReviewTarget}
-                  onRequestComparisonRerun={(target) => {
-                    setComparisonReviewTarget(target)
-                    selectTab('compute', { pushHistory: true })
-                  }}
-                  onOpenResearchContext={handleOpenResearchContext}
+                  onRequestComparisonRerun={nav.requestComparisonRerun}
+                  onOpenResearchContext={nav.openResearchContext}
                 />
               </Suspense>
             </div>
@@ -948,16 +888,12 @@ export function ProjectDetails({
                   taskLink={taskLink}
                   sync={taskSync}
                   onReportSaved={addWorkspacePath}
-                  onLinkResultToManuscript={(taskId) => handleOpenResearchContext({ kind: 'result', taskId })}
+                  onLinkResultToManuscript={(taskId) => nav.openResearchContext({ kind: 'result', taskId })}
                   defaultProposalKind={launch?.intent === 'comparison' ? 'experiment-comparison' : undefined}
                   prefillProposal={taskProposalPrefill}
                   comparisonReviewTarget={comparisonReviewTarget}
-                  onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
-                  onReturnToEvidenceReview={(target) => {
-                    setFocusSourceLinkId(target.sourceLinkId)
-                    setExternalEvidenceRevision((rev) => rev + 1)
-                    selectTab('manuscript', { pushHistory: true })
-                  }}
+                  onDismissComparisonTarget={nav.dismissComparisonTarget}
+                  onReturnToEvidenceReview={nav.returnToEvidenceReview}
                 />
                 <RestrictedScriptPanel projectId={project.projectId} linkedRunId={scriptRunLink?.scriptRunId} onArtifactPublished={addWorkspacePath} />
                 {project.templateId !== 'interactive_survey' && project.templateId !== 'market_research' && (
@@ -1040,5 +976,6 @@ export function ProjectDetails({
       )}
       {createPortal(conversationElement, conversationHost)}
     </div>
+    </ProjectNavigationContext.Provider>
   )
 }

@@ -1681,6 +1681,10 @@ textarea[readonly] {
 }
 
 /* Public standalone questionnaire container */
+.badge-btn { cursor: pointer; }
+.sticky-bar-note { margin: 0; }
+.review-prompt-pre { white-space: pre-wrap; }
+
 .workbench {
   inline-size: min(calc(100% - 2rem), 48rem);
   margin-inline: auto;

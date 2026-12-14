@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
 import type { ExecutorRole, RoleReadiness } from './executorApi'
 import { ExecutionPreviewCard } from './ExecutionPreviewCard'
-import { startModeHelp, startModeLabel, t, useLocale } from './i18n'
+import { startModeHelp, startModeLabel, t, templateLabel, useLocale } from './i18n'
 import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
 import type { ReviewDraftOptions } from './ProjectTemplatePicker'
 import { createProject, errorMessage, ProjectApiError, projectStartModeLabels } from './projects'
@@ -147,7 +147,11 @@ export function CreateProjectForm({
     const trimmed = title.trim()
     const length = Array.from(trimmed).length
     if (length === 0 || length > titleLimit) {
-      setTitleError(length === 0 ? `请输入${titleLabel}。` : `${titleLabel}不能超过 ${titleLimit} 个字符。`)
+      setTitleError(
+        length === 0
+          ? (locale === 'en' ? `Please enter ${titleLabel.toLowerCase()}.` : `请输入${titleLabel}。`)
+          : (locale === 'en' ? `${titleLabel} cannot exceed ${titleLimit} characters.` : `${titleLabel}不能超过 ${titleLimit} 个字符。`),
+      )
       titleInput.current?.focus()
       return
     }
@@ -169,7 +173,7 @@ export function CreateProjectForm({
     if (template === 'automatic_review') {
       const normalized = normalizeReviewDraft(reviewDraft)
       if (!normalized) {
-        setSubmitError('请核对多轮审稿设置：轮次须为 1 至 10 的整数，目标分数须为 5 至 10 的整数，默认审稿提示词须在 16 KiB 以内。')
+        setSubmitError(t(locale, 'create.errorReviewOptions'))
         return
       }
       payloadReviewOptions = normalized
@@ -259,7 +263,7 @@ export function CreateProjectForm({
         {titleError && <p className="form-error" id="project-title-error" role="alert">{titleError}</p>}
       </div>
       <div className="field">
-        <label htmlFor="project-goal">研究目标 / 选题背景（可选，建项后自动同步给全部工作流与副驾驶）</label>
+        <label htmlFor="project-goal">{t(locale, 'create.goalLabel')}</label>
         <textarea
           id="project-goal"
           name="goal"
@@ -267,7 +271,7 @@ export function CreateProjectForm({
           maxLength={4000}
           value={goal}
           readOnly={pending}
-          placeholder="例如：研究多层复杂网络上的耦合传播临界相变，计划产出中文核心期刊论文与仿真对比方案…"
+          placeholder={t(locale, 'create.goalPlaceholder')}
           onChange={(event) => {
             setGoal(event.currentTarget.value)
             setSubmitError('')
@@ -295,12 +299,14 @@ export function CreateProjectForm({
             onChange={(event) => setContestId(event.currentTarget.value)}>
             {contests.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.name}（{item.language === 'en' ? '英文' : '中文'} · {item.ruleYear}）
+                {item.name} ({item.language === 'en' ? (locale === 'en' ? 'English' : '英文') : (locale === 'en' ? 'Chinese' : '中文')} · {item.ruleYear})
               </option>
             ))}
           </select>
           <p className="workflow-note" id="project-contest-help">
-            默认语言：{contest.language === 'en' ? '英文' : '中文'} · 规则校验：{contest.verifiedAt} · 交付提醒：{contest.reminders.join('；')}
+            {locale === 'en'
+              ? `Default language: ${contest.language === 'en' ? 'English' : 'Chinese'} · Rules verified: ${contest.verifiedAt} · Reminders: ${contest.reminders.join('; ')}`
+              : `默认语言：${contest.language === 'en' ? '英文' : '中文'} · 规则校验：${contest.verifiedAt} · 交付提醒：${contest.reminders.join('；')}`}
           </p>
         </div>
       )}
@@ -385,15 +391,20 @@ export function CreateProjectForm({
             />
           )}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
-            请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。
+            {t(locale, 'create.sourceRequiredNote')}
           </p>}
         </div>
       )}
       {submitError && <p className="form-error" role="alert">{submitError}</p>}
       <div className="create-form-sticky-bar">
-        <span className="workflow-note" style={{ margin: 0 }}>
-          已选模板：<strong>{selectedTemplate ? selectedTemplate.label : '未选择'}</strong>
-          {title.trim() ? ` · ${title.trim()}` : ' · 请先填写项目名称'}
+        <span className="workflow-note sticky-bar-note">
+          {t(locale, 'create.selectedTemplate')}
+          <strong>
+            {selectedTemplate
+              ? templateLabel(locale, selectedTemplate.id, selectedTemplate.label)
+              : t(locale, 'create.noTemplate')}
+          </strong>
+          {title.trim() ? ` · ${title.trim()}` : ` · ${t(locale, 'create.enterTitleHint')}`}
         </span>
         <button type="submit" className="button primary" disabled={!template} aria-disabled={pending || !template}>
           {pending ? t(locale, 'create.submitting') : t(locale, 'create.submit')}

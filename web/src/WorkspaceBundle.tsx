@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { t, useLocale } from './i18n'
 import { errorMessage } from './projects'
 import {
   AdvisorBundleConflictError, listFiles, previewAdvisorBundle, readAdvisorBundle, readWorkspaceBundle,
@@ -178,6 +179,8 @@ function AdvisorBundlePreset({
   currentManuscript?: Pick<FileRecord, 'path' | 'versionId' | 'size'>
   manualItems: readonly BundleEntry[]
 }) {
+  const locale = useLocale()
+  const en = locale === 'en'
   const [markdownFiles, setMarkdownFiles] = useState<FileRecord[]>([])
   const [mainVersionId, setMainVersionId] = useState<string>(currentManuscript?.versionId ?? '')
   const [extraKeys, setExtraKeys] = useState<string[]>([])
@@ -362,17 +365,15 @@ function AdvisorBundlePreset({
 
   return (
     <div id="advisor-bundle-preset" className="advisor-preset-block">
-      <h5 className="workspace-section-title">导师审阅包预设（固定主稿版本 · 默认排除未选原始资料）</h5>
-      <p className="workspace-note">
-        选定主稿后仅预选该固定版本，默认排除历史草稿、原始问卷数据表、原始 CSV、模型运行轨迹与未选附件。
-      </p>
+      <h5 className="workspace-section-title">{t(locale, 'advisor.heading')}</h5>
+      <p className="workspace-note">{t(locale, 'advisor.note')}</p>
 
       {mainOptions.length === 0 ? (
-        <p className="workspace-note" role="status">暂无已保存的 Markdown 稿件。请先在文本工作区保存主稿后再生成导师审阅包。</p>
+        <p className="workspace-note" role="status">{t(locale, 'advisor.emptyMarkdown')}</p>
       ) : (
         <>
           <div className="field">
-            <label htmlFor="advisor-main-version-select">选定主稿（固定版本）</label>
+            <label htmlFor="advisor-main-version-select">{t(locale, 'advisor.selectMainLabel')}</label>
             <select
               id="advisor-main-version-select"
               value={mainVersionId}
@@ -381,7 +382,7 @@ function AdvisorBundlePreset({
             >
               {mainOptions.map((f) => (
                 <option key={f.versionId} value={f.versionId}>
-                  {f.path}（版本 {f.versionId.slice(0, 8)}）
+                  {en ? `${f.path} (ver ${f.versionId.slice(0, 8)})` : `${f.path}（版本 ${f.versionId.slice(0, 8)}）`}
                 </option>
               ))}
             </select>
@@ -389,7 +390,7 @@ function AdvisorBundlePreset({
 
           {optionalCandidates.length > 0 && (
             <div className="advisor-candidates-box">
-              <strong>可勾选关联图表与对比报告（默认不勾选）</strong>
+              <strong>{t(locale, 'advisor.optionalHeading')}</strong>
               <ul className="workspace-list" role="list">
                 {optionalCandidates.map((cand) => {
                   const key = workspaceBundleItemKey(cand)
@@ -427,13 +428,13 @@ function AdvisorBundlePreset({
               disabled={exporting}
               onChange={(e) => setIncludeReviewSummary(e.currentTarget.checked)}
             />
-            <span>附带结构化未决项摘要（仅含行号、问题类别、来源版本短标识与选定指标值，不含正文原句或原始数据）</span>
+            <span>{t(locale, 'advisor.includeSummary')}</span>
           </label>
 
-          {loadingPreview && <p className="workspace-note" role="status">正在核对固定版本与证据状态预览…</p>}
+          {loadingPreview && <p className="workspace-note" role="status">{t(locale, 'advisor.loadingPreview')}</p>}
 
           {preview && (
-            <div className="execution-preview-card" role="region" aria-label="导师审阅包内容预览">
+            <div className="execution-preview-card" role="region" aria-label={t(locale, 'advisor.previewAria')}>
               <div className="workspace-note">
                 <strong>将打包文件（{preview.files.length} / {workspaceBundleLimit} 项 · 共 {sizeFormat.format(preview.totalBytes / (1024 * 1024))} MiB）：</strong>
               </div>
@@ -490,7 +491,7 @@ function AdvisorBundlePreset({
               <p className="workspace-note">{preview.disclosure}</p>
 
               <div className="field">
-                <label htmlFor="advisor-delivery-mode">交付用途声明</label>
+                <label htmlFor="advisor-delivery-mode">{t(locale, 'advisor.deliveryModeLabel')}</label>
                 <select
                   id="advisor-delivery-mode"
                   value={preview.requiresDiscussionMode ? 'discussion' : deliveryMode}
@@ -498,9 +499,15 @@ function AdvisorBundlePreset({
                   onChange={(e) => setDeliveryMode(e.currentTarget.value === 'discussion' ? 'discussion' : 'review')}
                 >
                   <option value="review" disabled={preview.requiresDiscussionMode}>
-                    正式审阅稿（review）{preview.requiresDiscussionMode ? ' — 需先清零缺项与待复核证据' : ''}
+                    {en
+                      ? `Formal Review Draft (review)${preview.requiresDiscussionMode ? ' — clear gaps & pending evidence first' : ''}`
+                      : `正式审阅稿（review）${preview.requiresDiscussionMode ? ' — 需先清零缺项与待复核证据' : ''}`}
                   </option>
-                  <option value="discussion">中期讨论稿（discussion）— 显式带未决项供导师讨论</option>
+                  <option value="discussion">
+                    {en
+                      ? 'Interim Discussion Draft (discussion) — explicitly includes open items for advisor discussion'
+                      : '中期讨论稿（discussion）— 显式带未决项供导师讨论'}
+                  </option>
                 </select>
               </div>
 
@@ -512,7 +519,7 @@ function AdvisorBundlePreset({
                   disabled={exporting || loadingPreview}
                   onClick={() => void exportAdvisorZip()}
                 >
-                  {exporting ? '正在校验固定版本并打包…' : '确认导出导师审阅包 ZIP'}
+                  {exporting ? t(locale, 'advisor.exporting') : t(locale, 'advisor.exportZip')}
                 </button>
               </div>
             </div>

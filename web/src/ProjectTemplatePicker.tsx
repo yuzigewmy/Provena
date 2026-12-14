@@ -1,5 +1,13 @@
 import { useState } from 'react'
-import { t, templateLabel, templateSummary, useLocale } from './i18n'
+import {
+  t,
+  templateLabel,
+  templateScenarioHint,
+  templateSummary,
+  useLocale,
+  workflowStepTitle,
+} from './i18n'
+import type { WorkbenchLanguage } from './i18n'
 import type { CreateProjectReviewOptions, TemplateId } from './projects'
 import type { ProjectTemplate, TemplateDefaults } from './projectTemplates'
 import { courseDisciplineLabels, courseMethodLabels, courseReportTypeLabels } from './workflow'
@@ -49,38 +57,113 @@ const categoryMap: Record<TemplateId, Exclude<TemplateCategory, 'all'>> = {
   engineering_project: 'special',
 }
 
-const degreeLabels = { bachelor: '本科', master: '硕士', doctor: '博士' }
-const degreeTypeLabels = { academic: '学术学位', professional: '专业学位' }
+const degreeLabels: Record<WorkbenchLanguage, Record<'bachelor' | 'master' | 'doctor', string>> = {
+  'zh-CN': { bachelor: '本科', master: '硕士', doctor: '博士' },
+  en: { bachelor: 'Bachelor', master: 'Master', doctor: 'PhD' },
+}
+const degreeTypeLabels: Record<WorkbenchLanguage, Record<'academic' | 'professional', string>> = {
+  'zh-CN': { academic: '学术学位', professional: '专业学位' },
+  en: { academic: 'Academic Degree', professional: 'Professional Degree' },
+}
+const enCourseDisciplineLabels: Record<keyof typeof courseDisciplineLabels, string> = {
+  auto: 'Auto-Detect',
+  computing: 'Computing & Information Technology',
+  humanities: 'Humanities & Social Sciences',
+  business: 'Economics & Management',
+  engineering: 'Engineering & Technology',
+}
+const enCourseMethodLabels: Record<keyof typeof courseMethodLabels, string> = {
+  auto: 'Auto-Detect',
+  experiment: 'Experimental Study',
+  modeling: 'Mathematical Modeling',
+  simulation: 'Simulation',
+  clinical: 'Clinical Study',
+  regression: 'Regression Analysis',
+  survey: 'Questionnaire Survey',
+  qualitative: 'Qualitative Study',
+  textual: 'Textual Analysis',
+  mixed: 'Mixed Methods',
+}
+const enCourseReportTypeLabels: Record<keyof typeof courseReportTypeLabels, string> = {
+  auto: 'Auto-Detect',
+  project: 'Project Report',
+  experiment: 'Experiment Report',
+  survey: 'Survey Report',
+  literature: 'Literature Report',
+}
 
-function defaultSettings(defaults: TemplateDefaults) {
+function defaultSettings(defaults: TemplateDefaults, locale: WorkbenchLanguage) {
+  const en = locale === 'en'
   const fields: Array<[string, string]> = []
-  if (defaults.checkpoints !== undefined) fields.push(['确认检查点', defaults.checkpoints ? '开启' : '关闭'])
-  if (defaults.language) fields.push(['稿件语言', defaults.language === 'zh' ? '中文' : '英文'])
-  if (defaults.targetPaperCount !== undefined) fields.push(['目标文献数', `${defaults.targetPaperCount} 篇`])
+  if (defaults.checkpoints !== undefined) {
+    fields.push([
+      en ? 'Checkpoints' : '确认检查点',
+      defaults.checkpoints ? (en ? 'Enabled' : '开启') : (en ? 'Disabled' : '关闭'),
+    ])
+  }
+  if (defaults.language) {
+    fields.push([
+      en ? 'Manuscript Language' : '稿件语言',
+      defaults.language === 'zh' ? (en ? 'Chinese' : '中文') : (en ? 'English' : '英文'),
+    ])
+  }
+  if (defaults.targetPaperCount !== undefined) {
+    fields.push([
+      en ? 'Target References' : '目标文献数',
+      en ? `${defaults.targetPaperCount} papers` : `${defaults.targetPaperCount} 篇`,
+    ])
+  }
   if (defaults.proposal) {
     const { degree, degreeType, targetCharacters, targetSources } = defaults.proposal
     fields.push(
-      ['学历层次', degreeLabels[degree]],
-      ['学位类型', degreeTypeLabels[degreeType]],
-      ['目标正文字数', `${targetCharacters} 字`],
-      ['目标文献数', `${targetSources} 条`],
+      [en ? 'Degree Level' : '学历层次', degreeLabels[locale][degree]],
+      [en ? 'Degree Type' : '学位类型', degreeTypeLabels[locale][degreeType]],
+      [en ? 'Target Length' : '目标正文字数', en ? `${targetCharacters} chars` : `${targetCharacters} 字`],
+      [en ? 'Target References' : '目标文献数', en ? `${targetSources} items` : `${targetSources} 条`],
     )
   }
   if (defaults.course) {
     const { targetCharacters, discipline, method, reportType } = defaults.course
-    fields.push(['稿件语言', '中文'], ['目标正文字数', `${targetCharacters} 字`], ['学科方向', courseDisciplineLabels[discipline]])
-    if (method) fields.push(['研究方法', courseMethodLabels[method]])
-    if (reportType) fields.push(['报告类型', courseReportTypeLabels[reportType]])
+    fields.push(
+      [en ? 'Manuscript Language' : '稿件语言', en ? 'Chinese' : '中文'],
+      [en ? 'Target Length' : '目标正文字数', en ? `${targetCharacters} chars` : `${targetCharacters} 字`],
+      [en ? 'Discipline' : '学科方向', en ? (enCourseDisciplineLabels[discipline] ?? courseDisciplineLabels[discipline]) : courseDisciplineLabels[discipline]],
+    )
+    if (method) {
+      fields.push([
+        en ? 'Research Method' : '研究方法',
+        en ? (enCourseMethodLabels[method] ?? courseMethodLabels[method]) : courseMethodLabels[method],
+      ])
+    }
+    if (reportType) {
+      fields.push([
+        en ? 'Report Type' : '报告类型',
+        en ? (enCourseReportTypeLabels[reportType] ?? courseReportTypeLabels[reportType]) : courseReportTypeLabels[reportType],
+      ])
+    }
   }
-  if (defaults.software) fields.push(['软件版本号', defaults.software.version])
-  if (defaults.maxRounds !== undefined) fields.push(['最多审稿轮次', `${defaults.maxRounds} 轮`])
-  if (defaults.targetScore !== undefined) fields.push(['目标分数', `${defaults.targetScore} 分`])
-  if (defaults.maxStepRetries !== undefined) fields.push(['单步失败重试上限', `${defaults.maxStepRetries} 次`])
+  if (defaults.software) {
+    fields.push([en ? 'Software Version' : '软件版本号', defaults.software.version])
+  }
+  if (defaults.maxRounds !== undefined) {
+    fields.push([en ? 'Max Review Rounds' : '最多审稿轮次', en ? `${defaults.maxRounds} rounds` : `${defaults.maxRounds} 轮`])
+  }
+  if (defaults.targetScore !== undefined) {
+    fields.push([en ? 'Target Score' : '目标分数', en ? `${defaults.targetScore} / 10` : `${defaults.targetScore} 分`])
+  }
+  if (defaults.maxStepRetries !== undefined) {
+    fields.push([en ? 'Max Step Retries' : '单步失败重试上限', en ? `${defaults.maxStepRetries}` : `${defaults.maxStepRetries} 次`])
+  }
   if (defaults.contestId) {
     const contest = defaults.contests?.find((item) => item.id === defaults.contestId)
-    fields.push(['默认竞赛规格', contest ? contest.name : defaults.contestId])
+    fields.push([en ? 'Default Contest Spec' : '默认竞赛规格', contest ? contest.name : defaults.contestId])
   }
-  if (defaults.contests?.length) fields.push(['内置公开赛事', `覆盖 ${defaults.contests.length} 项公开赛事（2026 规则校验）`])
+  if (defaults.contests?.length) {
+    fields.push([
+      en ? 'Built-in Contests' : '内置公开赛事',
+      en ? `${defaults.contests.length} public contests (2026 rules verified)` : `覆盖 ${defaults.contests.length} 项公开赛事（2026 规则校验）`,
+    ])
+  }
   return fields
 }
 
@@ -116,35 +199,38 @@ function TemplateSpecification({
   const { revision, summary, deliverables, steps } = template
   const localizedSummary = templateSummary(locale, template.id, summary)
   const editableReview = template.id === 'automatic_review' && !!reviewDraft && !!onReviewDraftChange
-  const settings = defaultSettings(template.defaults)
-  const delivery = deliverables.length > 0 && <p className="workflow-note">交付物 · <bdi>{deliverables.join('、')}</bdi></p>
+  const settings = defaultSettings(template.defaults, locale)
+  const deliverySep = locale === 'en' ? ', ' : '、'
+  const delivery = deliverables.length > 0 && (
+    <p className="workflow-note">{t(locale, 'picker.deliverables')} · <bdi>{deliverables.join(deliverySep)}</bdi></p>
+  )
   const invalidRounds = editableReview && !integerInRange(Number(reviewDraft.maxRounds), 1, 10)
   const invalidScore = editableReview && !integerInRange(Number(reviewDraft.targetScore), 5, 10)
   const invalidPrompt = editableReview
     && (encoder.encode(reviewDraft.reviewPrompt.trim()).length > 16384 || reviewDraft.reviewPrompt.includes('\0'))
   const defaultPrompt = template.defaults.reviewPrompt ?? ''
   return (
-    <div style={{ display: 'grid', gap: '0.5rem' }}>
+    <div className="template-spec-stack">
       <p id={summaryId} className="workflow-note" dir="auto">{localizedSummary}</p>
       {steps.length === 0 && delivery}
       {steps.length === 0 && settings.length === 0 && !editableReview ? (
-        <p className="workflow-note">修订 <bdi>{revision}</bdi></p>
+        <p className="workflow-note">{t(locale, 'details.revision')} <bdi>{revision}</bdi></p>
       ) : (
         <details className="workflow-artifact-history" open={editableReview || undefined}>
-          <summary>模板规格 · 修订 <bdi>{revision}</bdi></summary>
+          <summary>{t(locale, 'picker.specHeading')} · {t(locale, 'details.revision')} <bdi>{revision}</bdi></summary>
           <div className="workflow-run-history-content">
             {steps.length > 0 && <>
-              <ol className="workflow-steps" aria-label="模板步骤">
+              <ol className="workflow-steps" aria-label={t(locale, 'picker.stepsAria')}>
                 {steps.map((step) => {
                   const attributes = [
-                    step.optional && '可跳过',
-                    step.checkpoint === 'confirm' && '确认检查点',
-                    step.checkpoint === 'choose-topic' && '选择题目',
-                    step.acceptMarkdown && '可用已有 Markdown 验收',
-                    step.requiresModel ? '生成需要模型' : '无需模型',
+                    step.optional && t(locale, 'picker.stepOptional'),
+                    step.checkpoint === 'confirm' && t(locale, 'picker.stepConfirm'),
+                    step.checkpoint === 'choose-topic' && t(locale, 'picker.stepChooseTopic'),
+                    step.acceptMarkdown && t(locale, 'picker.stepAcceptMd'),
+                    step.requiresModel ? t(locale, 'picker.stepNeedsModel') : t(locale, 'picker.stepNoModel'),
                   ].filter(Boolean)
                   return <li key={step.key}>
-                    <div className="workflow-step-heading"><strong dir="auto">{step.title}</strong></div>
+                    <div className="workflow-step-heading"><strong dir="auto">{workflowStepTitle(locale, step.title)}</strong></div>
                     <p className="workflow-note">{attributes.join(' · ')}</p>
                   </li>
                 })}
@@ -152,11 +238,11 @@ function TemplateSpecification({
               {delivery}
             </>}
             {editableReview ? (
-              <div style={{ display: 'grid', gap: '0.75rem' }}>
-                <strong>默认设置（可单独修改）</strong>
+              <div className="template-review-editor">
+                <strong>{t(locale, 'picker.defaultSettingsEditable')}</strong>
                 <div className="workspace-actions">
                   <div className="field">
-                    <label htmlFor={`${summaryId}-max-rounds`}>最多审稿轮次（1–10 轮）</label>
+                    <label htmlFor={`${summaryId}-max-rounds`}>{t(locale, 'picker.maxRoundsLabel')}</label>
                     <input
                       id={`${summaryId}-max-rounds`}
                       type="number"
@@ -169,7 +255,7 @@ function TemplateSpecification({
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor={`${summaryId}-target-score`}>目标分数（5–10 分，最高 10 分）</label>
+                    <label htmlFor={`${summaryId}-target-score`}>{t(locale, 'picker.targetScoreLabel')}</label>
                     <input
                       id={`${summaryId}-target-score`}
                       type="number"
@@ -183,20 +269,19 @@ function TemplateSpecification({
                   </div>
                 </div>
                 {(invalidRounds || invalidScore) && (
-                  <p className="form-error" role="alert">最多审稿轮次须为 1 至 10 的整数，目标分数须为 5 至 10 的整数。</p>
+                  <p className="form-error" role="alert">{t(locale, 'picker.invalidReviewRange')}</p>
                 )}
                 <div className="field">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <label htmlFor={`${summaryId}-review-prompt`}>默认审稿提示词</label>
+                  <div className="template-prompt-header">
+                    <label htmlFor={`${summaryId}-review-prompt`}>{t(locale, 'picker.reviewPromptLabel')}</label>
                     {defaultPrompt && reviewDraft.reviewPrompt !== defaultPrompt && (
                       <button
                         type="button"
-                        className="button outline"
-                        style={{ padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
+                        className="button outline template-reset-btn"
                         disabled={disabled}
                         onClick={() => onReviewDraftChange({ ...reviewDraft, reviewPrompt: defaultPrompt })}
                       >
-                        恢复默认提示词
+                        {t(locale, 'picker.restoreDefaultPrompt')}
                       </button>
                     )}
                   </div>
@@ -211,14 +296,12 @@ function TemplateSpecification({
                     onChange={(event) => onReviewDraftChange({ ...reviewDraft, reviewPrompt: event.currentTarget.value })}
                   />
                   <p className={invalidPrompt ? 'form-error' : 'workflow-note'}>
-                    {invalidPrompt
-                      ? '默认审稿提示词须在 16 KiB 以内且不含空字符。'
-                      : '可自由修改；新建项目后会自动作为该项目多轮审稿的默认审稿提示词（最多 16 KiB）。'}
+                    {invalidPrompt ? t(locale, 'picker.invalidReviewPrompt') : t(locale, 'picker.reviewPromptHelp')}
                   </p>
                 </div>
               </div>
             ) : settings.length > 0 && <>
-              <strong>默认设置</strong>
+              <strong>{t(locale, 'picker.defaultSettings')}</strong>
               <dl className="project-properties">
                 {settings.map(([label, value], index) => <div key={`${label}-${index}`}><dt>{label}</dt><dd>{value}</dd></div>)}
               </dl>
@@ -228,22 +311,6 @@ function TemplateSpecification({
       )}
     </div>
   )
-}
-
-const SCENARIO_HINTS: Partial<Record<TemplateId, string>> = {
-  freeform: '自由对话 / 灵活探索',
-  full_research: '从选题到成稿全包',
-  paper: '中英文通用期刊论文',
-  chinese_paper: '中文核心 / GB-T 7714',
-  humanities_paper: '人文社科 / 脚注思辨',
-  thesis: '本硕博学位长论文',
-  existing_materials: '把现有笔记/草稿拼成稿',
-  market_research: '调研报告 + 已打通互动问卷',
-  interactive_survey: '纯问卷发链接 + 回收分析',
-  math_modeling: '22 项数模赛事规则引擎',
-  big_data_contest: '特征工程 / 消融 / 竞赛报告',
-  automatic_review: '导入稿件多轮自动审修',
-  engineering_project: 'HTML/CSS/JS + SHA-256 预览',
 }
 
 export function ProjectTemplatePicker({ id, items, value, disabled, onChange, reviewDraft, onReviewDraftChange }: TemplatePickerProps) {
@@ -257,7 +324,11 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
   const visibleItems = items.filter((item) => {
     if (category !== 'all' && categoryMap[item.id] !== category) return false
     if (!needle) return true
-    const hay = `${item.label} ${item.summary} ${SCENARIO_HINTS[item.id] ?? ''} ${item.id}`.toLowerCase()
+    const enLabel = templateLabel('en', item.id, item.label)
+    const enSummary = templateSummary('en', item.id, item.summary)
+    const zhHint = templateScenarioHint('zh-CN', item.id) ?? ''
+    const enHint = templateScenarioHint('en', item.id) ?? ''
+    const hay = `${item.label} ${enLabel} ${item.summary} ${enSummary} ${zhHint} ${enHint} ${item.id}`.toLowerCase()
     return hay.includes(needle)
   })
 
@@ -272,14 +343,14 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
   return (
     <div className="field template-gallery-section">
       <div className="template-gallery-bar">
-        <span id={id} className="template-gallery-title">{t(locale, 'details.template')}（{visibleItems.length}/{items.length}）</span>
+        <span id={id} className="template-gallery-title">{t(locale, 'details.template')} ({visibleItems.length}/{items.length})</span>
         <div className="template-search-row">
           <input
             type="search"
             className="template-search-input"
-            aria-label="搜索模板"
+            aria-label={t(locale, 'picker.searchAria')}
             value={query}
-            placeholder="搜索 21 个模板（如：论文、数模、问卷、软著、专利…）"
+            placeholder={t(locale, 'picker.searchPlaceholder')}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
           {items.length > 0 && (
@@ -300,9 +371,13 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
         </div>
       </div>
 
-      {items.length === 0 && <p className="workflow-note">{locale === 'en' ? 'No templates available' : '暂无可选模板'}</p>}
+      {items.length === 0 && <p className="workflow-note">{t(locale, 'picker.emptyTemplates')}</p>}
       {items.length > 0 && visibleItems.length === 0 && (
-        <p className="workflow-note">没有匹配「{query}」的模板，试试清空搜索或切换全部分类。</p>
+        <p className="workflow-note">
+          {locale === 'en'
+            ? `No templates matching "${query}". Try clearing the search or switching to All Templates.`
+            : `没有匹配「${query}」的模板，试试清空搜索或切换全部分类。`}
+        </p>
       )}
       {items.length > 0 && value !== undefined && !selected && (
         <p className="workflow-note">{locale === 'en' ? `Current template: ${templateLabel(locale, value)}` : `当前模板：${templateLabel(locale, value)}`}</p>
@@ -321,6 +396,7 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
             const badgeText = item.steps.length > 0
               ? `${item.steps.length} ${t(locale, 'shell.templateSteps')}`
               : t(locale, 'shell.templateFreeform')
+            const scenarioHint = templateScenarioHint(locale, item.id)
             return (
               <button
                 key={item.id}
@@ -334,9 +410,9 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
                   <span className="template-card-title">{templateLabel(locale, item.id, item.label)}</span>
                   <span className={`badge ${active ? 'badge-primary' : ''}`}>{badgeText}</span>
                 </div>
-                {SCENARIO_HINTS[item.id] && (
-                  <span className="workflow-note" style={{ fontSize: '0.73rem', color: 'var(--primary-text, var(--accent))' }}>
-                    {SCENARIO_HINTS[item.id]}
+                {scenarioHint && (
+                  <span className="workflow-note template-scenario-hint">
+                    {scenarioHint}
                   </span>
                 )}
                 <span className="template-card-desc" dir="auto">{templateSummary(locale, item.id, item.summary)}</span>

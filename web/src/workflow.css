@@ -378,3 +378,14 @@
 .workflow-step-order-title { font-size: 0.8125rem; font-weight: 560; }
 .workflow-step-order-controls { display: flex; gap: 0.25rem; }
 .workflow-step-order-controls .button { min-block-size: 1.75rem; padding: 0.125rem 0.5rem; font-size: 0.75rem; }
+.template-spec-stack { display: grid; gap: 0.5rem; }
+.template-review-editor { display: grid; gap: 0.75rem; }
+.template-prompt-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.template-reset-btn { padding: 0.2rem 0.6rem; font-size: 0.75rem; }
+.template-scenario-hint { font-size: 0.73rem; color: var(--primary-text, var(--accent)); }

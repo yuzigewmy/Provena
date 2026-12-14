@@ -7,6 +7,7 @@ import './tasks.css'
 
 const activeInterval = 2_000
 const idleInterval = 6_000
+const sseBackedIdleInterval = 30_000
 const requestTimeout = 10_000
 
 type StopFeedback = { receipt: StopTaskReceipt; taskId?: string; runningTaskStopped?: boolean }
@@ -18,9 +19,10 @@ function describeStop({ receipt, runningTaskStopped }: StopFeedback) {
   return messages.join('') || '停止请求已处理。'
 }
 
-export function ProjectTaskQueue({ projectId, active = true, onStopped }: {
+export function ProjectTaskQueue({ projectId, active = true, eventTick, onStopped }: {
   projectId: string
   active?: boolean
+  eventTick?: number
   onStopped: () => void
 }) {
   const locale = useLocale()
@@ -52,7 +54,7 @@ export function ProjectTaskQueue({ projectId, active = true, onStopped }: {
       if (controller.signal.aborted || inFlight) return
       if (document.hidden) return
       inFlight = true
-      let interval = idleInterval
+      let interval = eventTick !== undefined ? sseBackedIdleInterval : idleInterval
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
         const latest = await getTaskQueue(projectId, signal)
@@ -98,7 +100,7 @@ export function ProjectTaskQueue({ projectId, active = true, onStopped }: {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [projectId, reload, active])
+  }, [projectId, reload, active, eventTick])
 
   useEffect(() => () => submission.current?.abort(), [])
 
