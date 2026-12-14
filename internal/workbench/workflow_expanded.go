@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"research-agent/internal/inference"
+	"research-agent/internal/literature"
 )
 
 const (
@@ -547,7 +548,13 @@ func (s *Store) generateExpandedWorkflowStep(ctx context.Context, model *inferen
 		return taskResult{}, err
 	}
 	if usesLiterature && len(sources) > 0 {
-		if invalid := checkWorkflowCitations(markdown, sources, false); invalid != nil {
+		existing, _ := s.listCitations(ctx, project.ProjectID, 0, -1)
+		var candWorks []literature.Work
+		if col := workflowCandidateCollectorFrom(ctx); col != nil {
+			candWorks = col.works()
+		}
+		allowed := expandAllowedCitationSources(sources, existing, candWorks)
+		if invalid := checkWorkflowCitations(markdown, allowed, false); invalid != nil {
 			return taskResult{}, workflowOutputError{invalid}
 		}
 	}

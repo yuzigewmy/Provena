@@ -2,15 +2,132 @@ package workbench
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"research-agent/internal/executor"
 	"research-agent/internal/literature"
 )
+
+var errBlackboardConflict = errors.New("manuscript blackboard base version changed concurrently")
+
+type workflowCandidate struct {
+	works             []literature.Work
+	baseBlackboardSHA string
+	blackboard        *ManuscriptBlackboard
+	blackboardPatch   []byte
+	citationChecks    []citationCheckResult
+}
+
+func (c *workflowCandidate) isEmpty() bool {
+	return c == nil || (len(c.works) == 0 && c.blackboard == nil && len(c.citationChecks) == 0)
+}
+
+type workflowGateOptions struct {
+	allowPublish    bool
+	workflowKey     string
+	stepKey         string
+	frozenSources   []reviewSource
+	usesLiterature  bool
+	requireCitation bool
+	auditManuscript bool
+}
+
+type workflowCandidateCollectorKey struct{}
+
+type workflowCandidateCollector struct {
+	mu  sync.Mutex
+	acc *workflowCandidate
+}
+
+func withWorkflowCandidateCollector(ctx context.Context) (context.Context, *workflowCandidateCollector) {
+	col := &workflowCandidateCollector{}
+	return context.WithValue(ctx, workflowCandidateCollectorKey{}, col), col
+}
+
+func workflowCandidateCollectorFrom(ctx context.Context) *workflowCandidateCollector {
+	col, _ := ctx.Value(workflowCandidateCollectorKey{}).(*workflowCandidateCollector)
+	return col
+}
+
+func (c *workflowCandidateCollector) add(cand *workflowCandidate) error {
+	if c == nil || cand.isEmpty() {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.acc == nil {
+		cp := *cand
+		cp.works = append([]literature.Work(nil), cand.works...)
+		cp.citationChecks = append([]citationCheckResult(nil), cand.citationChecks...)
+		if cand.blackboard != nil {
+			bb := *cand.blackboard
+			cp.blackboard = &bb
+		}
+		c.acc = &cp
+		return nil
+	}
+	seenDOI := make(map[string]bool, len(c.acc.works))
+	for _, w := range c.acc.works {
+		seenDOI[w.DOI] = true
+	}
+	for _, w := range cand.works {
+		if !seenDOI[w.DOI] {
+			seenDOI[w.DOI] = true
+			c.acc.works = append(c.acc.works, w)
+		}
+	}
+	c.acc.citationChecks = append(c.acc.citationChecks, cand.citationChecks...)
+	if cand.blackboard != nil {
+		if c.acc.blackboard == nil {
+			c.acc.baseBlackboardSHA = cand.baseBlackboardSHA
+			bb := *cand.blackboard
+			c.acc.blackboard = &bb
+		} else if len(cand.blackboardPatch) > 0 {
+			merged, err := mergeBlackboardPatch(*c.acc.blackboard, cand.blackboardPatch)
+			if err != nil {
+				return err
+			}
+			c.acc.blackboard = &merged
+		}
+	}
+	return nil
+}
+
+func (c *workflowCandidateCollector) works() []literature.Work {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.acc == nil {
+		return nil
+	}
+	return append([]literature.Work(nil), c.acc.works...)
+}
+
+func (c *workflowCandidateCollector) result() *workflowCandidate {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.acc.isEmpty() {
+		return nil
+	}
+	return c.acc
+}
 
 type citationOccurrence struct {
 	Key      string `json:"key"`
@@ -647,4 +764,252 @@ func (b *ExecutorBridge) evaluateAttemptCitations(
 	}
 
 	return verifiedWorks, checks, issues
+}
+
+func shouldAuditWorkflowManuscript(workflowKey, stepKey string, skills []string) bool {
+	if !slices.Contains(skills, "manuscript-audit") {
+		return false
+	}
+	if isPatentWorkflow(workflowKey) || isSoftwareRegistrationWorkflow(workflowKey) {
+		return false
+	}
+	switch stepKey {
+	case "manuscript", "draft", "compile":
+		return true
+	default:
+		return false
+	}
+}
+
+func expandAllowedCitationSources(frozen []reviewSource, existing []Citation, candidateWorks []literature.Work) []reviewSource {
+	seen := make(map[string]bool, len(frozen)+len(existing)*2+len(candidateWorks)*2)
+	expanded := make([]reviewSource, 0, len(frozen)+len(existing)+len(candidateWorks))
+	addKey := func(k, doi, title string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		expanded = append(expanded, reviewSource{Key: k, DOI: doi, Title: title})
+	}
+	for _, src := range frozen {
+		addKey(src.Key, src.DOI, src.Title)
+		if doi, err := literature.NormalizeDOI(src.DOI); err == nil {
+			addKey(doi, doi, src.Title)
+		}
+	}
+	for _, c := range existing {
+		addKey(citationKey(c.DOI), c.DOI, c.Title)
+		if doi, err := literature.NormalizeDOI(c.DOI); err == nil {
+			addKey(doi, doi, c.Title)
+		}
+		if arxivID, err := literature.NormalizeArXivID(c.ArXivID); err == nil {
+			addKey("arxiv:"+arxivID, c.DOI, c.Title)
+			addKey(arxivID, c.DOI, c.Title)
+		}
+	}
+	for _, w := range candidateWorks {
+		addKey(citationKey(w.DOI), w.DOI, w.Title)
+		if doi, err := literature.NormalizeDOI(w.DOI); err == nil {
+			addKey(doi, doi, w.Title)
+		}
+		if arxivID, err := literature.NormalizeArXivID(w.ArXivID); err == nil {
+			addKey("arxiv:"+arxivID, w.DOI, w.Title)
+			addKey(arxivID, w.DOI, w.Title)
+		}
+	}
+	return expanded
+}
+
+func (b *ExecutorBridge) resolveAuditPython() (string, bool) {
+	if b != nil && b.AuditPython != nil {
+		p, ok := b.AuditPython()
+		return strings.TrimSpace(p), ok && strings.TrimSpace(p) != ""
+	}
+	for _, name := range []string{"python3", "python"} {
+		if resolved, err := exec.LookPath(name); err == nil && strings.TrimSpace(resolved) != "" {
+			return resolved, true
+		}
+	}
+	return "", false
+}
+
+func (b *ExecutorBridge) resolveHostManuscriptScript(staged *executor.StagedSandbox) (string, bool) {
+	var candidates []string
+	if staged != nil {
+		if p := strings.TrimSpace(staged.HostScripts["check_manuscript.py"]); p != "" {
+			candidates = append(candidates, p)
+		}
+	}
+	if b != nil && strings.TrimSpace(b.RepoAgentsDir) != "" {
+		candidates = append(candidates, filepath.Join(b.RepoAgentsDir, "skills", "manuscript-audit", "scripts", "check_manuscript.py"))
+	}
+	if b != nil && b.Coordinator != nil && strings.TrimSpace(b.Coordinator.RepoAgentsDir) != "" {
+		candidates = append(candidates, filepath.Join(b.Coordinator.RepoAgentsDir, "skills", "manuscript-audit", "scripts", "check_manuscript.py"))
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+type hostManuscriptAuditReport struct {
+	Citations struct {
+		Missing []string `json:"missing"`
+	} `json:"citations"`
+	Diagnostics []struct {
+		Line     int    `json:"line"`
+		Severity string `json:"severity"`
+		Rule     string `json:"rule"`
+		Message  string `json:"message"`
+	} `json:"diagnostics"`
+}
+
+func isBlockingHostAuditDiagnostic(severity, rule string) bool {
+	if severity == "error" {
+		return true
+	}
+	switch rule {
+	case "citation_missing", "duplicate_caption", "heading_level_jump",
+		"claim_ledger_unverified", "blackboard_notation_drift", "blackboard_metric_drift":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *ExecutorBridge) runHostManuscriptAudit(
+	ctx context.Context,
+	projectID string,
+	staged *executor.StagedSandbox,
+	res *executor.ExecResult,
+	allowedSources []reviewSource,
+	activeBB ManuscriptBlackboard,
+) []string {
+	scriptPath, hasScript := b.resolveHostManuscriptScript(staged)
+	if !hasScript {
+		return []string{"宿主稿件复验未完成：未找到安装目录中的原版 .agents/skills/manuscript-audit/scripts/check_manuscript.py 脚本，禁止跳过复验放行。"}
+	}
+	pyBin, hasPy := b.resolveAuditPython()
+	if !hasPy {
+		return []string{"宿主稿件复验未完成：缺少 Python 3 解释器组件，无法运行原版 check_manuscript.py，禁止仅凭模型输出放行。"}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "provena-host-audit-*")
+	if err != nil {
+		return []string{fmt.Sprintf("宿主稿件复验未完成：无法创建临时校验目录（%v）。", err)}
+	}
+	defer os.RemoveAll(tmpDir)
+
+	manuscriptPath := filepath.Join(tmpDir, "manuscript.md")
+	if err := os.WriteFile(manuscriptPath, []byte(res.Deliverable), 0o600); err != nil {
+		return []string{fmt.Sprintf("宿主稿件复验未完成：写入待检稿件失败（%v）。", err)}
+	}
+
+	refsPath := filepath.Join(tmpDir, "refs.txt")
+	refKeys := make([]string, 0, len(allowedSources))
+	for _, src := range allowedSources {
+		if strings.TrimSpace(src.Key) != "" {
+			refKeys = append(refKeys, strings.TrimSpace(src.Key))
+		}
+	}
+	if err := os.WriteFile(refsPath, []byte(strings.Join(refKeys, "\n")+"\n"), 0o600); err != nil {
+		return []string{fmt.Sprintf("宿主稿件复验未完成：写入文献白名单失败（%v）。", err)}
+	}
+
+	args := []string{"-I", "-B", "-X", "utf8", scriptPath, manuscriptPath, "--stage", "draft", "--refs", refsPath, "--json"}
+
+	var ledgerContent string
+	for _, wf := range res.UpdatedWorkspace {
+		if wf.Path == claimLedgerPath && strings.TrimSpace(wf.Content) != "" {
+			ledgerContent = wf.Content
+			break
+		}
+	}
+	if ledgerContent == "" && b.Store != nil && projectID != "" {
+		if f, fErr := b.Store.workspaceFile(ctx, projectID, claimLedgerPath); fErr == nil {
+			if doc, rErr := b.Store.readWorkspaceDocument(f); rErr == nil {
+				ledgerContent = doc.Content
+			}
+		}
+	}
+	if strings.TrimSpace(ledgerContent) != "" {
+		ledgerPath := filepath.Join(tmpDir, "claim-ledger.md")
+		if err := os.WriteFile(ledgerPath, []byte(ledgerContent), 0o600); err == nil {
+			args = append(args, "--ledger", ledgerPath)
+		}
+	}
+
+	if len(activeBB.NotationTable) > 0 || len(activeBB.LockedTerms) > 0 || len(activeBB.CanonicalMetrics) > 0 {
+		if rawBB, mErr := json.Marshal(activeBB); mErr == nil {
+			bbPath := filepath.Join(tmpDir, "blackboard.json")
+			if err := os.WriteFile(bbPath, rawBB, 0o600); err == nil {
+				args = append(args, "--blackboard", bbPath)
+			}
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, pyBin, args...)
+	out, runErr := cmd.CombinedOutput()
+	var report hostManuscriptAuditReport
+	if uErr := json.Unmarshal(out, &report); uErr != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" && runErr != nil {
+			detail = runErr.Error()
+		}
+		return []string{fmt.Sprintf("宿主稿件复验未完成：check_manuscript.py 未返回有效 JSON 报告（%s），禁止跳过复验放行。", excerptRunes(detail, 120))}
+	}
+
+	var issues []string
+	for _, d := range report.Diagnostics {
+		if isBlockingHostAuditDiagnostic(d.Severity, d.Rule) {
+			issues = append(issues, fmt.Sprintf("宿主脚本复验（%s 第 %d 行）：%s", d.Rule, d.Line, d.Message))
+		}
+	}
+	return issues
+}
+
+func (s *Store) commitWorkflowCandidate(ctx context.Context, tx *sql.Tx, projectID string, candidate workflowCandidate) error {
+	if candidate.blackboard != nil {
+		latest, err := currentWorkspaceFile(ctx, tx, projectID, manuscriptBlackboardPath)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if latest.SHA256 != candidate.baseBlackboardSHA {
+			return errBlackboardConflict
+		}
+		bb := *candidate.blackboard
+		if bb.NotationTable == nil {
+			bb.NotationTable = []NotationEntry{}
+		}
+		if bb.LockedTerms == nil {
+			bb.LockedTerms = []LockedTermEntry{}
+		}
+		if bb.CanonicalMetrics == nil {
+			bb.CanonicalMetrics = []CanonicalMetricEntry{}
+		}
+		raw, err := json.MarshalIndent(bb, "", "  ")
+		if err != nil {
+			return err
+		}
+		content := string(raw) + "\n"
+		file := workspaceTextFile(manuscriptBlackboardPath, content)
+		if latest.SHA256 != file.SHA256 {
+			saved, err := s.insertWorkspaceVersion(ctx, tx, projectID, file, &content)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET blackboard_sha256 = ? WHERE project_id = ?`, saved.SHA256, projectID); err != nil {
+				return err
+			}
+		}
+	}
+	for _, w := range candidate.works {
+		if _, _, err := s.saveCitationTx(ctx, tx, projectID, w); err != nil {
+			return err
+		}
+	}
+	return nil
 }

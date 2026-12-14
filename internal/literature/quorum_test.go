@@ -158,10 +158,10 @@ func TestQuorumAlignmentSemantics(t *testing.T) {
 		t.Fatalf("expected needs_manual_review when sentence empty, got %+v err=%v", noSent, err)
 	}
 
-	// 3. Pure Chinese sentence citing pure English abstract without shared Latin terms -> needs_manual_review, ClaimAligned=false.
+	// 3. Pure Chinese sentence (including ASCII [@ref-...] citation bracket) citing pure English abstract -> needs_manual_review, ClaimAligned=false.
 	crossLang, err := v.VerifyCandidate(ctx, Candidate{
 		DOI:          "10.1000/en-kuramoto",
-		ClaimContext: "高阶单纯形耦合能够诱发多层振子系统的爆炸同步相变。",
+		ClaimContext: "高阶单纯形耦合能够诱发多层振子系统的爆炸同步相变 [@ref-0b5092bfa6ab92c4]。",
 	})
 	if err != nil || !crossLang.Verified || crossLang.ClaimAligned || crossLang.AlignmentStatus != AlignmentNeedsManualReview {
 		t.Fatalf("expected cross-language citation without shared script to be needs_manual_review (ClaimAligned=false), got %+v err=%v", crossLang, err)

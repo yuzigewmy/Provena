@@ -499,6 +499,22 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 		}
 	}
 	if task.workflowRunID != "" {
+		if status == taskSucceeded && result.candidate != nil {
+			if err := s.commitWorkflowCandidate(ctx, tx, projectID, *result.candidate); err != nil {
+				if errors.Is(err, errBlackboardConflict) {
+					_ = tx.Rollback()
+					conflictMsg := "全稿黑板在此步骤运行期间已被并发修改，本次候选文献与黑板变更未入库，请复核最新黑板后继续或重跑此步骤。"
+					return s.finishTask(ctx, projectID, task, taskFailed, conflictMsg, taskResult{
+						pause: SmartPauseDecision{
+							ShouldPause: true,
+							ReasonCode:  "BLACKBOARD_BASE_CONFLICT",
+							Message:     conflictMsg,
+						},
+					})
+				}
+				return err
+			}
+		}
 		workflowStatus := status
 		pauseDecision := result.pause
 		if status == taskInterrupted && result.modelBudgetBlocked {

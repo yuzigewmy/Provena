@@ -25,6 +25,18 @@ type StagedSandbox struct {
 	InitialFiles  map[string]string // workspace relPath -> initial SHA-256 hex
 }
 
+func normalizeWorkflowSkillTemplate(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "-", "_")
+	for _, suffix := range []string{"_v1", "_v2", "_v3"} {
+		s = strings.TrimSuffix(s, suffix)
+	}
+	if s == "literature" {
+		return "literature_review"
+	}
+	return s
+}
+
 // SkillsForWorkflowStep returns the deterministic Skill list for a workflow template/step (§5.2).
 func SkillsForWorkflowStep(templateID, stepKey string, hasComplexNetworkDoc bool, isFigureStep bool) []string {
 	seen := map[string]bool{}
@@ -38,11 +50,15 @@ func SkillsForWorkflowStep(templateID, stepKey string, hasComplexNetworkDoc bool
 		}
 	}
 
-	switch templateID {
+	normTemplate := normalizeWorkflowSkillTemplate(templateID)
+	switch normTemplate {
 	case "topic", "full_research":
 		add("research-topic", "working-backwards")
 		if stepKey != "" && (strings.Contains(stepKey, "review") || strings.Contains(stepKey, "lit")) {
 			add("lit-synthesis", "claim-ledger")
+		}
+		if stepKey == "manuscript" || stepKey == "draft" {
+			add("academic-paper", "section-drafting", "claim-ledger", "manuscript-audit")
 		}
 	case "literature_review":
 		add("lit-synthesis", "claim-ledger")

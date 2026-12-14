@@ -35,7 +35,14 @@ type workflowOutputError struct{ err error }
 
 func (e workflowOutputError) Error() string { return e.err.Error() }
 
-func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Client, project Project, task Task) (taskResult, error) {
+func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Client, project Project, task Task) (out taskResult, retErr error) {
+	var candCol *workflowCandidateCollector
+	ctx, candCol = withWorkflowCandidateCollector(ctx)
+	defer func() {
+		if retErr == nil && out.candidate == nil {
+			out.candidate = candCol.result()
+		}
+	}()
 	projectID := project.ProjectID
 	var key, evidence, options, sourceTurnID string
 	var modelName, reasoningEffort, connection, stepModelsJSON string
@@ -146,54 +153,38 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 		if key == "math_modeling" || key == "big_data_contest" || strings.Contains(stage.key, "solve") || strings.Contains(stage.key, "model") {
 			complexity = executor.ComplexityDeepExecute
 		}
-		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+		skills := executor.SkillsForWorkflowStep(key, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure"))
+		res, cand, execErr := bridge.runWorkflowTaskWithGate(ctx, executor.TaskSpec{
 			RunID:          task.TaskID,
 			ProjectID:      projectID,
 			Role:           executor.RoleWorkflowExecute,
 			ComplexityTier: complexity,
 			AllowWebSearch: true,
 			EnablePeerMCP:  true,
-			Skills:         executor.SkillsForWorkflowStep(key, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure")),
+			Skills:         skills,
 			SystemContract: stage.prompt,
 			UserPrompt:     input + previous,
 			Sandbox:        executor.SandboxWorkspaceWrite,
 			MaxOutputBytes: planMaxSize,
-		}, func(_ context.Context, _ *executor.StagedSandbox, r *executor.ExecResult) (string, error) {
-			if usesLiterature {
-				// Re-read latest citations so newly verified 2/3 DOIs are allowed immediately.
-				if latest, lErr := s.listCitations(ctx, projectID, 0, 120); lErr == nil && len(latest) > 0 {
-					expanded := make([]reviewSource, 0, len(sources)+len(latest))
-					seen := map[string]bool{}
-					for _, src := range sources {
-						seen[src.Key] = true
-						expanded = append(expanded, src)
-					}
-					for _, c := range latest {
-						k := citationKey(c.DOI)
-						if !seen[k] {
-							seen[k] = true
-							expanded = append(expanded, reviewSource{Key: k, DOI: c.DOI, Title: c.Title})
-						}
-					}
-					if invalid := checkWorkflowCitations(r.Deliverable, expanded, key == reviewWorkflow); invalid != nil {
-						return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
-					}
-					return "", nil
-				}
-				if invalid := checkWorkflowCitations(r.Deliverable, sources, key == reviewWorkflow); invalid != nil {
-					return invalid.Error() + " 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键或改标「待补」。", workflowOutputError{invalid}
-				}
-			}
-			return "", nil
-		})
+		}, workflowGateOptions{
+			allowPublish:    true,
+			workflowKey:     key,
+			stepKey:         stage.key,
+			frozenSources:   sources,
+			usesLiterature:  usesLiterature,
+			requireCitation: key == reviewWorkflow,
+			auditManuscript: shouldAuditWorkflowManuscript(key, stage.key, skills),
+		}, nil)
 		if execErr != nil {
 			return taskResult{}, execErr
 		}
-		return taskResult{markdown: res.Deliverable}, nil
+		return taskResult{markdown: res.Deliverable, candidate: cand}, nil
 	}
 	markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input+previous)
 	if err == nil && usesLiterature {
-		if invalid := checkWorkflowCitations(markdown, sources, key == reviewWorkflow); invalid != nil {
+		existing, _ := s.listCitations(ctx, projectID, 0, -1)
+		allowed := expandAllowedCitationSources(sources, existing, candCol.works())
+		if invalid := checkWorkflowCitations(markdown, allowed, key == reviewWorkflow); invalid != nil {
 			return taskResult{}, workflowOutputError{invalid}
 		}
 	}

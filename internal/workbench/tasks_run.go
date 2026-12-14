@@ -332,6 +332,7 @@ type taskResult struct {
 	reviewStopReason   string
 	modelBudgetBlocked bool
 	pause              SmartPauseDecision
+	candidate          *workflowCandidate
 }
 
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {
@@ -492,7 +493,7 @@ func streamTaskText(ctx context.Context, model *inference.Client, prompt, input 
 		if ec.role == executor.RoleSelectionEdit {
 			maxTurns = 2
 		}
-		res, execErr := ec.bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+		spec := executor.TaskSpec{
 			RunID:          ec.runID,
 			ProjectID:      ec.projectID,
 			Role:           ec.role,
@@ -503,7 +504,22 @@ func streamTaskText(ctx context.Context, model *inference.Client, prompt, input 
 			Sandbox:        sb,
 			MaxTurns:       maxTurns,
 			MaxOutputBytes: outputLimit,
-		}, nil)
+		}
+		var (
+			res     executor.ExecResult
+			execErr error
+		)
+		if col := workflowCandidateCollectorFrom(ctx); col != nil && ec.role == executor.RoleWorkflowExecute {
+			var cand *workflowCandidate
+			res, cand, execErr = ec.bridge.runWorkflowTaskWithGate(ctx, spec, workflowGateOptions{allowPublish: true}, nil)
+			if execErr == nil {
+				if mergeErr := col.add(cand); mergeErr != nil {
+					return "", mergeErr
+				}
+			}
+		} else {
+			res, execErr = ec.bridge.RunTaskWithGate(ctx, spec, nil)
+		}
 		if execErr != nil {
 			return "", execErr
 		}

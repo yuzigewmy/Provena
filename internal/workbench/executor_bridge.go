@@ -32,7 +32,8 @@ type ExecutorBridge struct {
 	Quorum        *literature.QuorumVerifier
 	RepoAgentsDir string
 	Traces        *taskTraceHub
-	MockRuntime   executor.Runtime // Optional test override; nil in production
+	MockRuntime   executor.Runtime         // Optional test override; nil in production
+	AuditPython   func() (string, bool)    // Optional test override for check_manuscript.py interpreter
 }
 
 // NewExecutorBridge initializes the v1.2 runtime control plane strictly isolated inside
@@ -535,11 +536,37 @@ func (b *ExecutorBridge) StageProjectContext(ctx context.Context, projectID stri
 }
 
 // RunTaskWithGate executes a TaskSpec end-to-end with live SSE trace streaming,
-// 3-source 2/3 citation verification & auto-ingest, blackboard drift check,
-// lessons-learned recording on repair, and immutable executor_runs audit storage.
+// deterministic citation and blackboard screening, lessons-learned recording on repair,
+// and immutable executor_runs audit storage. Non-workflow callers never mutate formal
+// project literature or blackboard records.
 func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.TaskSpec, extraGate executor.GateCheckFunc) (executor.ExecResult, error) {
+	res, _, err := b.runWorkflowTaskWithGate(ctx, spec, workflowGateOptions{}, extraGate)
+	return res, err
+}
+
+func (b *ExecutorBridge) runWorkflowTaskWithGate(
+	ctx context.Context,
+	spec executor.TaskSpec,
+	opts workflowGateOptions,
+	extraGate executor.GateCheckFunc,
+) (executor.ExecResult, *workflowCandidate, error) {
 	if spec.RunID == "" {
 		spec.RunID = rand.Text()
+	}
+	var (
+		stagedBB    = emptyBlackboard()
+		stagedBBSHA string
+		hasStagedBB bool
+	)
+	if b.Store != nil && spec.ProjectID != "" {
+		if bb, raw, sha, bbErr := b.Store.loadProjectBlackboard(ctx, spec.ProjectID); bbErr == nil {
+			stagedBB = bb
+			stagedBBSHA = sha
+			hasStagedBB = true
+			if len(spec.BlackboardJSON) == 0 && len(raw) > 0 {
+				spec.BlackboardJSON = raw
+			}
+		}
 	}
 	b.StageProjectContext(ctx, spec.ProjectID, &spec)
 
@@ -586,51 +613,63 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 			Events:            collectedEvents,
 		})
 		recordTaskUsage(ctx, res.Usage)
-		return res, err
+		return res, nil, err
 	}
 
-	var repairReasons []string
+	var (
+		repairReasons []string
+		acceptedCand  *workflowCandidate
+	)
 	combinedGate := func(gCtx context.Context, staged *executor.StagedSandbox, res *executor.ExecResult) (string, error) {
 		var issues []string
+		attemptCand := &workflowCandidate{}
+		acceptedCand = nil
 
 		// Gate A: 3-source 2/3 Quorum verification + actual manuscript sentence-to-abstract screening (§5.3).
 		var existingCitations []Citation
 		if b.Store != nil && spec.ProjectID != "" {
 			existingCitations, _ = b.Store.listCitations(gCtx, spec.ProjectID, 0, -1)
 		}
-		verifiedWorks, _, citeIssues := b.evaluateAttemptCitations(gCtx, res.Deliverable, res.DiscoveredCitations, existingCitations)
+		verifiedWorks, citeChecks, citeIssues := b.evaluateAttemptCitations(gCtx, res.Deliverable, res.DiscoveredCitations, existingCitations)
+		attemptCand.citationChecks = citeChecks
 		if len(citeIssues) > 0 {
 			issues = append(issues, citeIssues...)
-		} else if b.Store != nil && spec.ProjectID != "" {
-			for _, w := range verifiedWorks {
-				if _, created, saveErr := b.Store.saveCitation(gCtx, spec.ProjectID, w); saveErr == nil && created {
-					verifiedNewDOIs++
+		} else {
+			attemptCand.works = verifiedWorks
+		}
+
+		// Gate B: Shared Manuscript Blackboard consistency check + in-memory patch merge (§5.6)
+		// anchored to the blackboard snapshot staged into the sandbox at step start.
+		activeBB := stagedBB
+		if hasStagedBB && res.Deliverable != "" {
+			if len(res.BlackboardPatchJSON) > 0 {
+				merged, mergeErr := mergeBlackboardPatch(stagedBB, res.BlackboardPatchJSON)
+				if mergeErr != nil {
+					issues = append(issues, mergeErr.Error())
+				} else {
+					activeBB = merged
+					mergedCopy := merged
+					attemptCand.baseBlackboardSHA = stagedBBSHA
+					attemptCand.blackboard = &mergedCopy
+					attemptCand.blackboardPatch = append([]byte(nil), res.BlackboardPatchJSON...)
+				}
+			}
+			for _, d := range checkBlackboardDrift(res.Deliverable, activeBB, "draft") {
+				if d.Severity == "error" || d.Rule == "blackboard_notation_drift" || d.Rule == "blackboard_metric_drift" {
+					issues = append(issues, d.Message)
 				}
 			}
 		}
 
-		// Gate B: Shared Manuscript Blackboard consistency check + patch merge (§5.6).
-		if spec.ProjectID != "" && res.Deliverable != "" {
-			bb, _, _, bbErr := b.Store.loadProjectBlackboard(gCtx, spec.ProjectID)
-			if bbErr == nil {
-				if len(res.BlackboardPatchJSON) > 0 {
-					merged, mergeErr := mergeBlackboardPatch(bb, res.BlackboardPatchJSON)
-					if mergeErr != nil {
-						issues = append(issues, mergeErr.Error())
-					} else {
-						bb = merged
-						_, _ = b.Store.saveProjectBlackboard(gCtx, spec.ProjectID, merged)
-					}
-				}
-				for _, d := range checkBlackboardDrift(res.Deliverable, bb, "draft") {
-					if d.Severity == "error" || d.Rule == "blackboard_notation_drift" || d.Rule == "blackboard_metric_drift" {
-						issues = append(issues, d.Message)
-					}
-				}
+		// Full citation whitelist across frozen run sources, all project citations (uncapped), and current verified candidates.
+		allowedSources := expandAllowedCitationSources(opts.frozenSources, existingCitations, attemptCand.works)
+		if opts.usesLiterature {
+			if invalid := checkWorkflowCitations(res.Deliverable, allowedSources, opts.requireCitation); invalid != nil {
+				issues = append(issues, invalid.Error()+" 请在 out/deliverable.md 中仅使用已核验清单中的 [@ref-...] 键，或将未核实文献写入 out/discovered-citations.json 接受三库验真，否则改标「待补」。")
 			}
 		}
 
-		// Gate C: Caller-specific deterministic gate (e.g. workflow citation check, review JSON schema, FAROS prose-only guard).
+		// Gate C: Caller-specific deterministic gate.
 		if extraGate != nil {
 			prompt, gErr := extraGate(gCtx, staged, res)
 			if gErr != nil {
@@ -642,15 +681,39 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 			}
 		}
 
+		// Gate D: Host original check_manuscript.py verification for applicable manuscript steps.
+		if opts.auditManuscript && res.Deliverable != "" {
+			issues = append(issues, b.runHostManuscriptAudit(gCtx, spec.ProjectID, staged, res, allowedSources, activeBB)...)
+		}
+
+		existingSet := make(map[string]bool, len(existingCitations))
+		for _, c := range existingCitations {
+			existingSet[c.DOI] = true
+		}
+		newCount := 0
+		for _, w := range attemptCand.works {
+			if !existingSet[w.DOI] {
+				newCount++
+			}
+		}
+		verifiedNewDOIs = newCount
+
 		if len(issues) > 0 {
 			joined := "门禁校验未通过，请针对以下精确问题进行最小修补后重新输出 out/deliverable.md：\n- " + strings.Join(issues, "\n- ")
 			repairReasons = append(repairReasons, strings.Join(issues, "; "))
 			return joined, errors.New(issues[0])
 		}
+
+		if opts.allowPublish && !attemptCand.isEmpty() {
+			acceptedCand = attemptCand
+		}
 		return "", nil
 	}
 
 	res, err := b.Coordinator.RunWithGate(ctx, spec, onEvent, combinedGate)
+	if err != nil {
+		acceptedCand = nil
+	}
 
 	saveCtx, stopSave := context.WithTimeout(context.Background(), taskDBLimit)
 	defer stopSave()
@@ -694,7 +757,7 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		Events:            collectedEvents,
 	})
 	recordTaskUsage(ctx, res.Usage)
-	return res, err
+	return res, acceptedCand, err
 }
 
 func discoverAgentsDir() string {

@@ -34,6 +34,7 @@ var (
 	ErrQuorumNotMet          = errors.New("citation failed 2-of-3 multi-source quorum verification")
 	ErrCitationClaimMismatch = errors.New("citation_claim_mismatch: verified abstract does not match manuscript claim context")
 	arxivIDPattern           = regexp.MustCompile(`(?i)^(?:arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?/\d{7}(?:v\d+)?)$`)
+	alignmentCiteCleanupRe   = regexp.MustCompile(`(?i)\[@[^\]\r\n]+\]|\[cite:[^\]\r\n]+\]|\\cite[a-z]*\*?\{[^\}\r\n]+\}|(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.[0-9]{4,}(?:\.[0-9]+)*/[^\s\]\)"'<>，。；：！？]+`)
 )
 
 // Candidate represents a web-discovered bibliographic entry submitted for
@@ -355,7 +356,11 @@ func (v *QuorumVerifier) verifyArXivMetadata(ctx context.Context, arxivID string
 //   - AlignmentNeedsManualReview: missing sentence, missing/short abstract, or cross-language without shared terms
 //   - AlignmentMismatch: comparable script/tokens with zero domain overlap
 func EvaluateSentenceClaimAlignment(title, abstract, sentence string) (string, string) {
-	claim := strings.TrimSpace(sentence)
+	rawClaim := strings.TrimSpace(sentence)
+	if rawClaim == "" {
+		return AlignmentNeedsManualReview, "未定位到正文引用原句，待人工复核"
+	}
+	claim := strings.TrimSpace(alignmentCiteCleanupRe.ReplaceAllString(rawClaim, " "))
 	if claim == "" {
 		return AlignmentNeedsManualReview, "未定位到正文引用原句，待人工复核"
 	}

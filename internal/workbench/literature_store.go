@@ -65,6 +65,41 @@ func (s *Store) saveCitation(ctx context.Context, projectID string, work literat
 	return citation, err == nil, err
 }
 
+func (s *Store) saveCitationTx(ctx context.Context, tx *sql.Tx, projectID string, work literature.Work) (Citation, bool, error) {
+	metadata, err := json.Marshal(work)
+	if err != nil {
+		return Citation{}, false, err
+	}
+	citation, err := scanCitation(tx.QueryRowContext(ctx, `INSERT INTO literature_citations
+		(project_id, doi, metadata_json, verified_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (project_id, doi) DO NOTHING RETURNING `+citationColumns,
+		projectID, work.DOI, string(metadata), time.Now().UTC().Format(createdAtLayout)))
+	if errors.Is(err, sql.ErrNoRows) {
+		citation, err = scanCitation(tx.QueryRowContext(ctx, `SELECT `+citationColumns+` FROM literature_citations
+			WHERE project_id = ? AND doi = ?`, projectID, work.DOI))
+		return citation, false, err
+	}
+	return citation, err == nil, err
+}
+
+func listCitationsTx(ctx context.Context, tx *sql.Tx, projectID string) ([]Citation, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+citationColumns+` FROM literature_citations
+		WHERE project_id = ? ORDER BY ordinal DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Citation{}
+	for rows.Next() {
+		citation, err := scanCitation(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, citation)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) listCitations(ctx context.Context, projectID string, before int64, limit int) ([]Citation, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+citationColumns+` FROM literature_citations
 		WHERE project_id = ? AND (? = 0 OR ordinal < ?) ORDER BY ordinal DESC LIMIT ?`, projectID, before, before, limit)

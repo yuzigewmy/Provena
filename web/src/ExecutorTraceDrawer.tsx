@@ -156,7 +156,11 @@ export function ExecutorTraceDrawer({
                 <div className="ccswitch-profile-meta">
                   <span>步数: {run.numTurns}</span>
                   <span>Peer-MCP 咨询: {run.peerMcpCalls} 次</span>
-                  <span>验真新 DOI: {run.verifiedNewDois}</span>
+                  <span>
+                    {run.role === 'workflow_execute' && (run.gateStatus === 'passed' || run.gateStatus === 'repaired_pass')
+                      ? `验真候选新 DOI（随步骤验收落库）: ${run.verifiedNewDois}`
+                      : `初筛候选新 DOI（仅诊断未入库）: ${run.verifiedNewDois}`}
+                  </span>
                   <span>Tokens: {run.inputTokens > 0 || run.outputTokens > 0 ? `${run.inputTokens} in (${run.cachedTokens} cached) / ${run.outputTokens} out` : '用量未知'}</span>
                   <span>耗时: {run.durationMs >= 1000 ? `${(run.durationMs / 1000).toFixed(1)}s` : `${run.durationMs}ms`}</span>
                 </div>

@@ -123,7 +123,7 @@ func (s *Store) acceptWorkflowArtifact(ctx context.Context, projectID string, in
 	if err != nil {
 		return workflowAcceptance{}, err
 	}
-	markdown, err := s.acceptableWorkflowMarkdown(ctx, tx, run, file)
+	markdown, err := s.acceptableWorkflowMarkdown(ctx, tx, projectID, run, file)
 	if err != nil {
 		return workflowAcceptance{}, err
 	}
@@ -156,7 +156,7 @@ func (s *Store) acceptWorkflowArtifact(ctx context.Context, projectID string, in
 	return workflowAcceptance{WorkflowRun: updated, AcceptedArtifactID: artifactID}, tx.Commit()
 }
 
-func (s *Store) acceptableWorkflowMarkdown(ctx context.Context, tx *sql.Tx, run WorkflowRun, file WorkspaceFile) (string, error) {
+func (s *Store) acceptableWorkflowMarkdown(ctx context.Context, tx *sql.Tx, projectID string, run WorkflowRun, file WorkspaceFile) (string, error) {
 	ext := strings.ToLower(path.Ext(file.Path))
 	if (ext != ".md" && ext != ".markdown") || file.Size == 0 || file.Size > planMaxSize {
 		return "", invalidWorkflowArtifact("请选择 32 KiB 以内的非空 Markdown 文件。")
@@ -183,7 +183,12 @@ func (s *Store) acceptableWorkflowMarkdown(ctx context.Context, tx *sql.Tx, run 
 		if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
 			return "", err
 		}
-		if err := checkWorkflowCitations(document.Content, sources, run.WorkflowKey == reviewWorkflow); err != nil {
+		existing, err := listCitationsTx(ctx, tx, projectID)
+		if err != nil {
+			return "", err
+		}
+		allowed := expandAllowedCitationSources(sources, existing, nil)
+		if err := checkWorkflowCitations(document.Content, allowed, run.WorkflowKey == reviewWorkflow); err != nil {
 			return "", invalidWorkflowArtifact(err.Error())
 		}
 	}
