@@ -107,6 +107,28 @@ var (
 	ErrScriptTampered      = errors.New("sealed evaluation script SHA-256 mismatch")
 )
 
+// GateRepairExhaustedError indicates deterministic post-sandbox gate checks failed
+// across the initial run and all configured warm --resume repair attempts.
+type GateRepairExhaustedError struct {
+	Repairs   int
+	MaxRepair int
+	Cause     error
+}
+
+func (e *GateRepairExhaustedError) Error() string {
+	if e == nil || e.Cause == nil {
+		return "warm self-repair attempts exhausted"
+	}
+	return e.Cause.Error()
+}
+
+func (e *GateRepairExhaustedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
 // VersionedFile is a project workspace text file staged into work/workspace/.
 type VersionedFile struct {
 	Path      string `json:"path"`
@@ -241,6 +263,7 @@ type ExecResult struct {
 	Artifacts           []HarvestedArtifact  `json:"artifacts,omitempty"`
 	PeerMCPCalls        int                  `json:"peerMcpCalls"`
 	RepairAttempts      int                  `json:"repairAttempts"`
+	RepairExhausted     bool                 `json:"repairExhausted,omitempty"`
 	Usage               UsageStats           `json:"usage"`
 	Events              []ExecEvent          `json:"events,omitempty"`
 }

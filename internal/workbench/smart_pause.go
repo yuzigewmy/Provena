@@ -47,27 +47,23 @@ type SmartPauseDecision struct {
 	ShouldPause bool   `json:"shouldPause"`
 	ReasonCode  string `json:"reasonCode,omitempty"`
 	Message     string `json:"message,omitempty"`
+	Observed    int64  `json:"observed,omitempty"`
+	Threshold   int64  `json:"threshold,omitempty"`
 }
 
 // evaluateSmartPause evaluates whether a project's current HITL mode requires pausing.
+// Concrete safety/risk circuit breakers take precedence over generic step-by-step pauses.
 func evaluateSmartPause(hitlMode string, sig SmartPauseSignal) SmartPauseDecision {
 	mode := normalizeHITLModeOrDefault(hitlMode)
 
-	// Step-by-step pauses after every single step.
-	if mode == hitlStepByStep {
-		return SmartPauseDecision{
-			ShouldPause: true,
-			ReasonCode:  "STEP_BY_STEP_REVIEW",
-			Message:     "当前项目处于逐段精雕模式（step-by-step），已暂停等待研究者审阅当前产出。",
-		}
-	}
-
-	// Universal safety triggers (apply in BOTH co-pilot and gate-auto).
+	// Universal safety triggers (take priority across all HITL modes).
 	if sig.ConsecutiveRepairFailures >= 2 {
 		return SmartPauseDecision{
 			ShouldPause: true,
 			ReasonCode:  "SMART_PAUSE_REPAIR_FAILED",
 			Message:     fmt.Sprintf("SmartPause 熔断：单步门禁热修已连续 %d 次失败，已暂停并保留诊断日志待人工介入。", sig.ConsecutiveRepairFailures),
+			Observed:    int64(sig.ConsecutiveRepairFailures),
+			Threshold:   2,
 		}
 	}
 	if sig.RefutedCoreClaims > 0 {
@@ -75,6 +71,8 @@ func evaluateSmartPause(hitlMode string, sig SmartPauseSignal) SmartPauseDecisio
 			ShouldPause: true,
 			ReasonCode:  "SMART_PAUSE_CLAIM_REFUTED",
 			Message:     fmt.Sprintf("SmartPause 熔断：主张-证据账本检测到 %d 条核心主张被实验证伪（refuted），需研究者拍板是否转向研究分支。", sig.RefutedCoreClaims),
+			Observed:    int64(sig.RefutedCoreClaims),
+			Threshold:   1,
 		}
 	}
 	if sig.StalledReviewRounds >= 2 {
@@ -82,6 +80,8 @@ func evaluateSmartPause(hitlMode string, sig SmartPauseSignal) SmartPauseDecisio
 			ShouldPause: true,
 			ReasonCode:  "SMART_PAUSE_REVIEW_STALLED",
 			Message:     fmt.Sprintf("SmartPause 熔断：自动审稿分数已连续 %d 轮停滞或倒退，已暂停防无效循环。", sig.StalledReviewRounds),
+			Observed:    int64(sig.StalledReviewRounds),
+			Threshold:   2,
 		}
 	}
 	if sig.BudgetCapReached {
@@ -89,6 +89,15 @@ func evaluateSmartPause(hitlMode string, sig SmartPauseSignal) SmartPauseDecisio
 			ShouldPause: true,
 			ReasonCode:  "SMART_PAUSE_BUDGET_CAP",
 			Message:     "SmartPause 熔断：已触及单项目模型调用/Token 预算阈值，已暂停待确认调高额度。",
+		}
+	}
+
+	// Step-by-step pauses after every single step when no concrete risk fired.
+	if mode == hitlStepByStep {
+		return SmartPauseDecision{
+			ShouldPause: true,
+			ReasonCode:  "STEP_BY_STEP_REVIEW",
+			Message:     "当前项目处于逐段精雕模式（step-by-step），已暂停等待研究者审阅当前产出。",
 		}
 	}
 

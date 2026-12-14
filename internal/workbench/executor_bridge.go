@@ -585,6 +585,7 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 			GateStatus:        gateStatus,
 			Events:            collectedEvents,
 		})
+		recordTaskUsage(ctx, res.Usage)
 		return res, err
 	}
 
@@ -701,6 +702,7 @@ func (b *ExecutorBridge) RunTaskWithGate(ctx context.Context, spec executor.Task
 		GateStatus:        gateStatus,
 		Events:            collectedEvents,
 	})
+	recordTaskUsage(ctx, res.Usage)
 	return res, err
 }
 
@@ -808,4 +810,41 @@ func withExecutorContext(ctx context.Context, bridge *ExecutorBridge, projectID,
 func executorContextFrom(ctx context.Context) (executorCallContext, bool) {
 	v, ok := ctx.Value(executorCtxKey{}).(executorCallContext)
 	return v, ok && v.bridge != nil
+}
+
+type taskUsageCtxKey struct{}
+
+type taskUsageTracker struct {
+	mu              sync.Mutex
+	maxSingleOutput int64
+	reported        bool
+}
+
+func withTaskUsageTracker(ctx context.Context) (context.Context, *taskUsageTracker) {
+	t := &taskUsageTracker{}
+	return context.WithValue(ctx, taskUsageCtxKey{}, t), t
+}
+
+func recordTaskUsage(ctx context.Context, usage executor.UsageStats) {
+	t, ok := ctx.Value(taskUsageCtxKey{}).(*taskUsageTracker)
+	if !ok || t == nil {
+		return
+	}
+	t.mu.Lock()
+	if usage.OutputTokens > 0 || usage.InputTokens > 0 {
+		t.reported = true
+	}
+	if usage.OutputTokens > t.maxSingleOutput {
+		t.maxSingleOutput = usage.OutputTokens
+	}
+	t.mu.Unlock()
+}
+
+func (t *taskUsageTracker) snapshot() (maxSingleOutput int64, reported bool) {
+	if t == nil {
+		return 0, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.maxSingleOutput, t.reported
 }

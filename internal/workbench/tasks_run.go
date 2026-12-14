@@ -161,11 +161,26 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			}
 			ctx = withExecutorContext(ctx, bridge, projectID, task.TaskID, role, sb)
 		}
+		var usageTracker *taskUsageTracker
+		ctx, usageTracker = withTaskUsageTracker(ctx)
 		worker.taskID, worker.stop = task.TaskID, stop
 		currentTask, currentStop, hasCurrentTask = task, stop, true
 		workers.mu.Unlock()
 
 		result, err := s.generateTaskResult(ctx, model, projectID, task)
+		if err == nil && task.workflowRunID != "" && !result.pause.ShouldPause {
+			if maxOut, reported := usageTracker.snapshot(); reported && maxOut > 0 {
+				if proj, pErr := s.getProject(ctx, projectID); pErr == nil && proj.MaxOutputTokens > 0 && maxOut >= int64(proj.MaxOutputTokens) {
+					result.pause = SmartPauseDecision{
+						ShouldPause: true,
+						ReasonCode:  "SMART_PAUSE_BUDGET_CAP",
+						Message:     fmt.Sprintf("SmartPause 熔断：单次模型输出达到项目设定的单次上限（本次输出 %d / 上限 %d Output Tokens），已在后继模型步骤前暂停。", maxOut, proj.MaxOutputTokens),
+						Observed:    maxOut,
+						Threshold:   int64(proj.MaxOutputTokens),
+					}
+				}
+			}
+		}
 		status, message := planOutcome(ctx.Err(), err, task.TaskID)
 		if status == taskInterrupted && task.Kind == experimentComparisonTask {
 			message = "服务关闭中断了指标对比。可按原数据继续。"
@@ -209,6 +224,16 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			var invalid workflowOutputError
 			if errors.As(err, &invalid) {
 				message = invalid.Error() + "可以继续重试此步骤。"
+			}
+			var gateExhausted *executor.GateRepairExhaustedError
+			if ctx.Err() == nil && errors.As(err, &gateExhausted) {
+				result.pause = SmartPauseDecision{
+					ShouldPause: true,
+					ReasonCode:  "SMART_PAUSE_REPAIR_FAILED",
+					Message:     fmt.Sprintf("SmartPause 熔断：单步门禁热修已连续 %d 次未通过（上限 %d 次），已在原步骤暂停并保留最后一轮诊断待人工介入。", gateExhausted.Repairs, gateExhausted.MaxRepair),
+					Observed:    int64(gateExhausted.Repairs),
+					Threshold:   int64(gateExhausted.MaxRepair),
+				}
 			}
 		}
 		if task.reviewVersionID != "" && status == taskFailed {
@@ -306,6 +331,7 @@ type taskResult struct {
 	topicData          string
 	reviewStopReason   string
 	modelBudgetBlocked bool
+	pause              SmartPauseDecision
 }
 
 func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client, projectID string, task Task) (taskResult, error) {

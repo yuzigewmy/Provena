@@ -500,10 +500,20 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 	}
 	if task.workflowRunID != "" {
 		workflowStatus := status
+		pauseDecision := result.pause
 		if status == taskInterrupted && result.modelBudgetBlocked {
 			workflowStatus = workflowPaused
+			if pauseDecision.ReasonCode == "" {
+				pauseDecision = SmartPauseDecision{
+					ShouldPause: true,
+					ReasonCode:  "MODEL_RUN_BUDGET_EXCEEDED",
+					Message:     "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤",
+				}
+			}
+		} else if status == taskFailed && pauseDecision.ShouldPause {
+			workflowStatus = workflowPaused
 		}
-		if err := s.finishWorkflowStep(ctx, tx, projectID, task, workflowStatus); err != nil {
+		if err := s.finishWorkflowStep(ctx, tx, projectID, task, workflowStatus, pauseDecision); err != nil {
 			return err
 		}
 	}
@@ -542,6 +552,15 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 		}
 		if result.reviewStopReason != "" {
 			payload["stopReason"] = result.reviewStopReason
+		}
+		if result.pause.ReasonCode != "" {
+			payload["reason"] = result.pause.ReasonCode
+			if result.pause.Observed > 0 {
+				payload["observed"] = result.pause.Observed
+			}
+			if result.pause.Threshold > 0 {
+				payload["threshold"] = result.pause.Threshold
+			}
 		}
 		if err := appendProjectEvent(ctx, tx, projectID, projectEventReviewUpdated, task.TaskID,
 			fmt.Sprintf("多轮审稿状态更新为 %s", status), payload); err != nil {

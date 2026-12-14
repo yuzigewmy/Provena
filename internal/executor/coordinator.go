@@ -177,6 +177,11 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 
 	var finalRes ExecResult
 	for attempt := 0; attempt <= maxRepairs; attempt++ {
+		if proxyBaseURL == "" && cfg.OnDispatch != nil {
+			if dErr := cfg.OnDispatch(ctx); dErr != nil {
+				return finalRes, dErr
+			}
+		}
 		res, runErr := c.invokeCLI(ctx, cfg.Engine, currentSpec, staged.WorkDir, projEnv, onEvent)
 		res.RunDir = staged.RunDir
 		res.ProfileID = cfg.ProfileID
@@ -216,6 +221,14 @@ func (c *Coordinator) RunWithGate(ctx context.Context, spec TaskSpec, onEvent fu
 		}
 		finalRes = res
 		if attempt >= maxRepairs || strings.TrimSpace(repairPrompt) == "" || res.SessionID == "" {
+			if attempt >= maxRepairs && strings.TrimSpace(repairPrompt) != "" && res.SessionID != "" {
+				finalRes.RepairExhausted = true
+				return finalRes, &GateRepairExhaustedError{
+					Repairs:   attempt,
+					MaxRepair: maxRepairs,
+					Cause:     gateErr,
+				}
+			}
 			return finalRes, gateErr
 		}
 

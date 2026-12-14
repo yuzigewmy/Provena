@@ -523,14 +523,17 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 			if req.ThroughStep != "" {
 				return WorkflowRun{}, false, errWorkflowRange
 			}
-			if current.Status == taskFailed {
-				var failedCount int
-				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks
-					WHERE workflow_run_id = ? AND workflow_step = ? AND workflow_superseded = 0 AND status = 'FAILED'`,
-					current.RunID, current.step).Scan(&failedCount); err != nil {
+			if current.Status == taskFailed || current.Status == workflowPaused {
+				var failedCount, succeededCount int
+				if err := tx.QueryRowContext(ctx, `SELECT
+					COUNT(CASE WHEN status = 'FAILED' THEN 1 END),
+					COUNT(CASE WHEN status = 'SUCCEEDED' THEN 1 END)
+					FROM tasks
+					WHERE workflow_run_id = ? AND workflow_step = ? AND workflow_superseded = 0`,
+					current.RunID, current.step).Scan(&failedCount, &succeededCount); err != nil {
 					return WorkflowRun{}, false, err
 				}
-				if failedCount > current.MaxStepRetries {
+				if succeededCount == 0 && failedCount > current.MaxStepRetries {
 					return WorkflowRun{}, false, errWorkflowRetryBudget
 				}
 			}
@@ -731,22 +734,26 @@ func enqueueWorkflowStep(ctx context.Context, tx *sql.Tx, projectID, runID strin
 	return err
 }
 
-func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string) error {
+func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string, pause SmartPauseDecision) error {
 	hitlMode, err := projectHITLModeInTx(ctx, tx, projectID)
 	if err != nil {
 		return err
 	}
 	stepStatus := status
-	// The task records interruption, while the run pauses at the same step.
-	pausedByBudget := status == workflowPaused
-	if pausedByBudget {
-		stepStatus = taskInterrupted
+	// Budget block interrupts the task before dispatch; repair exhaustion records FAILED on the task while pausing the run at the same step.
+	pausedByBudget := status == workflowPaused && (pause.ReasonCode == "" || pause.ReasonCode == "MODEL_RUN_BUDGET_EXCEEDED")
+	if status == workflowPaused {
+		if pause.ReasonCode == "SMART_PAUSE_REPAIR_FAILED" {
+			stepStatus = taskFailed
+		} else {
+			stepStatus = taskInterrupted
+		}
 	}
 	completedStep := task.workflowStep
 	step := task.workflowStep
 	var stages []workflowStage
-	checkpointReason := ""
-	if pausedByBudget {
+	checkpointReason := pause.ReasonCode
+	if pausedByBudget && checkpointReason == "" {
 		checkpointReason = "MODEL_RUN_BUDGET_EXCEEDED"
 	}
 	if status == taskSucceeded {
@@ -779,7 +786,25 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 		if nextStep >= len(stages) {
 			status = workflowDone
 			step = len(stages) - 1
+			pause = SmartPauseDecision{}
 		} else {
+			ledger, ledgerErr := s.readProjectClaimLedger(ctx, tx, projectID)
+			if ledgerErr != nil {
+				return ledgerErr
+			}
+			var riskPause SmartPauseDecision
+			switch {
+			case ledger != nil && ledger.Refuted > 0:
+				riskPause = SmartPauseDecision{
+					ShouldPause: true,
+					ReasonCode:  "SMART_PAUSE_CLAIM_REFUTED",
+					Message:     fmt.Sprintf("SmartPause 熔断：主张-证据账本（%s）检测到 %d 条核心主张被证伪（refuted），已保留当前步骤成果并在下一步前暂停；请前往文本工作区打开 %s 调整主张或研究分支后继续。", ledger.Path, ledger.Refuted, ledger.Path),
+					Observed:    int64(ledger.Refuted),
+					Threshold:   1,
+				}
+			case pause.ShouldPause && (pause.ReasonCode != "SMART_PAUSE_BUDGET_CAP" || stages[nextStep].prompt != ""):
+				riskPause = pause
+			}
 			switch {
 			case requiresTopicChoice:
 				status = workflowWaitingTopic
@@ -787,6 +812,10 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 			case end >= 0 && nextStep > end:
 				status = workflowRangeCompleted
 				checkpointReason = "RANGE_COMPLETED"
+			case riskPause.ShouldPause:
+				status = workflowPaused
+				pause = riskPause
+				checkpointReason = riskPause.ReasonCode
 			case hitlMode == hitlStepByStep:
 				status = workflowWaiting
 				checkpointReason = "STEP_BY_STEP_REVIEW"
@@ -807,6 +836,15 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 			status = workflowPaused
 			pausedByBudget = true
 			checkpointReason = "MODEL_RUN_BUDGET_EXCEEDED"
+			var used, maxRuns int64
+			_ = tx.QueryRowContext(ctx, `SELECT model_runs_used, max_model_runs FROM projects WHERE project_id = ?`, projectID).Scan(&used, &maxRuns)
+			pause = SmartPauseDecision{
+				ShouldPause: true,
+				ReasonCode:  "MODEL_RUN_BUDGET_EXCEEDED",
+				Message:     "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤",
+				Observed:    used,
+				Threshold:   maxRuns,
+			}
 		} else if err != nil {
 			return err
 		}
@@ -856,8 +894,16 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 			"nextStepKey": nextStepKey,
 			"reason":      checkpointReason,
 		}
+		if pause.Observed > 0 {
+			checkpointPayload["observed"] = pause.Observed
+		}
+		if pause.Threshold > 0 {
+			checkpointPayload["threshold"] = pause.Threshold
+		}
 		checkpointSummary := fmt.Sprintf("工作流到达检查点或暂停（%s）", finalRunStatus)
 		switch {
+		case pause.Message != "" && finalRunStatus == workflowPaused:
+			checkpointSummary = pause.Message
 		case pausedByBudget:
 			checkpointPayload["reason"] = "MODEL_RUN_BUDGET_EXCEEDED"
 			checkpointSummary = "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤"
