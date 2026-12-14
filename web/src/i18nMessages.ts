@@ -647,3 +647,27 @@ export const enTemplateScenarioHints: Partial<Record<TemplateId, string>> = {
   automatic_review: 'Import draft · Multi-round review',
   engineering_project: 'HTML/CSS/JS · SHA-256 preview',
 }
+
+export const enTemplateDeliverables: Record<TemplateId, readonly string[]> = {
+  freeform: ['Conversation history', 'Approved research plans'],
+  topic: ['Verified source list', 'Brainstorm & shortlist report', 'Research contract'],
+  proposal: ['Proposal outline', 'Proposal report', 'Defense materials', 'Deliverable verification report'],
+  literature_review: ['Verified source list', 'Theme & evidence map', 'Literature review manuscript'],
+  paper: ['Paper outline', 'Paper manuscript', 'Structure verification report'],
+  experiment: ['Research scope', 'Experiment plan', 'Optional acceptance checklist'],
+  automatic_review: ['Per-round scores & comments', 'Revised drafts per round', 'Multi-round review report'],
+  course_paper: ['Writing plan', 'Section drafts & compiled manuscript', 'Deliverable check report', 'Editable Word (.docx when enabled)'],
+  course_report: ['Material audit list', 'Writing plan', 'Section drafts & compiled report', 'Deliverable check report', 'Editable Word (.docx when enabled)'],
+  software_registration: ['Material source manifest', 'User manual draft', 'Program listing TXT', 'Application checklist TXT', 'Program & manual PDF (when fonts configured)', 'Editable Word (.docx when enabled)'],
+  patent_disclosure: ['Technical material manifest', 'Solution outline', 'Patent disclosure draft', 'System block & process flowchart SVGs', 'Disclosure verification checklist', 'Editable Word (.docx when enabled)'],
+  interactive_survey: ['Shareable questionnaire link', 'Responses CSV', 'Survey analytics report'],
+  engineering_project: ['Versioned workspace files', 'Version-pinned sandboxed HTML preview'],
+  full_research: ['Research boundary', 'Literature & candidate analysis', 'Topic & research contract', 'Experiment & validation plan', 'Paper manuscript', 'Deliverable check report'],
+  chinese_paper: ['Scope & genre specification', 'Chinese paper outline', 'Chinese paper manuscript', 'Structure check report'],
+  humanities_paper: ['Topic & literature context', 'Argumentation outline', 'Humanities manuscript', 'Citation & structure check report'],
+  thesis: ['Degree spec & framework', 'Table of contents & literature plan', 'Main thesis chapters', 'Abstract & deliverable check report'],
+  existing_materials: ['Material inventory & gap analysis', 'Compilation plan', 'Integrated manuscript', 'Deliverable check report'],
+  market_research: ['Survey goals & sampling plan', 'Questionnaire & coding design', 'Data cleaning & statistical analysis', 'Market research report & appendix'],
+  math_modeling: ['Problem & data analysis', 'Problem decomposition & assumptions', 'Model building & solver validation', 'Contest paper & abstract check'],
+  big_data_contest: ['Task & exploratory data analysis', 'Feature engineering & baseline plan', 'Model iteration & ablation study', 'Contest report & code check'],
+}

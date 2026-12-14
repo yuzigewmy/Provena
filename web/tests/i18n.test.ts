@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   enMessages,
+  enTemplateDeliverables,
   enTemplateLabels,
   enTemplateScenarioHints,
   enTemplateSummaries,
@@ -64,6 +65,12 @@ test('all 21 templates have English labels, summaries, and localized scenario hi
     assert.ok(summary && summary.trim().length > 0, `missing enTemplateSummaries[${id}]`)
     assert.equal(cjkPattern.test(label), false, `CJK found in enTemplateLabels[${id}]: ${label}`)
     assert.equal(cjkPattern.test(summary), false, `CJK found in enTemplateSummaries[${id}]: ${summary}`)
+    const deliverables = enTemplateDeliverables[id]
+    assert.ok(Array.isArray(deliverables) && deliverables.length > 0, `missing enTemplateDeliverables[${id}]`)
+    for (const item of deliverables) {
+      assert.ok(item.trim().length > 0)
+      assert.equal(cjkPattern.test(item), false, `CJK found in enTemplateDeliverables[${id}]: ${item}`)
+    }
   }
 
   const zhHintKeys = Object.keys(zhTemplateScenarioHints).sort()

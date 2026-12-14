@@ -189,7 +189,7 @@
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
 }
-@media (min-width: 64rem) {
+@media (min-width: 48rem) {
   .workspace-editor-surface[data-layout='split'] {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -197,7 +197,7 @@
     border-inline-start: 1px solid var(--line);
   }
 }
-@media (max-width: 63.9375rem) {
+@media (max-width: 47.9375rem) {
   .workspace-editor-surface[data-layout='split'] > .workspace-live-preview-col {
     border-block-start: 1px solid var(--line);
   }

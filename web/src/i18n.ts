@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import {
   enMessages,
+  enTemplateDeliverables,
   enTemplateLabels,
   enTemplateScenarioHints,
   enTemplateSummaries,
@@ -115,6 +116,15 @@ export function templateSummary(locale: WorkbenchLanguage, templateId: TemplateI
 
 export function templateScenarioHint(locale: WorkbenchLanguage, templateId: TemplateId): string | undefined {
   return locale === 'en' ? enTemplateScenarioHints[templateId] : zhTemplateScenarioHints[templateId]
+}
+
+export function templateDeliverables(
+  locale: WorkbenchLanguage,
+  templateId: TemplateId,
+  fallback: readonly string[],
+): readonly string[] {
+  if (locale === 'en') return enTemplateDeliverables[templateId] ?? fallback
+  return fallback
 }
 
 export function startModeLabel(locale: WorkbenchLanguage, mode: ProjectStartMode): string {

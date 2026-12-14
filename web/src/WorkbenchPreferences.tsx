@@ -34,7 +34,7 @@ function rememberPreference(key: string, value: string) {
   }
 }
 
-const narrowSidebarQuery = '(max-width: 56rem)'
+export const narrowSidebarQuery = '(max-width: 48rem)'
 
 export function useWorkbenchPreferences() {
   const [theme, setTheme] = useState<Theme>(() => {

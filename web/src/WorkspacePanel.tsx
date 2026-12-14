@@ -1142,7 +1142,12 @@ function ProjectWorkspace({
           />
           {isMarkdown && (editorLayout === 'split' || editorLayout === 'preview') && (
             <div className="workspace-live-preview-col">
-              <MarkdownPreview key={`${document.versionId}:${dirty ? 'draft' : 'saved'}`} projectId={projectId} file={dirty ? { ...document, content: draft } : document} />
+              <MarkdownPreview
+                inline
+                key={`${document.versionId}:${dirty ? 'draft' : 'saved'}`}
+                projectId={projectId}
+                file={dirty ? { ...document, content: draft } : document}
+              />
             </div>
           )}
         </div>

@@ -23,7 +23,7 @@ import type { TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
 import { WorkbenchAssistant } from './WorkbenchAssistant'
 import type { AssistantQuickTarget } from './WorkbenchAssistant'
-import { useWorkbenchPreferences, WorkbenchPreferences } from './WorkbenchPreferences'
+import { narrowSidebarQuery, useWorkbenchPreferences, WorkbenchPreferences } from './WorkbenchPreferences'
 import { LocaleProvider, t } from './i18n'
 
 const ProjectDetails = lazy(() => import('./ProjectDetails').then((m) => ({ default: m.ProjectDetails })))
@@ -209,7 +209,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   }, [selection, systemSection])
 
   function closeSidebarOnNarrow() {
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 56rem)').matches && !preferences.sidebarHidden) {
+    if (typeof window !== 'undefined' && window.matchMedia(narrowSidebarQuery).matches && !preferences.sidebarHidden) {
       preferences.closeSidebarTransient()
     }
   }
@@ -399,12 +399,13 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
             </button>
           </nav>
         </aside>
-        <div
-          className="sidebar-backdrop"
-          hidden={preferences.sidebarHidden}
-          onClick={preferences.toggleSidebar}
-          aria-hidden="true"
-        />
+        {!preferences.sidebarHidden && (
+          <div
+            className="sidebar-backdrop"
+            onClick={preferences.toggleSidebar}
+            aria-hidden="true"
+          />
+        )}
 
         {/* Main Right Column: Topbar + Stage */}
         <div className="app-main-col">

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   t,
+  templateDeliverables,
   templateLabel,
   templateScenarioHint,
   templateSummary,
@@ -200,9 +201,10 @@ function TemplateSpecification({
   const localizedSummary = templateSummary(locale, template.id, summary)
   const editableReview = template.id === 'automatic_review' && !!reviewDraft && !!onReviewDraftChange
   const settings = defaultSettings(template.defaults, locale)
+  const localizedDeliverables = templateDeliverables(locale, template.id, deliverables)
   const deliverySep = locale === 'en' ? ', ' : '、'
-  const delivery = deliverables.length > 0 && (
-    <p className="workflow-note">{t(locale, 'picker.deliverables')} · <bdi>{deliverables.join(deliverySep)}</bdi></p>
+  const delivery = localizedDeliverables.length > 0 && (
+    <p className="workflow-note">{t(locale, 'picker.deliverables')} · <bdi>{localizedDeliverables.join(deliverySep)}</bdi></p>
   )
   const invalidRounds = editableReview && !integerInRange(Number(reviewDraft.maxRounds), 1, 10)
   const invalidScore = editableReview && !integerInRange(Number(reviewDraft.targetScore), 5, 10)

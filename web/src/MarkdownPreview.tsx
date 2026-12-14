@@ -15,8 +15,17 @@ function downloadSource({ content, path }: Document) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-export function MarkdownPreview({ file, projectId }: { file: Document; projectId?: string }) {
+export function MarkdownPreview({ file, projectId, inline = false }: { file: Document; projectId?: string; inline?: boolean }) {
   const [open, setOpen] = useState(false)
+  if (inline) {
+    return (
+      <div className="markdown-preview markdown-preview-inline">
+        <Suspense fallback={<p className="workspace-note" role="status">正在加载 Markdown 预览…</p>}>
+          <PreviewContent content={file.content} projectId={projectId} />
+        </Suspense>
+      </div>
+    )
+  }
   return <details className="markdown-preview" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>预览已保存的 Markdown</summary>
     {open && <div className="markdown-preview-body">
