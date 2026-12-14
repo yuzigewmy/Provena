@@ -296,6 +296,7 @@ interface MaterialPanelProps {
   projectId: string
   onReference?: (material: Material) => void
   onPdfQuote?: (material: Material, page: number, text: string, renderedPdfSha256?: string) => void
+  onPdfMethodScope?: (material: Material, page: number, text: string) => void
   onWordQuote?: (material: Material, text: string) => void
   references?: readonly TurnReference[]
   allowSoftwareFolder?: boolean
@@ -306,7 +307,7 @@ function matchesMaterialQuery(name: string, q: string) {
   return q === '' || name.includes(q)
 }
 
-export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote, references = [],
+export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodScope, onWordQuote, references = [],
   allowSoftwareFolder, bundleSelection }: MaterialPanelProps) {
   const locale = useLocale()
   const headingId = useId()
@@ -667,7 +668,8 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onWordQuote,
               {canPreview && <div className="material-preview" id={previewRegion} hidden={!isOpen}>
                 {isOpen && (isPdf ? (
                   <PdfPreview url={downloadPath} quoteBlocked={atLimit}
-                    onQuote={onPdfQuote && ((page, text) => onPdfQuote(material, page, text))} />
+                    onQuote={onPdfQuote && ((page, text) => onPdfQuote(material, page, text))}
+                    onExtractMethodScope={onPdfMethodScope && ((page, text) => onPdfMethodScope(material, page, text))} />
                 ) : canViewImage ? <MaterialImagePreview key={material.materialId} name={material.name}
                   url={materialImagePreviewPath(projectId, material.materialId)} />
                   : <MaterialPreviewContent material={material} projectId={projectId} quoteBlocked={atLimit}

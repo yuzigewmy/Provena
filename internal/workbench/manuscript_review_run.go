@@ -151,7 +151,7 @@ func (s *Store) generateManuscriptReview(ctx context.Context, model *inference.C
 	}
 	// FAROS Feedback Compiler: compile findings into strongly-typed RevisionTickets (§5.6).
 	if len(review.Findings) > 0 {
-		tickets := compileRevisionTickets(review.Findings)
+		tickets := compileRevisionTicketsForRun(task.TaskID, review.Findings)
 		_ = s.saveRevisionTickets(ctx, projectID, task.TaskID, tickets)
 	}
 	for _, finding := range review.Findings {

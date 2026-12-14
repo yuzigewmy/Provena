@@ -4,10 +4,11 @@ import { isFileRecord } from './workspace'
 import type { FileRecord } from './workspace'
 import { saveComparisonReport } from './tasks'
 
-export function ExperimentReportHandoff({ projectId, taskId, onSaved, remoteDigest }: {
+export function ExperimentReportHandoff({ projectId, taskId, onSaved, onLinkToManuscript, remoteDigest }: {
   projectId: string
   taskId: string
   onSaved: (path: string) => void
+  onLinkToManuscript?: (taskId: string) => void
   remoteDigest?: string
 }) {
   const active = useRef<AbortController | null>(null)
@@ -44,6 +45,11 @@ export function ExperimentReportHandoff({ projectId, taskId, onSaved, remoteDige
     <button className="button outline" type="button" aria-disabled={saving || saved} onClick={() => void save()}>
       {saved ? '报告已保存' : saving ? '正在保存报告…' : '保存报告到工作区'}
     </button>
+    {onLinkToManuscript && (
+      <button className="button outline" type="button" onClick={() => onLinkToManuscript(taskId)}>
+        关联到原句 →
+      </button>
+    )}
     {saved && <a className="button outline" href="#project-workspace">前往文本工作区</a>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </>

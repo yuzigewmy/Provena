@@ -154,6 +154,15 @@ type OutputContract struct {
 // RevisionTicket is a FAROS-style typed revision ticket compiled from blind review findings.
 type RevisionTicket struct {
 	TicketID         string `json:"ticketId"`
+	ReviewID         string `json:"reviewId,omitempty"`
+	ReviewRunID      string `json:"reviewRunId,omitempty"`
+	ReviewKind       string `json:"reviewKind,omitempty"`
+	RoundNumber      int    `json:"roundNumber,omitempty"`
+	SourceVersionID  string `json:"sourceVersionId,omitempty"`
+	SourcePath       string `json:"sourcePath,omitempty"`
+	StartByte        *int   `json:"startByte,omitempty"`
+	EndByte          *int   `json:"endByte,omitempty"`
+	TargetStatus     string `json:"targetStatus,omitempty"`
 	FindingNumber    int    `json:"findingNumber"`
 	Category         string `json:"category"` // "prose_only" | "rerun_experiment" | "update_contract_ledger"
 	LineStart        int    `json:"lineStart"`

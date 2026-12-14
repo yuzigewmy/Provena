@@ -102,7 +102,7 @@ function mergeTasks(current: Task[], incoming: Task[]) {
   )
 }
 
-function TaskCard({ projectId, task, statusId, modelConfigured, pending, onAction, showSourceLink, refreshVersion, onReviewAppliedFile, onReportSaved }: {
+function TaskCard({ projectId, task, statusId, modelConfigured, pending, onAction, showSourceLink, refreshVersion, onReviewAppliedFile, onReportSaved, onLinkToManuscript }: {
   projectId: string
   task: Task
   statusId: string
@@ -113,6 +113,7 @@ function TaskCard({ projectId, task, statusId, modelConfigured, pending, onActio
   refreshVersion: number
   onReviewAppliedFile?: (file: FileRecord) => void
   onReportSaved?: (path: string) => void
+  onLinkToManuscript?: (taskId: string) => void
 }) {
   const [edit, setEdit] = useState<InstructionDraft>()
   const [editError, setEditError] = useState<{ message: string; invalid?: boolean }>()
@@ -306,7 +307,8 @@ function TaskCard({ projectId, task, statusId, modelConfigured, pending, onActio
           </a>
         </>}
         {isExperimentComparison && onReportSaved &&
-          <ExperimentReportHandoff projectId={projectId} taskId={task.taskId} onSaved={onReportSaved} />}
+          <ExperimentReportHandoff projectId={projectId} taskId={task.taskId} onSaved={onReportSaved}
+            onLinkToManuscript={onLinkToManuscript} />}
       </div>}
       {isExperimentComparison && task.status === 'SUCCEEDED' && <>
         {currentInputs[0] && <ExperimentEvidence projectId={projectId} taskId={task.taskId} input={currentInputs[0]} />}
@@ -327,7 +329,9 @@ export function TaskPanel({
   taskLink,
   sync,
   onReportSaved,
+  onLinkResultToManuscript,
   defaultProposalKind,
+  prefillProposal,
   comparisonReviewTarget,
   onReturnToEvidenceReview,
   onDismissComparisonTarget,
@@ -339,7 +343,9 @@ export function TaskPanel({
   taskLink?: TaskLink
   sync?: TaskPanelSync
   onReportSaved?: (path: string) => void
+  onLinkResultToManuscript?: (taskId: string) => void
   defaultProposalKind?: ProposalInput['kind']
+  prefillProposal?: { instruction: string; kind?: ProposalInput['kind']; seq: number }
   comparisonReviewTarget?: ComparisonReviewTarget
   onReturnToEvidenceReview?: (target: ComparisonReviewTarget) => void
   onDismissComparisonTarget?: () => void
@@ -458,6 +464,19 @@ export function TaskPanel({
       controller.abort()
     }
   }, [hasActiveTasks, projectId, sourceTurnId])
+
+  const appliedProposalPrefillSeq = useRef(0)
+  useEffect(() => {
+    if (!prefillProposal || sourceTurnId || prefillProposal.seq === appliedProposalPrefillSeq.current) return
+    appliedProposalPrefillSeq.current = prefillProposal.seq
+    const text = prefillProposal.instruction.trim()
+    if (!text || instructionError(text)) return
+    setActionError('')
+    setInputError('')
+    if (prefillProposal.kind !== undefined) setProposalKind(prefillProposal.kind)
+    setDraft(text)
+    window.requestAnimationFrame(() => instructionField.current?.focus())
+  }, [prefillProposal, sourceTurnId])
 
   useEffect(() => {
     if (!comparisonReviewTarget || sourceTurnId) return
@@ -720,7 +739,8 @@ export function TaskPanel({
         {tasks.map((task) => <TaskCard key={task.taskId} task={task} projectId={projectId}
           statusId={`${panelId}-${task.taskId}`} modelConfigured={configured === true} pending={pending}
           onAction={mutate} showSourceLink={!sourceTurnId} refreshVersion={reload}
-          onReviewAppliedFile={sync?.onReviewAppliedFile} onReportSaved={onReportSaved} />)}
+          onReviewAppliedFile={sync?.onReviewAppliedFile} onReportSaved={onReportSaved}
+          onLinkToManuscript={onLinkResultToManuscript} />)}
       </ol>}
       {!loading && !queueError && tasks.length === 0 && <p className="task-note">提交提议后，可在此查看任务进度并下载计划。</p>}
       {proposedTaskId && <details>

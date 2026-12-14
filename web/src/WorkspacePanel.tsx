@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ChangeEvent, ComponentProps, FormEvent } from 'react'
 import { EditHistoryPanel } from './EditHistoryPanel'
+import type { ResearchContext } from './executorApi'
 import { t, useLocale } from './i18n'
 import type { ComparisonReviewTarget } from './EvidenceReview'
 import { LatexExportPanel } from './LatexExportPanel'
@@ -361,6 +362,12 @@ export interface WorkspaceReviewTarget {
   path?: string
   sourceLinkId?: string
   line?: number
+  startByte?: number
+  endByte?: number
+  finding?: { reviewId: string; number: number }
+  editInstruction?: string
+  openReviewOnly?: boolean
+  fallbackToFirstMarkdown?: boolean
   seq: number
 }
 
@@ -392,6 +399,7 @@ type WorkspaceProps = {
   focusSourceLinkId?: string
   reviewTarget?: WorkspaceReviewTarget
   onRequestComparisonRerun?: (target: ComparisonReviewTarget) => void
+  onOpenResearchContext?: (ctx: ResearchContext) => void
 }
 
 export function WorkspacePanel(props: WorkspaceProps) {
@@ -413,6 +421,7 @@ function ProjectWorkspace({
   focusSourceLinkId,
   reviewTarget,
   onRequestComparisonRerun,
+  onOpenResearchContext,
 }: WorkspaceProps) {
   const availableTemplates: ReadonlyArray<ResearchDocumentTemplate> = isEngineering
     ? [...engineeringDocumentTemplates, ...researchDocumentTemplates]
@@ -441,6 +450,8 @@ function ProjectWorkspace({
   const [conflict, setConflict] = useState(false)
   const [editorFontSize, setEditorFontSize] = useState<EditorFontSize>(storedEditorFontSize)
   const [jumpedLine, setJumpedLine] = useState<number>()
+  const [editPrefill, setEditPrefill] = useState<{ text: string; seq: number }>()
+  const [reviewNotice, setReviewNotice] = useState('')
   const operation = useRef<AbortController | null>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
   const searchField = useRef<HTMLInputElement>(null)
@@ -495,6 +506,31 @@ function ProjectWorkspace({
     setConflict(false)
     setJumpedLine(undefined)
     saveLastEditPosition(projectId, { path: next.path, versionId: next.versionId })
+    setReviewNotice('')
+  }
+
+  function selectByteRange(content: string, startByte: number, endByte: number) {
+    const control = editor.current
+    if (!control || startByte < 0 || endByte <= startByte) return false
+    const bytes = encoder.encode(content)
+    if (endByte > bytes.length) return false
+    const decoder = new TextDecoder()
+    const prefix = decoder.decode(bytes.slice(0, startByte))
+    const selected = decoder.decode(bytes.slice(startByte, endByte))
+    if (!content.startsWith(prefix + selected)) return false
+    const charStart = prefix.length
+    const charEnd = charStart + selected.length
+    const lineNum = prefix.split('\n').length
+    control.focus()
+    control.setSelectionRange(charStart, charEnd)
+    const totalLines = content.split('\n').length
+    const ratio = totalLines > 1 ? (lineNum - 1) / (totalLines - 1) : 0
+    control.scrollTop = Math.max(0, Math.round(ratio * Math.max(0, control.scrollHeight - control.clientHeight)))
+    control.scrollIntoView({ block: 'nearest' })
+    setJumpedLine(lineNum)
+    setSelection({ startByte, endByte, text: selected })
+    saveLastEditPosition(projectId, { path: document?.path ?? '', versionId: document?.versionId ?? '', line: lineNum })
+    return true
   }
 
   function changeEditorFontSize(next: EditorFontSize) {
@@ -620,6 +656,27 @@ function ProjectWorkspace({
     setDestination(undefined)
     try {
       const signal = requestSignal(controller, 15_000)
+      if (!target.versionId) {
+        let targetPath = target.path
+        if (!targetPath && target.fallbackToFirstMarkdown) {
+          const filePage = await listFiles(projectId, signal, undefined, 'markdown')
+          targetPath = filePage.items[0]?.path
+        }
+        if (targetPath) {
+          try {
+            const latestDoc = await readText(projectId, targetPath, signal)
+            if (controller.signal.aborted) return
+            loadDocument(latestDoc)
+          } catch {
+            if (!controller.signal.aborted) {
+              setReviewNotice(`尚未创建 ${targetPath}，您可点击「新建文件」选择对应模板初始化。`)
+            }
+          }
+        } else if (target.openReviewOnly) {
+          setReviewNotice('该工单缺少唯一版本定位，请在下方「评审与多轮审稿」或「版本历史」中人工核对原评审记录。')
+        }
+        return
+      }
       const targetDoc = await readVersion(projectId, target.versionId, signal)
       signal.throwIfAborted()
       const latestDoc = await readText(projectId, targetDoc.path, signal)
@@ -629,17 +686,23 @@ function ProjectWorkspace({
         // Target is an older historical version: open VersionHistory strictly read-only without guessing shifted line numbers.
         setHistory(true)
         setHistoryVersion(targetDoc.versionId)
-        setHistoryFinding(undefined)
+        setHistoryFinding(target.finding)
+        setReviewNotice('此引用/工单对应旧版稿件，已只读展开对应历史版本；如需修改当前新版正文，请在编辑器中重新选中目标句子。')
       } else {
         setHistory(false)
         setHistoryVersion(undefined)
         setHistoryFinding(undefined)
-        if (target.line && target.line >= 1) {
-          const lineToJump = target.line
-          window.requestAnimationFrame(() => {
-            jumpToLine(lineToJump)
-          })
+        if (target.editInstruction) {
+          setEditPrefill((prev) => ({ text: target.editInstruction!, seq: (prev?.seq ?? 0) + 1 }))
         }
+        window.requestAnimationFrame(() => {
+          if (target.startByte !== undefined && target.endByte !== undefined && target.endByte > target.startByte) {
+            if (selectByteRange(latestDoc.content, target.startByte, target.endByte)) return
+          }
+          if (target.line && target.line >= 1) {
+            jumpToLine(target.line)
+          }
+        })
       }
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -900,6 +963,7 @@ function ProjectWorkspace({
       {dirty ? '文件已有更新，本地草稿仍保留。可先复制草稿，再重新加载。' : '文件已有更新，请重新加载后继续。'}
     </p>}
     {busy && <p className="workspace-note" role="status">{progress[busy]}</p>}
+    {reviewNotice && <p className="workspace-note" role="status">{reviewNotice}</p>}
     {document && <div className="workspace-editor">
       <div className="workspace-editor-card">
         <div className="workspace-editor-header">
@@ -945,6 +1009,32 @@ function ProjectWorkspace({
               aria-disabled={alreadyQuoted || undefined} disabled={locked || !selectedQuote || quoteLimitReached} onClick={() => {
                 if (!locked && selectedQuote && !alreadyQuoted && !quoteLimitReached) onManuscriptSelection(selectedQuote)
               }}>引用稿件选区</button>}
+            {isMarkdown && onOpenResearchContext && (
+              <button
+                className="button outline"
+                type="button"
+                disabled={locked || !selectedQuote || quoteLimitReached}
+                onClick={() => {
+                  if (locked || !selectedQuote || quoteLimitReached) return
+                  if (!alreadyQuoted) onManuscriptSelection(selectedQuote)
+                  onOpenResearchContext({
+                    kind: 'file',
+                    versionId: document.versionId,
+                    path: document.path,
+                    startByte: selectedQuote.startByte,
+                    endByte: selectedQuote.endByte,
+                    promptDraft: '请仅针对我选中的这段稿件原句，核对核心论点、定量证据支撑与适用边界，指出是否存在过度断言或需补充的前提。',
+                  })
+                }}
+              >
+                核对论点与边界
+              </button>
+            )}
+            {isMarkdown && document.content.trim() && (
+              <a className="button outline" href="#manuscript-check-anchor">
+                投稿前检查缺项
+              </a>
+            )}
             {brief && <button className="button outline" type="button" aria-describedby={`${id}-brief-hint`}
               aria-disabled={alreadyQuotedBrief || undefined} disabled={locked || !briefQuote || quoteLimitReached} onClick={() => {
                 if (!locked && briefQuote && !alreadyQuotedBrief && !quoteLimitReached) onManuscriptSelection(briefQuote)
@@ -973,7 +1063,7 @@ function ProjectWorkspace({
           revisionActions={reviewActionsFor(historyVersion ?? document.versionId, document.versionId)} />}
       </div>
       {htmlExtension.test(document.path) && <WorkspaceHTMLPreview key={document.versionId} projectId={projectId} file={document} />}
-      {isMarkdown && <div className="workspace-section-card">
+      {isMarkdown && <div className="workspace-section-card" id="manuscript-evidence-anchor">
         <h5 className="workspace-section-title">预览与证据溯源</h5>
         <MarkdownPreview key={document.versionId} projectId={projectId} file={document} />
         <ManuscriptEvidence projectId={projectId} versionId={document.versionId}
@@ -984,7 +1074,7 @@ function ProjectWorkspace({
           references={pdfReferences} selection={selectedQuote} blockReason={restoreBlocked} />
       </div>}
       {isMarkdown && document.content.trim() && <>
-        <div className="workspace-section-card">
+        <div className="workspace-section-card" id="manuscript-check-anchor">
           <h5 className="workspace-section-title">排版、核对与导出</h5>
           <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
             selection={selectedQuote}
@@ -1003,6 +1093,7 @@ function ProjectWorkspace({
             onSavedTex={(savedPath) => setCreatedPaths((prev) => prev.includes(savedPath) ? prev : [savedPath, ...prev])}
             onJumpToLine={jumpToLine} />
           <SelectionEdit projectId={projectId} versionId={document.versionId} selection={selection}
+            prefillInstruction={editPrefill}
             disabled={locked || dirty || conflict} onApplying={setApplying} onApplied={loadDocument} />
         </div>
         <div className="workspace-section-card">

@@ -97,6 +97,15 @@ func NewHandler(store *Store, webFS fs.FS, config HandlerConfig) http.Handler {
 	if config.ExecutorBridge != nil {
 		store.SetExecutorBridge(config.ExecutorBridge)
 		registerExecutorAPI(mux, store, config.ExecutorBridge)
+	} else {
+		mux.HandleFunc("GET "+projectsPath+"/{id}/revision-tickets", func(w http.ResponseWriter, r *http.Request) {
+			tickets, err := store.listRevisionTickets(r.Context(), r.PathValue("id"), r.URL.Query().Get("reviewRunId"))
+			if err != nil {
+				writeStoreError(w, "list revision tickets", err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": tickets})
+		})
 	}
 	registerModelConnection(mux, config, connectionOptions, flowModels)
 	registerComputeNode(mux, config.ComputeNode)

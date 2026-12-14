@@ -14,6 +14,7 @@ interface SelectionEditProps {
   projectId: string
   versionId: string
   selection?: SelectionEditRange | null
+  prefillInstruction?: { text: string; seq: number }
   disabled: boolean
   onApplying: (pending: boolean) => void
   onApplied: (document: Document) => void
@@ -151,13 +152,19 @@ export function SelectionEdit(props: SelectionEditProps) {
   return <VersionSelectionEdit key={editsPath(projectId, versionId)} {...props} />
 }
 
-function VersionSelectionEdit({ projectId, versionId, selection, disabled, onApplying, onApplied }: SelectionEditProps) {
+function VersionSelectionEdit({ projectId, versionId, selection, prefillInstruction, disabled, onApplying, onApplied }: SelectionEditProps) {
   const route = editsPath(projectId, versionId)
   const id = useId()
   const storageKey = `research.selection-edit:${route}`
   const [editId, setEditId] = useState(() => readSavedEdit(storageKey))
   const [edit, setEdit] = useState<SelectionEditRecord>()
-  const [instruction, setInstruction] = useState('')
+  const [instruction, setInstruction] = useState(() => prefillInstruction?.text ?? '')
+  const appliedPrefillSeq = useRef(prefillInstruction?.seq ?? 0)
+  useEffect(() => {
+    if (!prefillInstruction || prefillInstruction.seq === appliedPrefillSeq.current) return
+    appliedPrefillSeq.current = prefillInstruction.seq
+    setInstruction(prefillInstruction.text)
+  }, [prefillInstruction])
   const [pending, setPending] = useState<'create' | 'apply'>()
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')

@@ -131,9 +131,10 @@ function PdfPage({ pdf, pageNumber, availableWidth, zoom }: {
 type PdfQuoteProps = {
   quoteBlocked?: boolean
   onQuote?: (page: number, text: string) => void
+  onExtractMethodScope?: (page: number, text: string) => void
 }
 
-function PdfDocumentView({ pdf, onQuote, quoteBlocked, initialPage }: PdfQuoteProps & { pdf: PDFDocumentProxy; initialPage: number }) {
+function PdfDocumentView({ pdf, onQuote, onExtractMethodScope, quoteBlocked, initialPage }: PdfQuoteProps & { pdf: PDFDocumentProxy; initialPage: number }) {
   const unavailablePage = initialPage > pdf.numPages
   const viewport = useRef<HTMLDivElement>(null)
   const [pageNumber, setPageNumber] = useState(unavailablePage ? 1 : initialPage)
@@ -141,25 +142,39 @@ function PdfDocumentView({ pdf, onQuote, quoteBlocked, initialPage }: PdfQuotePr
   const [width, setWidth] = useState(0)
   const [quoteMessage, setQuoteMessage] = useState('')
 
-  function quoteSelection() {
-    if (!onQuote || quoteBlocked) return
+  function readCurrentPdfSelection(): string | undefined {
     const layer = viewport.current?.querySelector('.pdf-text-layer')
     const selection = window.getSelection()
     if (!layer || selection?.rangeCount !== 1 || !layer.contains(selection.getRangeAt(0).commonAncestorContainer)) {
       setQuoteMessage('请先选中当前页的文字。')
-      return
+      return undefined
     }
     const text = selection.toString().trim()
     if (!text) {
       setQuoteMessage('请先选中当前页的文字。')
-      return
+      return undefined
     }
     if (new TextEncoder().encode(text).length > pdfQuoteByteLimit) {
       setQuoteMessage('选中文字超过 8 KiB，请缩小范围。')
-      return
+      return undefined
     }
+    return text
+  }
+
+  function quoteSelection() {
+    if (!onQuote || quoteBlocked) return
+    const text = readCurrentPdfSelection()
+    if (!text) return
     onQuote(pageNumber, text)
     setQuoteMessage(`已将第 ${pageNumber} 页的选区加入对话。`)
+  }
+
+  function extractMethodScopeSelection() {
+    if (!onExtractMethodScope || quoteBlocked) return
+    const text = readCurrentPdfSelection()
+    if (!text) return
+    onExtractMethodScope(pageNumber, text)
+    setQuoteMessage(`已将第 ${pageNumber} 页选区预填至对话（提取方法与适用范围，未自动发送）。`)
   }
 
   useEffect(() => {
@@ -213,6 +228,10 @@ function PdfDocumentView({ pdf, onQuote, quoteBlocked, initialPage }: PdfQuotePr
     {onQuote && <div className="pdf-controls">
       <button className="button outline" type="button" disabled={quoteBlocked}
         onMouseDown={(event) => event.preventDefault()} onClick={quoteSelection}>引用所选文字</button>
+      {onExtractMethodScope && (
+        <button className="button outline" type="button" disabled={quoteBlocked}
+          onMouseDown={(event) => event.preventDefault()} onClick={extractMethodScopeSelection}>提取方法与适用范围</button>
+      )}
       <span className="material-note" role="status">
         {quoteBlocked ? '已选满四份资料。' : quoteMessage || '选中当前页文字后可加入对话。'}
       </span>
@@ -223,7 +242,7 @@ function PdfDocumentView({ pdf, onQuote, quoteBlocked, initialPage }: PdfQuotePr
   </div>
 }
 
-export default function PdfMaterialPreview({ url, onQuote, quoteBlocked, initialPage = 1 }: PdfQuoteProps & { url: string; initialPage?: number }) {
+export default function PdfMaterialPreview({ url, onQuote, onExtractMethodScope, quoteBlocked, initialPage = 1 }: PdfQuoteProps & { url: string; initialPage?: number }) {
   const [result, setResult] = useState<ReadState<PDFDocumentProxy>>()
 
   useEffect(() => {
@@ -260,5 +279,5 @@ export default function PdfMaterialPreview({ url, onQuote, quoteBlocked, initial
 
   if (result?.error) return <p className="form-error" role="alert">{result.error}</p>
   if (!result?.value) return <p className="material-note" role="status">正在打开 PDF…</p>
-  return <PdfDocumentView pdf={result.value} initialPage={initialPage} onQuote={onQuote} quoteBlocked={quoteBlocked} />
+  return <PdfDocumentView pdf={result.value} initialPage={initialPage} onQuote={onQuote} onExtractMethodScope={onExtractMethodScope} quoteBlocked={quoteBlocked} />
 }

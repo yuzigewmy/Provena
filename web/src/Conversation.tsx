@@ -179,10 +179,11 @@ interface ConversationProps {
   taskSync?: TaskPanelSync
   readinessRevision?: number
   onConfigureModel?: (role: ExecutorRole) => void
+  prefillDraft?: { text: string; contextScope?: TurnContextScope; seq: number }
 }
 
 export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = false, references, onClearReferences, manuscriptSelections,
-  onClearManuscriptSelections, onWorkflowConfirmed, taskSync, readinessRevision = 0, onConfigureModel }: ConversationProps) {
+  onClearManuscriptSelections, onWorkflowConfirmed, taskSync, readinessRevision = 0, onConfigureModel, prefillDraft }: ConversationProps) {
   const locale = useLocale()
   const attemptKey = `research.turn.${projectId}`
   const draftKey = `research.draft.${projectId}`
@@ -447,6 +448,19 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     setDraft(text)
   }
 
+  const appliedPrefillSeq = useRef(0)
+  useEffect(() => {
+    if (!prefillDraft || prefillDraft.seq === appliedPrefillSeq.current) return
+    appliedPrefillSeq.current = prefillDraft.seq
+    if (prefillDraft.contextScope) setContextScope(prefillDraft.contextScope)
+    updateDraft(prefillDraft.text)
+    window.requestAnimationFrame(() => {
+      const target = configured ? inputRef.current : headingRef.current
+      target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      target?.focus()
+    })
+  }, [prefillDraft, configured])
+
   function updateWorkflowProposal(turnId: string, proposal: WorkflowProposal) {
     setTurns((items) => items.map((turn) => turn.turnId === turnId ? { ...turn, workflowProposal: proposal } : turn))
     if (proposal.status === 'CONFIRMED') onWorkflowConfirmed?.()
@@ -574,6 +588,19 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
             <span className="turn-status">原文件 SHA-256 <code title={sha256}>{sha256.slice(0, 8)}</code></span>
             {wordQuote !== undefined && <a href={materialDownloadPath(projectId, materialId)} download
               aria-label={`下载原件：${name}`}>下载原件</a>}
+            {page !== undefined && (
+              <button
+                className="button outline"
+                type="button"
+                onClick={() => {
+                  setContextScope('selected')
+                  updateDraft(`请基于已选 PDF 节选（${name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`)
+                  inputRef.current?.focus()
+                }}
+              >
+                提取方法与适用范围
+              </button>
+            )}
             <button className="button outline" type="button" aria-label={`移除资料：${name}`}
               onClick={() => onClearReferences((reference) => reference.materialId === materialId)}>移除</button>
             <PdfReferenceDetails page={page} quote={quote} />

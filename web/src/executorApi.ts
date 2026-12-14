@@ -211,6 +211,15 @@ export interface ManuscriptBlackboard {
 
 export interface RevisionTicket {
   ticketId: string
+  reviewId?: string
+  reviewRunId?: string
+  reviewKind?: 'manuscript' | 'automatic' | string
+  roundNumber?: number
+  sourceVersionId?: string
+  sourcePath?: string
+  startByte?: number
+  endByte?: number
+  targetStatus?: 'resolved' | 'historical' | 'ambiguous' | 'unresolved' | string
   findingNumber: number
   category: 'prose_only' | 'rerun_experiment' | 'update_contract_ledger' | string
   lineStart: number
@@ -219,7 +228,23 @@ export interface RevisionTicket {
   finding: string
   suggestion: string
   evidenceRequired: boolean
-  recheckStatus: string
+  recheckStatus: 'open' | 'blocked' | 'verified' | string
+}
+
+export type ResearchContext = {
+  kind: 'file' | 'pdf' | 'result' | 'ticket'
+  versionId?: string
+  path?: string
+  line?: number
+  startByte?: number
+  endByte?: number
+  findingNumber?: number
+  taskId?: string
+  ticketId?: string
+  reviewRunId?: string
+  reviewKind?: 'manuscript' | 'automatic' | string
+  category?: 'prose_only' | 'rerun_experiment' | 'update_contract_ledger' | 'open_review' | string
+  promptDraft?: string
 }
 
 export interface LessonEntry {

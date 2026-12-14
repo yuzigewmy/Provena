@@ -7,7 +7,7 @@ import {
 } from './Icons'
 import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
-import type { ExecutorRole, RoleReadiness } from './executorApi'
+import type { ExecutorRole, ResearchContext, RoleReadiness } from './executorApi'
 import { Conversation } from './Conversation'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import { EngineeringPreview } from './EngineeringPreview'
@@ -111,6 +111,8 @@ function tabFromHash(hash: string): ProjectDomainTab | undefined {
   switch (id) {
     case 'project-workspace':
     case 'workspace-bundle':
+    case 'manuscript-evidence-anchor':
+    case 'manuscript-check-anchor':
       return 'manuscript'
     case 'project-workflow':
       return 'workflow'
@@ -244,6 +246,8 @@ export function ProjectDetails({
   const [focusSourceLinkId, setFocusSourceLinkId] = useState<string>()
   const [workspaceReviewTarget, setWorkspaceReviewTarget] = useState<WorkspaceReviewTarget>()
   const [externalEvidenceRevision, setExternalEvidenceRevision] = useState(0)
+  const [conversationPrefill, setConversationPrefill] = useState<{ text: string; contextScope?: 'project' | 'selected'; seq: number }>()
+  const [taskProposalPrefill, setTaskProposalPrefill] = useState<{ instruction: string; seq: number }>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -416,6 +420,94 @@ export function ProjectDetails({
     addReferenceQuote({ materialId, name, sha256, page, quote, ...(renderedPdfSha256 ? { renderedPdfSha256 } : {}) })
   }
 
+  function extractPdfMethodScope(material: Material, page: number, quote: string) {
+    addPdfQuote(material, page, quote)
+    setConversationPrefill((prev) => ({
+      text: `请基于已选 PDF 节选（${material.name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`,
+      contextScope: 'selected',
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+    if (!copilotOpen) {
+      selectTab('conversation', { pushHistory: true, hash: '#conversation-title' })
+    }
+  }
+
+  function handleOpenResearchContext(ctx: ResearchContext) {
+    if (ctx.kind === 'file' || ctx.kind === 'pdf') {
+      if (ctx.promptDraft) {
+        setConversationPrefill((prev) => ({
+          text: ctx.promptDraft!,
+          contextScope: 'selected',
+          seq: (prev?.seq ?? 0) + 1,
+        }))
+      }
+      if (!copilotOpen) {
+        selectTab('conversation', { pushHistory: true, hash: '#conversation-title' })
+      }
+      return
+    }
+    if (ctx.kind === 'result') {
+      setWorkspaceReviewTarget((prev) => ({
+        versionId: '',
+        fallbackToFirstMarkdown: true,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+      selectTab('manuscript', { pushHistory: true, hash: '#manuscript-evidence-anchor' })
+      return
+    }
+    // ctx.kind === 'ticket'
+    if (ctx.category === 'rerun_experiment') {
+      if (ctx.promptDraft) {
+        setTaskProposalPrefill((prev) => ({
+          instruction: ctx.promptDraft!,
+          seq: (prev?.seq ?? 0) + 1,
+        }))
+      }
+      selectTab('compute', { pushHistory: true })
+      return
+    }
+    if (ctx.category === 'update_contract_ledger') {
+      setWorkspaceReviewTarget((prev) => ({
+        versionId: '',
+        path: ctx.path || 'research/claim-ledger.md',
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+      if (ctx.promptDraft) {
+        setConversationPrefill((prev) => ({
+          text: ctx.promptDraft!,
+          contextScope: 'project',
+          seq: (prev?.seq ?? 0) + 1,
+        }))
+      }
+      selectTab('manuscript', { pushHistory: true })
+      return
+    }
+    if (ctx.category === 'open_review' || !ctx.versionId) {
+      setWorkspaceReviewTarget((prev) => ({
+        versionId: '',
+        openReviewOnly: true,
+        fallbackToFirstMarkdown: true,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+      selectTab('manuscript', { pushHistory: true })
+      return
+    }
+    // prose_only with uniquely resolved sourceVersionId
+    setWorkspaceReviewTarget((prev) => ({
+      versionId: ctx.versionId!,
+      path: ctx.path,
+      line: ctx.line,
+      startByte: ctx.startByte,
+      endByte: ctx.endByte,
+      finding: ctx.reviewKind === 'manuscript' && ctx.reviewRunId && ctx.findingNumber
+        ? { reviewId: ctx.reviewRunId, number: ctx.findingNumber }
+        : undefined,
+      editInstruction: ctx.promptDraft ? `[仅润色表述，严禁修改定量实验数据] ${ctx.promptDraft}` : undefined,
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+    selectTab('manuscript', { pushHistory: true })
+  }
+
   function addWordQuote({ materialId, name, sha256 }: Material, wordQuote: string) {
     addReferenceQuote({ materialId, name, sha256, wordQuote })
   }
@@ -550,6 +642,7 @@ export function ProjectDetails({
       taskSync={taskSync}
       readinessRevision={readinessRevision}
       onConfigureModel={onConfigureModel}
+      prefillDraft={conversationPrefill}
     />
   )
 
@@ -762,7 +855,7 @@ export function ProjectDetails({
                   </div>
                 </details>
               )}
-              {!hasWorkflow && <ExecutorProjectPanel projectId={project.projectId} />}
+              {!hasWorkflow && <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />}
               <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} onStopped={refreshWorkflow} />
               <ProjectEventsPanel projectId={project.projectId} />
             </div>
@@ -771,7 +864,7 @@ export function ProjectDetails({
           {/* 2. Automated Workflow */}
           {hasWorkflow && shouldMountTab('workflow') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
-              <ExecutorProjectPanel projectId={project.projectId} />
+              <ExecutorProjectPanel projectId={project.projectId} onOpenResearchContext={handleOpenResearchContext} />
               <Suspense fallback={<LoadingState message={t(locale, 'details.loading')} />}>
                 <WorkflowPanel
                   projectId={project.projectId}
@@ -817,6 +910,7 @@ export function ProjectDetails({
                     setComparisonReviewTarget(target)
                     selectTab('compute', { pushHistory: true })
                   }}
+                  onOpenResearchContext={handleOpenResearchContext}
                 />
               </Suspense>
             </div>
@@ -831,6 +925,7 @@ export function ProjectDetails({
                   projectId={project.projectId}
                   onReference={toggleReference}
                   onPdfQuote={addPdfQuote}
+                  onPdfMethodScope={extractPdfMethodScope}
                   onWordQuote={addWordQuote}
                   references={references}
                   allowSoftwareFolder={project.templateId === 'software_registration'}
@@ -865,7 +960,9 @@ export function ProjectDetails({
                 taskLink={taskLink}
                 sync={taskSync}
                 onReportSaved={addWorkspacePath}
+                onLinkResultToManuscript={(taskId) => handleOpenResearchContext({ kind: 'result', taskId })}
                 defaultProposalKind={launch?.intent === 'comparison' ? 'experiment-comparison' : undefined}
+                prefillProposal={taskProposalPrefill}
                 comparisonReviewTarget={comparisonReviewTarget}
                 onDismissComparisonTarget={() => setComparisonReviewTarget(undefined)}
                 onReturnToEvidenceReview={(target) => {

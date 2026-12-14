@@ -52,9 +52,10 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 			}
 		}
 		round := review.Rounds[len(review.Rounds)-1]
-		// FAROS feedback compilation: convert round findings into typed RevisionTickets.
-		tickets := compileRevisionTickets(round.Findings)
-		_ = s.saveRevisionTickets(ctx, projectID, reviewID, tickets)
+		// FAROS feedback compilation: convert round findings into typed RevisionTickets pinned to exact round.
+		roundRunID := fmt.Sprintf("%s:round:%d", reviewID, round.Number)
+		tickets := compileRevisionTicketsForRun(roundRunID, round.Findings)
+		_ = s.saveRevisionTickets(ctx, projectID, roundRunID, tickets)
 
 		if round.Score >= float64(review.TargetScore) {
 			return automaticReviewResult(review, automaticReviewTargetMet), nil

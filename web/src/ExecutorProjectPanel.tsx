@@ -14,6 +14,7 @@ import type {
   HITLMode,
   LessonEntry,
   ManuscriptBlackboard,
+  ResearchContext,
   RevisionTicket,
 } from './executorApi'
 import { ExecutorTraceDrawer } from './ExecutorTraceDrawer'
@@ -46,7 +47,10 @@ const TICKET_BADGE: Readonly<Record<string, { label: string; cls: string }>> = {
   update_contract_ledger: { label: 'update_contract_ledger（收缩主张）', cls: 'ok' },
 }
 
-export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
+export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
+  projectId: string
+  onOpenResearchContext?: (ctx: ResearchContext) => void
+}) {
   const [hitlMode, setHitlMode] = useState<HITLMode>('co-pilot')
   const [hitlBusy, setHitlBusy] = useState(false)
   const [hitlNotice, setHitlNotice] = useState('')
@@ -411,17 +415,96 @@ export function ExecutorProjectPanel({ projectId }: { projectId: string }) {
             <ul className="trace-run-list">
               {tickets.map((tk) => {
                 const badge = TICKET_BADGE[tk.category] ?? { label: tk.category, cls: '' }
+                const statusCls = tk.recheckStatus === 'verified' ? 'ok' : tk.recheckStatus === 'blocked' ? 'warn' : ''
+                const unlocatable = tk.targetStatus === 'ambiguous' || tk.targetStatus === 'unresolved' || !tk.sourceVersionId
                 return (
                   <li key={tk.ticketId} className="trace-run-item">
                     <div className="trace-badges">
                       <span className={`trace-pill ${badge.cls}`}>{badge.label}</span>
+                      {tk.roundNumber ? <span className="trace-pill">Round {tk.roundNumber}</span> : null}
+                      {tk.sourceVersionId ? <span className="trace-pill" title={tk.sourceVersionId}>版本 {tk.sourceVersionId.slice(0, 8)}</span> : null}
+                      {tk.targetStatus === 'historical' && <span className="trace-pill warn">历史稿件版本</span>}
+                      {unlocatable && <span className="trace-pill warn">需人工核对原评审</span>}
                       <span className="trace-pill">Line {tk.lineStart}</span>
-                      <span className="trace-pill">{tk.recheckStatus}</span>
+                      <span className={`trace-pill ${statusCls}`}>{tk.recheckStatus}</span>
                     </div>
                     <div style={{ fontSize: '0.8rem' }}>
+                      {tk.quote && <div className="model-connection-note" style={{ marginBottom: '0.2rem' }}>原文摘录：<code>{tk.quote}</code></div>}
                       <strong>问题：</strong>{tk.finding}<br />
                       <strong>建议：</strong>{tk.suggestion}
                     </div>
+                    {onOpenResearchContext && (
+                      <div className="ccswitch-actions" style={{ marginTop: '0.35rem' }}>
+                        {unlocatable ? (
+                          <button
+                            type="button"
+                            className="button outline ccswitch-mini-btn"
+                            onClick={() => onOpenResearchContext({
+                              kind: 'ticket',
+                              ticketId: tk.ticketId,
+                              reviewRunId: tk.reviewId || tk.reviewRunId,
+                              reviewKind: tk.reviewKind,
+                              category: 'open_review',
+                            })}
+                          >
+                            缺少唯一版本定位 · 打开原评审人工核对 →
+                          </button>
+                        ) : tk.category === 'prose_only' ? (
+                          <button
+                            type="button"
+                            className="button outline ccswitch-mini-btn"
+                            onClick={() => onOpenResearchContext({
+                              kind: 'ticket',
+                              ticketId: tk.ticketId,
+                              versionId: tk.sourceVersionId,
+                              path: tk.sourcePath,
+                              line: tk.lineStart,
+                              startByte: tk.startByte,
+                              endByte: tk.endByte,
+                              reviewRunId: tk.reviewId || tk.reviewRunId,
+                              reviewKind: tk.reviewKind,
+                              findingNumber: tk.findingNumber,
+                              category: 'prose_only',
+                              promptDraft: tk.suggestion,
+                            })}
+                          >
+                            定位原句改表述（禁改数据） →
+                          </button>
+                        ) : tk.category === 'rerun_experiment' ? (
+                          <button
+                            type="button"
+                            className="button outline ccswitch-mini-btn"
+                            onClick={() => onOpenResearchContext({
+                              kind: 'ticket',
+                              ticketId: tk.ticketId,
+                              versionId: tk.sourceVersionId,
+                              reviewRunId: tk.reviewId || tk.reviewRunId,
+                              category: 'rerun_experiment',
+                              promptDraft: `[审稿工单 #${tk.findingNumber} · 补实验] ${tk.suggestion}`,
+                            })}
+                          >
+                            前往实验与计算补实验 →
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button outline ccswitch-mini-btn"
+                            onClick={() => onOpenResearchContext({
+                              kind: 'ticket',
+                              ticketId: tk.ticketId,
+                              versionId: tk.sourceVersionId,
+                              path: 'research/claim-ledger.md',
+                              line: tk.lineStart,
+                              reviewRunId: tk.reviewId || tk.reviewRunId,
+                              category: 'update_contract_ledger',
+                              promptDraft: `[审稿工单 #${tk.findingNumber} · 收缩主张] 请协助在主张账本与正文中限定结论适用边界：${tk.suggestion}`,
+                            })}
+                          >
+                            前往主张账本收缩主张 →
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </li>
                 )
               })}
