@@ -307,6 +307,10 @@ export interface ProjectArchivePreview {
   citations: ProjectArchiveCitationSummary[]
   artifacts: ProjectArchiveArtifact[]
   totalBytes: number
+  unmigratedComparisonTasks?: number
+  unmigratedEvidenceLinks?: number
+  unmigratedEvidenceReviews?: number
+  unmigratedNotice?: string
 }
 
 export interface ProjectArchiveImportResult {
@@ -316,6 +320,10 @@ export interface ProjectArchiveImportResult {
   importedCitations: number
   artifactCount: number
   replayed?: boolean
+  unmigratedComparisonTasks?: number
+  unmigratedEvidenceLinks?: number
+  unmigratedEvidenceReviews?: number
+  unmigratedNotice?: string
 }
 
 export interface ProjectMemoryBrief {
@@ -477,6 +485,10 @@ function isProjectArchivePreview(value: unknown): value is ProjectArchivePreview
     && Array.isArray(value.citations)
     && Array.isArray(value.artifacts)
     && isNonNegativeInt(value.totalBytes)
+    && (value.unmigratedComparisonTasks === undefined || isNonNegativeInt(value.unmigratedComparisonTasks))
+    && (value.unmigratedEvidenceLinks === undefined || isNonNegativeInt(value.unmigratedEvidenceLinks))
+    && (value.unmigratedEvidenceReviews === undefined || isNonNegativeInt(value.unmigratedEvidenceReviews))
+    && (value.unmigratedNotice === undefined || typeof value.unmigratedNotice === 'string')
 }
 
 function isProjectArchiveImportResult(value: unknown): value is ProjectArchiveImportResult {
@@ -486,6 +498,10 @@ function isProjectArchiveImportResult(value: unknown): value is ProjectArchiveIm
     && isNonNegativeInt(value.importedFiles)
     && isNonNegativeInt(value.importedCitations)
     && isNonNegativeInt(value.artifactCount)
+    && (value.unmigratedComparisonTasks === undefined || isNonNegativeInt(value.unmigratedComparisonTasks))
+    && (value.unmigratedEvidenceLinks === undefined || isNonNegativeInt(value.unmigratedEvidenceLinks))
+    && (value.unmigratedEvidenceReviews === undefined || isNonNegativeInt(value.unmigratedEvidenceReviews))
+    && (value.unmigratedNotice === undefined || typeof value.unmigratedNotice === 'string')
 }
 
 function isClaimLedgerSummary(value: unknown): value is ProjectClaimLedgerSummary {

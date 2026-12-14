@@ -36,6 +36,7 @@ const (
 	projectEventScriptUpdated         = "script.updated"
 	projectEventProjectLaunch         = "project.launch"
 	projectEventWorkspaceBatchRestore = "workspace.batch_restore"
+	projectEventEvidenceReviewed      = "evidence.reviewed"
 
 	defaultProjectEventLimit = 50
 	maxProjectEventLimit     = 200

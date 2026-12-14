@@ -21,7 +21,7 @@ import (
 
 const (
 	workspaceDatabase      = "projects.sqlite3"
-	workspaceSchemaVersion = 73
+	workspaceSchemaVersion = 74
 	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
@@ -587,6 +587,11 @@ func migrate(db *sql.DB, target int) error {
 	}
 	if version < 73 && target >= 73 {
 		if err := migrateExecutorV73(tx); err != nil {
+			return err
+		}
+	}
+	if version < 74 && target >= 74 {
+		if err := migrateEvidenceReviews(tx); err != nil {
 			return err
 		}
 	}

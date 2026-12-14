@@ -632,7 +632,7 @@ func paperCheckDetailedWithEvidenceAndLedger(source string, stage string, validC
 		eval := evaluateComparisonLink(source, link)
 		lineNum := eval.Line
 		metricName := comparisonMetricLabel(link.Metric)
-		if link.SourceChanged {
+		if link.SourceChanged && !link.HistoricalSource {
 			diagnostics = append(diagnostics, paperCheckDiagnostic{
 				Line:     lineNum,
 				Severity: "warning",
@@ -791,7 +791,7 @@ func (s *Store) handlePaperCheck(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "read manuscript evidence for paper check", err)
 		return
 	}
-	evReview, err := s.evidenceReviewFromLoadedTx(ctx, tx, projectID, file, doc.Content, links)
+	evReview, err := s.evidenceReviewFromLoadedTx(ctx, tx, projectID, file, doc.Content, links, 0)
 	if err != nil {
 		writeStoreError(w, "compute manuscript evidence review", err)
 		return

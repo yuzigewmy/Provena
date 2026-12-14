@@ -68,8 +68,9 @@ export function ProjectArchiveImport({ onImported }: { onImported: (project: Pro
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])
       const result = await importProjectArchive(file, reqId, signal)
       if (controller.signal.aborted) return
+      const unmigratedSuffix = result.unmigratedNotice ? ` ${result.unmigratedNotice}` : ''
       setNotice(
-        `已导入新项目「${result.project.displayName || result.project.title}」（资料 ${result.importedMaterials} 份、工作区版本 ${result.importedFiles} 份、文献 ${result.importedCitations} 篇）。`,
+        `已导入新项目「${result.project.displayName || result.project.title}」（资料 ${result.importedMaterials} 份、工作区版本 ${result.importedFiles} 份、文献 ${result.importedCitations} 篇）。${unmigratedSuffix}`,
       )
       setPreview(undefined)
       setFile(undefined)
@@ -138,6 +139,11 @@ export function ProjectArchiveImport({ onImported }: { onImported: (project: Pro
               <div><dt>项目模板</dt><dd>{templates[preview.templateId]}</dd></div>
               <div><dt>对象总大小</dt><dd>{formatBytes(preview.totalBytes)}</dd></div>
             </dl>
+            {preview.unmigratedNotice && (
+              <p className="project-management-help" role="note">
+                <strong>未迁移项说明：</strong>{preview.unmigratedNotice}
+              </p>
+            )}
             <div className="project-archive-lists">
               <div>
                 <strong>项目资料（{preview.materials.length} 份）</strong>

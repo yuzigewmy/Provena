@@ -312,12 +312,15 @@ func (s *Store) deleteWorkspaceFile(ctx context.Context, projectID, filePath str
 		return errWorkspaceFileBusy
 	}
 
+	linksForFile := `SELECT link_id FROM manuscript_comparison_links WHERE project_id = ? AND (manuscript_version_id IN (` + verSubquery + `) OR input_version_id IN (` + verSubquery + `))`
 	cleanup := []struct {
 		query string
 		args  []any
 	}{
 		{`DELETE FROM manuscript_pdf_citations WHERE project_id = ? AND link_id IN (SELECT link_id FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, projectID, filePath}},
 		{`DELETE FROM manuscript_pdf_links WHERE project_id = ? AND manuscript_version_id IN (` + verSubquery + `)`, []any{projectID, projectID, filePath}},
+		{`DELETE FROM manuscript_evidence_reviews WHERE project_id = ? AND (target_version_id IN (` + verSubquery + `) OR observed_input_version_id IN (` + verSubquery + `) OR source_link_id IN (` + linksForFile + `) OR result_link_id IN (` + linksForFile + `))`,
+			[]any{projectID, projectID, filePath, projectID, filePath, projectID, projectID, filePath, projectID, filePath, projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM manuscript_comparison_links WHERE project_id = ? AND (manuscript_version_id IN (` + verSubquery + `) OR input_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM finding_rechecks WHERE project_id = ? AND (applied_version_id IN (` + verSubquery + `) OR edit_id IN (SELECT task_id FROM selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))))`, []any{projectID, projectID, filePath, projectID, projectID, filePath, projectID, filePath}},
 		{`DELETE FROM batch_selection_edits WHERE project_id = ? AND (source_version_id IN (` + verSubquery + `) OR applied_version_id IN (` + verSubquery + `))`, []any{projectID, projectID, filePath, projectID, filePath}},

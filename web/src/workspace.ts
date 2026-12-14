@@ -321,3 +321,129 @@ export async function rollbackBatchRestore(projectId: string, rollbackOf: string
 export async function listBatchRestoreReceipts(projectId: string, signal: AbortSignal) {
   return request(`${projectPath(projectId)}/files/batch-restore/receipts`, isBatchRestoreReceiptsResponse, { signal })
 }
+
+export type EvidenceMetric = 'baselineMean' | 'variantMean' | 'meanDifference'
+export type EvidenceReviewAction = 'rebind' | 'dismiss' | 'keep_original'
+
+export interface EvidenceReviewItem {
+  sourceLinkId: string
+  sourceVersionId: string
+  sourcePath: string
+  inputPath?: string
+  inputVersionId: string
+  latestInputVersionId?: string
+  taskId: string
+  metric: EvidenceMetric | string
+  value: string
+  text: string
+  contextExcerpt?: string
+  match: 'unique' | 'multiple' | 'missing' | string
+  sourceChanged: boolean
+  sameManuscriptVersion?: boolean
+  startByte?: number
+  endByte?: number
+  line?: number
+}
+
+export interface EvidenceReviewSummary {
+  linked: number
+  compared: number
+  mismatched: number
+  pendingCount: number
+  sourceChangedCount: number
+  recentLinkedVersionId?: string
+  nextBefore?: string
+  items: EvidenceReviewItem[]
+}
+
+export interface ApplyEvidenceReviewInput {
+  requestId: string
+  sourceLinkId: string
+  observedInputVersionId: string
+  action: EvidenceReviewAction
+  reason?: string
+  taskId?: string
+  metric?: EvidenceMetric | string
+  startByte?: number
+  endByte?: number
+}
+
+export interface EvidenceReviewReceipt {
+  requestId: string
+  action: EvidenceReviewAction
+  targetVersionId: string
+  sourceLinkId: string
+  resultLinkId?: string
+  observedInputVersionId: string
+}
+
+function isEvidenceReviewItem(value: unknown): value is EvidenceReviewItem {
+  const it = value as Partial<EvidenceReviewItem> | null
+  return !!it
+    && isPathId(it.sourceLinkId)
+    && isPathId(it.sourceVersionId)
+    && typeof it.sourcePath === 'string'
+    && isPathId(it.inputVersionId)
+    && isPathId(it.taskId)
+    && typeof it.metric === 'string'
+    && typeof it.value === 'string'
+    && typeof it.text === 'string'
+    && typeof it.match === 'string'
+    && typeof it.sourceChanged === 'boolean'
+    && (it.inputPath === undefined || typeof it.inputPath === 'string')
+    && (it.latestInputVersionId === undefined || typeof it.latestInputVersionId === 'string')
+    && (it.contextExcerpt === undefined || typeof it.contextExcerpt === 'string')
+    && (it.sameManuscriptVersion === undefined || typeof it.sameManuscriptVersion === 'boolean')
+    && (it.startByte === undefined || (typeof it.startByte === 'number' && Number.isSafeInteger(it.startByte) && it.startByte >= 0))
+    && (it.endByte === undefined || (typeof it.endByte === 'number' && Number.isSafeInteger(it.endByte) && it.endByte > 0))
+    && (it.line === undefined || (typeof it.line === 'number' && Number.isSafeInteger(it.line)))
+}
+
+export function isEvidenceReviewSummary(value: unknown): value is EvidenceReviewSummary {
+  const s = value as Partial<EvidenceReviewSummary> | null
+  return !!s
+    && typeof s.linked === 'number'
+    && typeof s.compared === 'number'
+    && typeof s.mismatched === 'number'
+    && typeof s.pendingCount === 'number'
+    && typeof s.sourceChangedCount === 'number'
+    && (s.recentLinkedVersionId === undefined || typeof s.recentLinkedVersionId === 'string')
+    && (s.nextBefore === undefined || typeof s.nextBefore === 'string')
+    && Array.isArray(s.items)
+    && s.items.every(isEvidenceReviewItem)
+}
+
+function isEvidenceReviewReceipt(value: unknown): value is EvidenceReviewReceipt {
+  const r = value as Partial<EvidenceReviewReceipt> | null
+  return !!r
+    && typeof r.requestId === 'string'
+    && (r.action === 'rebind' || r.action === 'dismiss' || r.action === 'keep_original')
+    && isPathId(r.targetVersionId)
+    && isPathId(r.sourceLinkId)
+    && isPathId(r.observedInputVersionId)
+    && (r.resultLinkId === undefined || isPathId(r.resultLinkId))
+}
+
+export async function listEvidenceReviews(
+  projectId: string,
+  versionId: string,
+  signal: AbortSignal,
+  before?: string,
+) {
+  const query = before ? `?${new URLSearchParams({ before })}` : ''
+  return request(`${versionPath(projectId, versionId)}/evidence-reviews${query}`, isEvidenceReviewSummary, { signal })
+}
+
+export async function applyEvidenceReview(
+  projectId: string,
+  versionId: string,
+  input: ApplyEvidenceReviewInput,
+  signal: AbortSignal,
+) {
+  return request(`${versionPath(projectId, versionId)}/evidence-reviews`, isEvidenceReviewReceipt, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  })
+}

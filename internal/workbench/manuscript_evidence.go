@@ -31,13 +31,33 @@ const maxManuscriptComparisonLinks = 100
 
 var errManuscriptEvidenceLimit = errors.New("manuscript comparison link limit reached")
 
+const activeManuscriptEvidenceClause = `
+	AND NOT EXISTS (
+		SELECT 1 FROM manuscript_evidence_reviews r
+		WHERE r.project_id = l.project_id
+		  AND r.source_link_id = l.link_id
+		  AND r.target_version_id = l.manuscript_version_id
+		  AND r.action IN ('rebind', 'dismiss')
+	)`
+
 const selectManuscriptEvidence = `SELECT l.link_id, l.task_id, l.metric, l.value, l.start_byte, l.end_byte, l.selected_text,
-	v.path, v.version_id, v.sha256, v.version_id IS NOT (
+	v.path, v.version_id, v.sha256,
+	v.version_id IS NOT (
 		SELECT version_id FROM workspace_versions WHERE project_id = l.project_id AND path = v.path ORDER BY ordinal DESC LIMIT 1
+	),
+	EXISTS (
+		SELECT 1 FROM manuscript_evidence_reviews r
+		WHERE r.project_id = l.project_id
+		  AND r.source_link_id = l.link_id
+		  AND r.target_version_id = l.manuscript_version_id
+		  AND r.action = 'keep_original'
+		  AND r.observed_input_version_id = (
+			SELECT version_id FROM workspace_versions WHERE project_id = l.project_id AND path = v.path ORDER BY ordinal DESC LIMIT 1
+		  )
 	)
 	FROM manuscript_comparison_links l JOIN workspace_versions v
 	ON v.project_id = l.project_id AND v.version_id = l.input_version_id
-	WHERE l.project_id = ? AND l.manuscript_version_id = ?`
+	WHERE l.project_id = ? AND l.manuscript_version_id = ?` + activeManuscriptEvidenceClause
 
 type manuscriptEvidenceInput struct {
 	TaskID string `json:"taskId"`
@@ -48,28 +68,29 @@ type manuscriptEvidenceInput struct {
 
 type manuscriptEvidenceLink struct {
 	manuscriptEvidenceInput
-	LinkID        string    `json:"linkId"`
-	Value         string    `json:"value"`
-	Text          string    `json:"text"`
-	Input         taskInput `json:"input"`
-	SourceChanged bool      `json:"sourceChanged"`
+	LinkID           string    `json:"linkId"`
+	Value            string    `json:"value"`
+	Text             string    `json:"text"`
+	Input            taskInput `json:"input"`
+	SourceChanged    bool      `json:"sourceChanged"`
+	HistoricalSource bool      `json:"historicalSource,omitempty"`
 }
 
 func scanManuscriptEvidence(row interface{ Scan(...any) error }) (manuscriptEvidenceLink, error) {
 	var link manuscriptEvidenceLink
 	err := row.Scan(&link.LinkID, &link.TaskID, &link.Metric, &link.Value, &link.Start, &link.End, &link.Text,
-		&link.Input.Path, &link.Input.VersionID, &link.Input.SHA256, &link.SourceChanged)
+		&link.Input.Path, &link.Input.VersionID, &link.Input.SHA256, &link.SourceChanged, &link.HistoricalSource)
 	return link, err
 }
 
-func (s *Store) createManuscriptEvidence(ctx context.Context, projectID, versionID string, input manuscriptEvidenceInput) (manuscriptEvidenceLink, bool, error) {
+func (s *Store) insertManuscriptEvidenceTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID, versionID string,
+	input manuscriptEvidenceInput,
+	replacingLinkID string,
+) (manuscriptEvidenceLink, bool, error) {
 	var empty manuscriptEvidenceLink
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, false, err
-	}
-	defer tx.Rollback()
-
 	existing, err := scanManuscriptEvidence(tx.QueryRowContext(ctx, selectManuscriptEvidence+`
 		AND l.task_id = ? AND l.metric = ? AND l.start_byte = ? AND l.end_byte = ?`, projectID, versionID, input.TaskID, input.Metric, input.Start, input.End))
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -100,7 +121,9 @@ func (s *Store) createManuscriptEvidence(ctx context.Context, projectID, version
 		return empty, false, errExperimentEvidence
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM manuscript_comparison_links WHERE project_id = ? AND manuscript_version_id = ?`, projectID, versionID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM manuscript_comparison_links l
+		WHERE l.project_id = ? AND l.manuscript_version_id = ? AND l.link_id <> ?`+activeManuscriptEvidenceClause,
+		projectID, versionID, replacingLinkID).Scan(&count); err != nil {
 		return empty, false, err
 	}
 	if count >= maxManuscriptComparisonLinks {
@@ -116,6 +139,24 @@ func (s *Store) createManuscriptEvidence(ctx context.Context, projectID, version
 	link, err := scanManuscriptEvidence(tx.QueryRowContext(ctx, selectManuscriptEvidence+` AND l.link_id = ?`, projectID, versionID, id))
 	if err != nil {
 		return empty, false, err
+	}
+	return link, true, nil
+}
+
+func (s *Store) createManuscriptEvidence(ctx context.Context, projectID, versionID string, input manuscriptEvidenceInput) (manuscriptEvidenceLink, bool, error) {
+	var empty manuscriptEvidenceLink
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return empty, false, err
+	}
+	defer tx.Rollback()
+
+	link, created, err := s.insertManuscriptEvidenceTx(ctx, tx, projectID, versionID, input, "")
+	if err != nil {
+		return empty, false, err
+	}
+	if !created {
+		return link, false, nil
 	}
 	return link, true, tx.Commit()
 }

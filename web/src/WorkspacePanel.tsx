@@ -304,6 +304,7 @@ function VersionPreview({ projectId, versionId, restoreBlocked, current, onResto
       <ManuscriptPDFEvidence projectId={projectId} versionId={document.versionId} readOnly />
     </>}
     {!isCurrent && document.content.trim() && markdownExtension.test(document.path) && <>
+      <ManuscriptCheckPanel key={document.versionId} projectId={projectId} file={document} dirty={false} readOnly onJumpToLine={() => {}} />
       <WordExport key={document.versionId} projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256} />
       <ManuscriptReview projectId={projectId} versionId={document.versionId} sourceSha256={document.sha256}
         revisionActions={revisionActions} initialFinding={initialFinding} />
@@ -893,7 +894,9 @@ function ProjectWorkspace({ projectId, publishedPaths, onFileDeleted, manuscript
         <div className="workspace-section-card">
           <h5 className="workspace-section-title">排版、核对与导出</h5>
           <ManuscriptCheckPanel key={`check:${document.path}`} projectId={projectId} file={document} dirty={dirty}
-            evidenceRevision={evidenceRevision} onJumpToLine={jumpToLine}
+            selection={selectedQuote} evidenceRevision={evidenceRevision}
+            onEvidenceReviewed={() => setEvidenceRevision((rev) => rev + 1)}
+            onJumpToLine={jumpToLine}
             onInspectVersion={(sourceVerId) => {
               setHistory(true)
               setHistoryVersion(sourceVerId)

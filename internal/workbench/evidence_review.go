@@ -8,21 +8,26 @@ import (
 	"strings"
 )
 
+const evidenceReviewPageSize = 25
+
 type evidenceReviewItem struct {
-	SourceLinkID    string `json:"sourceLinkId"`
-	SourceVersionID string `json:"sourceVersionId"`
-	SourcePath      string `json:"sourcePath"`
-	InputPath       string `json:"inputPath,omitempty"`
-	InputVersionID  string `json:"inputVersionId"`
-	TaskID          string `json:"taskId"`
-	Metric          string `json:"metric"`
-	Value           string `json:"value"`
-	Text            string `json:"text"`
-	Match           string `json:"match"`
-	SourceChanged   bool   `json:"sourceChanged"`
-	StartByte       *int   `json:"startByte,omitempty"`
-	EndByte         *int   `json:"endByte,omitempty"`
-	Line            int    `json:"line,omitempty"`
+	SourceLinkID         string `json:"sourceLinkId"`
+	SourceOrdinal        int64  `json:"-"`
+	SourceVersionID      string `json:"sourceVersionId"`
+	SourcePath           string `json:"sourcePath"`
+	InputPath            string `json:"inputPath,omitempty"`
+	InputVersionID       string `json:"inputVersionId"`
+	LatestInputVersionID string `json:"latestInputVersionId,omitempty"`
+	TaskID               string `json:"taskId"`
+	Metric               string `json:"metric"`
+	Value                string `json:"value"`
+	Text                 string `json:"text"`
+	ContextExcerpt       string `json:"contextExcerpt,omitempty"`
+	Match                string `json:"match"`
+	SourceChanged        bool   `json:"sourceChanged"`
+	StartByte            *int   `json:"startByte,omitempty"`
+	EndByte              *int   `json:"endByte,omitempty"`
+	Line                 int    `json:"line,omitempty"`
 }
 
 type evidenceReviewSummary struct {
@@ -32,6 +37,7 @@ type evidenceReviewSummary struct {
 	PendingCount        int                  `json:"pendingCount"`
 	SourceChangedCount  int                  `json:"sourceChangedCount"`
 	RecentLinkedVersion string               `json:"recentLinkedVersionId,omitempty"`
+	NextBefore          string               `json:"nextBefore,omitempty"`
 	Items               []evidenceReviewItem `json:"items"`
 }
 
@@ -146,6 +152,26 @@ func locateEvidenceTextInTarget(targetContent, needle string) (match string, sta
 	return "unique", &start, &end, evidenceLinkLine(targetContent, start)
 }
 
+func candidateContextExcerpt(content string, line int) string {
+	if line <= 0 || content == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if line > len(lines) {
+		return ""
+	}
+	from := max(0, line-2)
+	to := min(len(lines), line+1)
+	var parts []string
+	for i := from; i < to; i++ {
+		trimmed := strings.TrimRight(lines[i], " \t")
+		if trimmed != "" || i == line-1 {
+			parts = append(parts, trimmed)
+		}
+	}
+	return excerptRunes(strings.Join(parts, "\n"), 320)
+}
+
 func listManuscriptComparisonLinksTx(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, projectID, versionID string) ([]manuscriptEvidenceLink, error) {
@@ -165,7 +191,7 @@ func listManuscriptComparisonLinksTx(ctx context.Context, q interface {
 	return items, rows.Err()
 }
 
-func (s *Store) evidenceReview(ctx context.Context, projectID, versionID string) (evidenceReviewSummary, error) {
+func (s *Store) evidenceReview(ctx context.Context, projectID, versionID string, beforeOrdinal int64) (evidenceReviewSummary, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return evidenceReviewSummary{}, err
@@ -176,6 +202,9 @@ func (s *Store) evidenceReview(ctx context.Context, projectID, versionID string)
 	if err != nil {
 		return evidenceReviewSummary{}, err
 	}
+	if !markdownPath(file.Path) {
+		return evidenceReviewSummary{}, sql.ErrNoRows
+	}
 	doc, err := s.readWorkspaceDocument(file)
 	if err != nil {
 		return evidenceReviewSummary{}, err
@@ -184,7 +213,7 @@ func (s *Store) evidenceReview(ctx context.Context, projectID, versionID string)
 	if err != nil {
 		return evidenceReviewSummary{}, err
 	}
-	return s.evidenceReviewFromLoadedTx(ctx, tx, projectID, file, doc.Content, currentLinks)
+	return s.evidenceReviewFromLoadedTx(ctx, tx, projectID, file, doc.Content, currentLinks, beforeOrdinal)
 }
 
 func (s *Store) evidenceReviewFromLoadedTx(
@@ -194,6 +223,7 @@ func (s *Store) evidenceReviewFromLoadedTx(
 	targetFile WorkspaceFile,
 	targetContent string,
 	currentLinks []manuscriptEvidenceLink,
+	beforeOrdinal int64,
 ) (evidenceReviewSummary, error) {
 	summary := evidenceReviewSummary{
 		Linked: len(currentLinks),
@@ -214,7 +244,7 @@ func (s *Store) evidenceReviewFromLoadedTx(
 				summary.Mismatched++
 			}
 		}
-		if link.SourceChanged {
+		if link.SourceChanged && !link.HistoricalSource {
 			summary.SourceChangedCount++
 		}
 		satisfied[linkKey{
@@ -225,9 +255,9 @@ func (s *Store) evidenceReviewFromLoadedTx(
 		}] = true
 	}
 
-	var baseVersionID, basePath string
+	var recentLinkedVer string
 	err := tx.QueryRowContext(ctx, `
-		SELECT w.version_id, w.path
+		SELECT w.version_id
 		FROM workspace_versions w
 		WHERE w.project_id = ? AND w.path = ? AND w.ordinal < ?
 		  AND EXISTS (
@@ -237,52 +267,119 @@ func (s *Store) evidenceReviewFromLoadedTx(
 		ORDER BY w.ordinal DESC
 		LIMIT 1`,
 		projectID, targetFile.Path, targetFile.ordinal,
-	).Scan(&baseVersionID, &basePath)
-	if err == sql.ErrNoRows {
-		return summary, nil
-	}
-	if err != nil {
+	).Scan(&recentLinkedVer)
+	if err != nil && err != sql.ErrNoRows {
 		return evidenceReviewSummary{}, err
 	}
-	summary.RecentLinkedVersion = baseVersionID
+	summary.RecentLinkedVersion = recentLinkedVer
 
-	baseLinks, err := listManuscriptComparisonLinksTx(ctx, tx, projectID, baseVersionID)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT l.ordinal, l.link_id, l.manuscript_version_id, mw.path,
+		       l.task_id, l.metric, l.value, l.selected_text,
+		       iv.path, l.input_version_id,
+		       COALESCE((
+		         SELECT lv.version_id FROM workspace_versions lv
+		         WHERE lv.project_id = l.project_id AND lv.path = iv.path
+		         ORDER BY lv.ordinal DESC LIMIT 1
+		       ), '')
+		FROM manuscript_comparison_links l
+		JOIN workspace_versions mw ON mw.project_id = l.project_id AND mw.version_id = l.manuscript_version_id
+		JOIN workspace_versions iv ON iv.project_id = l.project_id AND iv.version_id = l.input_version_id
+		WHERE l.project_id = ? AND mw.path = ? AND mw.ordinal < ?
+		  AND NOT EXISTS (
+		    SELECT 1 FROM manuscript_evidence_reviews r
+		    JOIN workspace_versions tv ON tv.project_id = r.project_id AND tv.version_id = r.target_version_id
+		    WHERE r.project_id = l.project_id
+		      AND r.source_link_id = l.link_id
+		      AND tv.path = mw.path
+		      AND tv.ordinal <= ?
+		      AND r.action IN ('rebind', 'dismiss')
+		  )
+		ORDER BY l.ordinal DESC`,
+		projectID, targetFile.Path, targetFile.ordinal, targetFile.ordinal,
+	)
 	if err != nil {
 		return evidenceReviewSummary{}, err
 	}
-	for _, baseLink := range baseLinks {
-		match, startPtr, endPtr, line := locateEvidenceTextInTarget(targetContent, baseLink.Text)
+	defer rows.Close()
+
+	var allPending []evidenceReviewItem
+	for rows.Next() {
+		var (
+			ord                int64
+			linkID, srcVerID   string
+			srcPath, taskID    string
+			metric, value, txt string
+			inPath, inVerID    string
+			latestInVerID      string
+		)
+		if err := rows.Scan(&ord, &linkID, &srcVerID, &srcPath, &taskID, &metric, &value, &txt, &inPath, &inVerID, &latestInVerID); err != nil {
+			return evidenceReviewSummary{}, err
+		}
+		match, startPtr, endPtr, line := locateEvidenceTextInTarget(targetContent, txt)
 		if match == "unique" && startPtr != nil && endPtr != nil {
 			if satisfied[linkKey{
-				taskID: baseLink.TaskID,
-				metric: baseLink.Metric,
+				taskID: taskID,
+				metric: metric,
 				start:  *startPtr,
 				end:    *endPtr,
 			}] {
 				continue
 			}
 		}
-		item := evidenceReviewItem{
-			SourceLinkID:    baseLink.LinkID,
-			SourceVersionID: baseVersionID,
-			SourcePath:      basePath,
-			InputPath:       baseLink.Input.Path,
-			InputVersionID:  baseLink.Input.VersionID,
-			TaskID:          baseLink.TaskID,
-			Metric:          baseLink.Metric,
-			Value:           baseLink.Value,
-			Text:            baseLink.Text,
-			Match:           match,
-			SourceChanged:   baseLink.SourceChanged,
-			StartByte:       startPtr,
-			EndByte:         endPtr,
-			Line:            line,
+		srcChanged := latestInVerID != "" && latestInVerID != inVerID
+		var ctxExcerpt string
+		if match == "unique" && line > 0 {
+			ctxExcerpt = candidateContextExcerpt(targetContent, line)
 		}
-		summary.Items = append(summary.Items, item)
-		summary.PendingCount++
-		if baseLink.SourceChanged {
+		allPending = append(allPending, evidenceReviewItem{
+			SourceLinkID:         linkID,
+			SourceOrdinal:        ord,
+			SourceVersionID:      srcVerID,
+			SourcePath:           srcPath,
+			InputPath:            inPath,
+			InputVersionID:       inVerID,
+			LatestInputVersionID: latestInVerID,
+			TaskID:               taskID,
+			Metric:               metric,
+			Value:                value,
+			Text:                 txt,
+			ContextExcerpt:       ctxExcerpt,
+			Match:                match,
+			SourceChanged:        srcChanged,
+			StartByte:            startPtr,
+			EndByte:              endPtr,
+			Line:                 line,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return evidenceReviewSummary{}, err
+	}
+
+	summary.PendingCount = len(allPending)
+	for _, it := range allPending {
+		if it.SourceChanged {
 			summary.SourceChangedCount++
 		}
+	}
+
+	filtered := allPending
+	if beforeOrdinal > 0 {
+		idx := 0
+		for idx < len(filtered) && filtered[idx].SourceOrdinal >= beforeOrdinal {
+			idx++
+		}
+		filtered = filtered[idx:]
+	}
+	if len(filtered) > evidenceReviewPageSize {
+		page := filtered[:evidenceReviewPageSize]
+		summary.Items = page
+		summary.NextBefore = strconv.FormatInt(page[len(page)-1].SourceOrdinal, 10)
+	} else {
+		summary.Items = filtered
+	}
+	if summary.Items == nil {
+		summary.Items = []evidenceReviewItem{}
 	}
 	return summary, nil
 }

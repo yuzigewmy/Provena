@@ -64,14 +64,21 @@ type deleteProjectInput struct {
 	ConfirmTitle     string `json:"confirmTitle"`
 }
 
+type projectArchiveUnmigratedSummary struct {
+	ComparisonTasks int `json:"comparisonTasks,omitempty"`
+	EvidenceLinks   int `json:"evidenceLinks,omitempty"`
+	EvidenceReviews int `json:"evidenceReviews,omitempty"`
+}
+
 type projectArchiveManifest struct {
-	Version        int                       `json:"version"`
-	ExportedAt     string                    `json:"exportedAt"`
-	Project        projectArchiveProjectMeta `json:"project"`
-	Materials      []projectArchiveMaterial  `json:"materials"`
-	WorkspaceFiles []projectArchiveFile      `json:"workspaceFiles"`
-	Citations      []projectArchiveCitation  `json:"citations"`
-	Artifacts      []projectArchiveArtifact  `json:"artifacts"`
+	Version        int                              `json:"version"`
+	ExportedAt     string                           `json:"exportedAt"`
+	Project        projectArchiveProjectMeta        `json:"project"`
+	Materials      []projectArchiveMaterial         `json:"materials"`
+	WorkspaceFiles []projectArchiveFile             `json:"workspaceFiles"`
+	Citations      []projectArchiveCitation         `json:"citations"`
+	Artifacts      []projectArchiveArtifact         `json:"artifacts"`
+	Unmigrated     *projectArchiveUnmigratedSummary `json:"unmigrated,omitempty"`
 }
 
 type projectArchiveProjectMeta struct {
@@ -127,26 +134,34 @@ type projectArchiveArtifact struct {
 }
 
 type ProjectArchivePreview struct {
-	Title          string                          `json:"title"`
-	DisplayName    string                          `json:"displayName,omitempty"`
-	TemplateID     string                          `json:"templateId"`
-	Goal           string                          `json:"goal,omitempty"`
-	Deliverables   string                          `json:"deliverables,omitempty"`
-	ExportedAt     string                          `json:"exportedAt,omitempty"`
-	Materials      []projectArchiveMaterial        `json:"materials"`
-	WorkspaceFiles []projectArchiveFile            `json:"workspaceFiles"`
-	Citations      []projectArchiveCitationSummary `json:"citations"`
-	Artifacts      []projectArchiveArtifact        `json:"artifacts"`
-	TotalBytes     int64                           `json:"totalBytes"`
+	Title                     string                          `json:"title"`
+	DisplayName               string                          `json:"displayName,omitempty"`
+	TemplateID                string                          `json:"templateId"`
+	Goal                      string                          `json:"goal,omitempty"`
+	Deliverables              string                          `json:"deliverables,omitempty"`
+	ExportedAt                string                          `json:"exportedAt,omitempty"`
+	Materials                 []projectArchiveMaterial        `json:"materials"`
+	WorkspaceFiles            []projectArchiveFile            `json:"workspaceFiles"`
+	Citations                 []projectArchiveCitationSummary `json:"citations"`
+	Artifacts                 []projectArchiveArtifact        `json:"artifacts"`
+	TotalBytes                int64                           `json:"totalBytes"`
+	UnmigratedComparisonTasks int                             `json:"unmigratedComparisonTasks,omitempty"`
+	UnmigratedEvidenceLinks   int                             `json:"unmigratedEvidenceLinks,omitempty"`
+	UnmigratedEvidenceReviews int                             `json:"unmigratedEvidenceReviews,omitempty"`
+	UnmigratedNotice          string                          `json:"unmigratedNotice,omitempty"`
 }
 
 type ProjectArchiveImportResult struct {
-	Project           Project `json:"project"`
-	ImportedMaterials int     `json:"importedMaterials"`
-	ImportedFiles     int     `json:"importedFiles"`
-	ImportedCitations int     `json:"importedCitations"`
-	ArtifactCount     int     `json:"artifactCount"`
-	Replayed          bool    `json:"replayed,omitempty"`
+	Project                   Project `json:"project"`
+	ImportedMaterials         int     `json:"importedMaterials"`
+	ImportedFiles             int     `json:"importedFiles"`
+	ImportedCitations         int     `json:"importedCitations"`
+	ArtifactCount             int     `json:"artifactCount"`
+	Replayed                  bool    `json:"replayed,omitempty"`
+	UnmigratedComparisonTasks int     `json:"unmigratedComparisonTasks,omitempty"`
+	UnmigratedEvidenceLinks   int     `json:"unmigratedEvidenceLinks,omitempty"`
+	UnmigratedEvidenceReviews int     `json:"unmigratedEvidenceReviews,omitempty"`
+	UnmigratedNotice          string  `json:"unmigratedNotice,omitempty"`
 }
 
 func (s *Store) registerProjectArchiveAndDelete(mux *http.ServeMux) {
@@ -277,7 +292,11 @@ func (s *Store) deleteProject(ctx context.Context, projectID string, input delet
 	statements := []string{
 		`DELETE FROM manuscript_pdf_citations WHERE project_id = ?`,
 		`DELETE FROM manuscript_pdf_links WHERE project_id = ?`,
+		`DELETE FROM manuscript_evidence_reviews WHERE project_id = ?`,
 		`DELETE FROM manuscript_comparison_links WHERE project_id = ?`,
+		`DELETE FROM revision_tickets WHERE project_id = ?`,
+		`DELETE FROM executor_runs WHERE project_id = ?`,
+		`DELETE FROM executor_routing WHERE scope = ?`,
 		`DELETE FROM image_generation_sources WHERE project_id = ?`,
 		`DELETE FROM image_generations WHERE project_id = ?`,
 		`DELETE FROM image_reviews WHERE project_id = ?`,
@@ -502,6 +521,18 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 		return "", err
 	}
 	artRows.Close()
+
+	var compTasks, evLinks, evReviews int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE project_id = ? AND kind = ?`, projectID, experimentComparisonTask).Scan(&compTasks)
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM manuscript_comparison_links WHERE project_id = ?`, projectID).Scan(&evLinks)
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM manuscript_evidence_reviews WHERE project_id = ?`, projectID).Scan(&evReviews)
+	if compTasks > 0 || evLinks > 0 || evReviews > 0 {
+		manifest.Unmigrated = &projectArchiveUnmigratedSummary{
+			ComparisonTasks: compTasks,
+			EvidenceLinks:   evLinks,
+			EvidenceReviews: evReviews,
+		}
+	}
 	_ = tx.Rollback()
 
 	if len(objectDigests)+1 > maxProjectArchiveEntries {
@@ -925,6 +956,16 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 	}, nil
 }
 
+func formatArchiveUnmigratedNotice(unmig *projectArchiveUnmigratedSummary) (int, int, int, string) {
+	if unmig == nil || (unmig.ComparisonTasks <= 0 && unmig.EvidenceLinks <= 0 && unmig.EvidenceReviews <= 0) {
+		return 0, 0, 0, "单项目归档仅导入资料、文件版本、已登记文献与工作流阶段成果；配对计算任务与证据复核历史不随归档迁移，导入后需按数据重新计算并核对。"
+	}
+	return unmig.ComparisonTasks, unmig.EvidenceLinks, unmig.EvidenceReviews, fmt.Sprintf(
+		"源项目包含未随单项目归档迁移的配对计算任务 %d 项、稿件证据关联 %d 条、版本证据复核记录 %d 条；导入后不会伪造已核对状态，请按数据文件重新计算并复核。",
+		unmig.ComparisonTasks, unmig.EvidenceLinks, unmig.EvidenceReviews,
+	)
+}
+
 func buildProjectArchivePreview(parsed *parsedProjectArchive) ProjectArchivePreview {
 	citations := make([]projectArchiveCitationSummary, 0, len(parsed.manifest.Citations))
 	for _, c := range parsed.manifest.Citations {
@@ -937,18 +978,23 @@ func buildProjectArchivePreview(parsed *parsedProjectArchive) ProjectArchivePrev
 			VerifiedAt: c.VerifiedAt,
 		})
 	}
+	uTasks, uLinks, uReviews, uNotice := formatArchiveUnmigratedNotice(parsed.manifest.Unmigrated)
 	return ProjectArchivePreview{
-		Title:          parsed.manifest.Project.Title,
-		DisplayName:    parsed.manifest.Project.DisplayName,
-		TemplateID:     parsed.manifest.Project.TemplateID,
-		Goal:           parsed.manifest.Project.Goal,
-		Deliverables:   parsed.manifest.Project.Deliverables,
-		ExportedAt:     parsed.manifest.ExportedAt,
-		Materials:      parsed.manifest.Materials,
-		WorkspaceFiles: parsed.manifest.WorkspaceFiles,
-		Citations:      citations,
-		Artifacts:      parsed.manifest.Artifacts,
-		TotalBytes:     parsed.totalBytes,
+		Title:                     parsed.manifest.Project.Title,
+		DisplayName:               parsed.manifest.Project.DisplayName,
+		TemplateID:                parsed.manifest.Project.TemplateID,
+		Goal:                      parsed.manifest.Project.Goal,
+		Deliverables:              parsed.manifest.Project.Deliverables,
+		ExportedAt:                parsed.manifest.ExportedAt,
+		Materials:                 parsed.manifest.Materials,
+		WorkspaceFiles:            parsed.manifest.WorkspaceFiles,
+		Citations:                 citations,
+		Artifacts:                 parsed.manifest.Artifacts,
+		TotalBytes:                parsed.totalBytes,
+		UnmigratedComparisonTasks: uTasks,
+		UnmigratedEvidenceLinks:   uLinks,
+		UnmigratedEvidenceReviews: uReviews,
+		UnmigratedNotice:          uNotice,
 	}
 }
 
@@ -974,11 +1020,14 @@ func (s *Store) handleProjectArchiveImportPreview(w http.ResponseWriter, r *http
 }
 
 type archiveImportReceipt struct {
-	ArchiveSHA256     string `json:"archiveSha256"`
-	ImportedMaterials int    `json:"importedMaterials"`
-	ImportedFiles     int    `json:"importedFiles"`
-	ImportedCitations int    `json:"importedCitations"`
-	ArtifactCount     int    `json:"artifactCount"`
+	ArchiveSHA256             string `json:"archiveSha256"`
+	ImportedMaterials         int    `json:"importedMaterials"`
+	ImportedFiles             int    `json:"importedFiles"`
+	ImportedCitations         int    `json:"importedCitations"`
+	ArtifactCount             int    `json:"artifactCount"`
+	UnmigratedComparisonTasks int    `json:"unmigratedComparisonTasks,omitempty"`
+	UnmigratedEvidenceLinks   int    `json:"unmigratedEvidenceLinks,omitempty"`
+	UnmigratedEvidenceReviews int    `json:"unmigratedEvidenceReviews,omitempty"`
 }
 
 func resolveArchiveArtifactWorkflow(artifacts []projectArchiveArtifact, templateID string) string {
@@ -1031,13 +1080,22 @@ func (s *Store) replayedArchiveImport(ctx context.Context, db workspaceQuery, ex
 		if receipt.ArchiveSHA256 != "" && archiveSHA256 != "" && receipt.ArchiveSHA256 != archiveSHA256 {
 			return ProjectArchiveImportResult{}, errArchiveImportConflict
 		}
+		_, _, _, uNotice := formatArchiveUnmigratedNotice(&projectArchiveUnmigratedSummary{
+			ComparisonTasks: receipt.UnmigratedComparisonTasks,
+			EvidenceLinks:   receipt.UnmigratedEvidenceLinks,
+			EvidenceReviews: receipt.UnmigratedEvidenceReviews,
+		})
 		return ProjectArchiveImportResult{
-			Project:           existing,
-			ImportedMaterials: receipt.ImportedMaterials,
-			ImportedFiles:     receipt.ImportedFiles,
-			ImportedCitations: receipt.ImportedCitations,
-			ArtifactCount:     receipt.ArtifactCount,
-			Replayed:          true,
+			Project:                   existing,
+			ImportedMaterials:         receipt.ImportedMaterials,
+			ImportedFiles:             receipt.ImportedFiles,
+			ImportedCitations:         receipt.ImportedCitations,
+			ArtifactCount:             receipt.ArtifactCount,
+			Replayed:                  true,
+			UnmigratedComparisonTasks: receipt.UnmigratedComparisonTasks,
+			UnmigratedEvidenceLinks:   receipt.UnmigratedEvidenceLinks,
+			UnmigratedEvidenceReviews: receipt.UnmigratedEvidenceReviews,
+			UnmigratedNotice:          uNotice,
 		}, nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1316,13 +1374,17 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		}
 	}
 
+	uTasks, uLinks, uReviews, uNotice := formatArchiveUnmigratedNotice(parsed.manifest.Unmigrated)
 	if err := appendProjectEvent(ctx, tx, newProjectID, projectEventArchiveImported, requestID, "已导入项目归档", map[string]any{
-		"requestId":         requestID,
-		"archiveSha256":     parsed.archiveSHA256,
-		"importedMaterials": importedMaterials,
-		"importedFiles":     importedFiles,
-		"importedCitations": importedCitations,
-		"artifactCount":     importedArtifacts,
+		"requestId":                 requestID,
+		"archiveSha256":             parsed.archiveSHA256,
+		"importedMaterials":         importedMaterials,
+		"importedFiles":             importedFiles,
+		"importedCitations":         importedCitations,
+		"artifactCount":             importedArtifacts,
+		"unmigratedComparisonTasks": uTasks,
+		"unmigratedEvidenceLinks":   uLinks,
+		"unmigratedEvidenceReviews": uReviews,
 	}); err != nil {
 		return ProjectArchiveImportResult{}, err
 	}
@@ -1343,12 +1405,16 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 	}
 	committed = true
 	return ProjectArchiveImportResult{
-		Project:           project,
-		ImportedMaterials: importedMaterials,
-		ImportedFiles:     importedFiles,
-		ImportedCitations: importedCitations,
-		ArtifactCount:     importedArtifacts,
-		Replayed:          false,
+		Project:                   project,
+		ImportedMaterials:         importedMaterials,
+		ImportedFiles:             importedFiles,
+		ImportedCitations:         importedCitations,
+		ArtifactCount:             importedArtifacts,
+		Replayed:                  false,
+		UnmigratedComparisonTasks: uTasks,
+		UnmigratedEvidenceLinks:   uLinks,
+		UnmigratedEvidenceReviews: uReviews,
+		UnmigratedNotice:          uNotice,
 	}, nil
 }
 

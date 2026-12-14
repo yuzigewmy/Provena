@@ -524,7 +524,7 @@ func TestV12RevisionTicketsAntiFabricationAndSmartPauseAndComponents(t *testing.
 
 	// 4. Schema version check
 	var ver int
-	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil || ver != 73 {
-		t.Fatalf("expected SQLite user_version=73, got %d (%v)", ver, err)
+	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil || ver != workspaceSchemaVersion {
+		t.Fatalf("expected SQLite user_version=%d, got %d (%v)", workspaceSchemaVersion, ver, err)
 	}
 }
