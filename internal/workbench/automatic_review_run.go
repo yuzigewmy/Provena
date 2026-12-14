@@ -56,16 +56,20 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		tickets := compileRevisionTickets(round.Findings)
 		_ = s.saveRevisionTickets(ctx, projectID, reviewID, tickets)
 
-		// SmartPause check on stagnant/declining scores over 2+ rounds in gate-auto mode (§5.6).
+		if round.Score >= float64(review.TargetScore) {
+			return automaticReviewResult(review, automaticReviewTargetMet), nil
+		}
+		// SmartPause check on stagnant/declining scores over 2+ consecutive transitions (§5.6).
 		stalledRounds := countStalledReviewRounds(review.Rounds)
-		if stalledRounds >= 2 && s.getProjectHITLMode(ctx, projectID) == hitlGateAuto {
-			if decision := s.checkProjectSmartPause(ctx, projectID, SmartPauseSignal{StalledReviewRounds: stalledRounds}); decision.ShouldPause {
-				return automaticReviewResult(review, automaticReviewNoProgress), nil
+		if stalledRounds >= 2 {
+			decision := evaluateSmartPause(s.getProjectHITLMode(ctx, projectID), SmartPauseSignal{StalledReviewRounds: stalledRounds})
+			if decision.ShouldPause && decision.ReasonCode == "SMART_PAUSE_REVIEW_STALLED" {
+				out := automaticReviewResult(review, automaticReviewNoProgress)
+				out.pause = decision
+				return out, nil
 			}
 		}
 		switch {
-		case round.Score >= float64(review.TargetScore):
-			return automaticReviewResult(review, automaticReviewTargetMet), nil
 		case len(review.Rounds) >= review.MaxRounds:
 			return automaticReviewResult(review, automaticReviewMaxRounds), nil
 		case len(round.Findings) == 0 || repeatedReviewFindings(review.Rounds):

@@ -9,7 +9,9 @@ const statusLabels = {
   SUCCEEDED: '已完成', FAILED: '审稿失败', INTERRUPTED: '已中断',
 } as const
 const stopLabels = {
-  TARGET_MET: '达到目标分数', MAX_ROUNDS: '达到轮次上限', NO_PROGRESS: '没有可继续的修改',
+  TARGET_MET: '达到目标分数',
+  MAX_ROUNDS: '达到轮次上限',
+  NO_PROGRESS: '已停审（连续停滞或无进展，保留已完成轮次供人工复审）',
 } as const
 const reviewDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 const encoder = new TextEncoder()

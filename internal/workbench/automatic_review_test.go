@@ -228,3 +228,195 @@ func TestAutomaticReviewResumesSavedRoundAndPreservesOriginal(t *testing.T) {
 		t.Fatalf("retry replay dispatched more work: %+v, calls=%d", replayed, calls.Load())
 	}
 }
+
+func TestAutomaticReviewStallBoundary(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	var mode atomic.Int32 // 1 = 7->6->7->8 (no stall), 2 = 7->7->6 (2 consecutive stalls)
+	var step atomic.Int32
+
+	lines := []string{
+		"# 实验稿件",
+		"第一版表述。",
+		"补充结论。",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Messages []inference.Message `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		prompt := ""
+		if len(in.Messages) > 0 {
+			prompt = in.Messages[len(in.Messages)-1].Content
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(prompt, "界定研究范围") || strings.Contains(prompt, "实验计划") {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"# 工作流步骤\\n\\n独立运行。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		n := step.Add(1)
+		m := mode.Load()
+		var out string
+		if m == 1 {
+			// Sequence: R1=7 -> edit -> R2=6 -> edit -> R3=7 -> edit -> R4=8 (TARGET_MET at 8)
+			switch n {
+			case 1:
+				out = `{"score":7,"recommendation":"REVISE","summary":"r1","findings":[{"line":2,"quote":"第一版表述。","severity":"major","finding":"f1","suggestion":"s1"}]}`
+			case 2:
+				out = `{"edits":[{"line":2,"replacement":"第二版表述。"}]}`
+			case 3:
+				out = `{"score":6,"recommendation":"REVISE","summary":"r2","findings":[{"line":2,"quote":"第二版表述。","severity":"major","finding":"f2","suggestion":"s2"}]}`
+			case 4:
+				out = `{"edits":[{"line":2,"replacement":"第三版表述。"}]}`
+			case 5:
+				out = `{"score":7,"recommendation":"REVISE","summary":"r3","findings":[{"line":2,"quote":"第三版表述。","severity":"major","finding":"f3","suggestion":"s3"}]}`
+			case 6:
+				out = `{"edits":[{"line":2,"replacement":"第四版表述。"}]}`
+			case 7:
+				out = `{"score":8,"recommendation":"ACCEPT","summary":"r4","findings":[]}`
+			}
+		} else {
+			// Sequence: R1=7 -> edit -> R2=7 -> edit -> R3=6 -> MUST stop with SMART_PAUSE_REVIEW_STALLED without calling edit 6!
+			switch n {
+			case 1:
+				out = `{"score":7,"recommendation":"REVISE","summary":"r1","findings":[{"line":2,"quote":"第一版表述。","severity":"major","finding":"f1","suggestion":"s1"}]}`
+			case 2:
+				out = `{"edits":[{"line":2,"replacement":"第二版表述。"}]}`
+			case 3:
+				out = `{"score":7,"recommendation":"REVISE","summary":"r2","findings":[{"line":2,"quote":"第二版表述。","severity":"major","finding":"f2","suggestion":"s2"}]}`
+			case 4:
+				out = `{"edits":[{"line":2,"replacement":"第三版表述。"}]}`
+			case 5:
+				out = `{"score":6,"recommendation":"REVISE","summary":"r3","findings":[{"line":2,"quote":"第三版表述。","severity":"major","finding":"f3","suggestion":"s3"}]}`
+			default:
+				t.Errorf("unexpected extra revision call %d after 7->7->6 stall", n)
+				out = `{"edits":[{"line":2,"replacement":"不应出现。"}]}`
+			}
+		}
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", out)
+	}))
+	t.Cleanup(srv.Close)
+
+	model, err := inference.New(inference.Config{BaseURL: srv.URL, Model: "fixture-stall"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandler(store, nil, HandlerConfig{Model: model})
+
+	proj, _, err := store.createProject(ctx, createProjectInput{
+		RequestID:  "stall-proj",
+		Title:      "审稿停滞边界与工作流隔离",
+		TemplateID: "experiment",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.setProjectHITLMode(ctx, proj.ProjectID, hitlGateAuto); err != nil {
+		t.Fatal(err)
+	}
+	// Start an unrelated workflow run with throughStep="scope" so it rests in RANGE_COMPLETED.
+	wfRun, _, err := store.applyWorkflow(ctx, proj.ProjectID, workflowStart, workflowRequest{
+		RequestID:   "unrelated-wf",
+		ThroughStep: "scope",
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.kickTaskQueue(proj.ProjectID, model)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cur, err := store.latestWorkflow(ctx, proj.ProjectID)
+		if err == nil && cur.Status == workflowRangeCompleted {
+			wfRun = cur
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for unrelated workflow RANGE_COMPLETED, got %+v", cur)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	doc, err := store.saveWorkspaceDocument(ctx, proj.ProjectID, "paper/study.md", "", strings.Join(lines, "\n")+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBase := projectsPath + "/" + proj.ProjectID + "/files/versions/" + doc.VersionID + "/automatic-reviews"
+	runReview := func(reqID string, maxRounds, targetScore int) automaticReview {
+		t.Helper()
+		body := fmt.Sprintf(`{"requestId":%q,"target":"顶会标准","maxRounds":%d,"targetScore":%d}`, reqID, maxRounds, targetScore)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1"+revBase, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusAccepted {
+			t.Fatalf("start automatic review = %d: %s", res.Code, res.Body.String())
+		}
+		var started automaticReview
+		if err := json.Unmarshal(res.Body.Bytes(), &started); err != nil {
+			t.Fatal(err)
+		}
+		dl := time.Now().Add(5 * time.Second)
+		for {
+			gReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+revBase+"/"+started.ReviewID, nil)
+			gRes := httptest.NewRecorder()
+			handler.ServeHTTP(gRes, gReq)
+			var cur automaticReview
+			if err := json.Unmarshal(gRes.Body.Bytes(), &cur); err != nil {
+				t.Fatal(err)
+			}
+			if cur.Status == taskSucceeded || cur.Status == taskFailed {
+				return cur
+			}
+			if time.Now().After(dl) {
+				t.Fatalf("timed out waiting for review %s, last=%+v", started.ReviewID, cur)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	// Case A: 7 -> 6 -> 7 -> 8 does NOT trigger stall pause; reaches TARGET_MET at round 4.
+	mode.Store(1)
+	step.Store(0)
+	revRecover := runReview("rev-7-6-7-8", 4, 8)
+	if revRecover.StopReason != automaticReviewTargetMet || len(revRecover.Rounds) != 4 {
+		t.Fatalf("expected 7->6->7->8 to reach TARGET_MET in 4 rounds, got %+v", revRecover)
+	}
+
+	// Case B: 7 -> 7 -> 6 triggers SMART_PAUSE_REVIEW_STALLED at round 3 without advancing to round 4 revision.
+	mode.Store(2)
+	step.Store(0)
+	revStalled := runReview("rev-7-7-6", 5, 9)
+	if revStalled.StopReason != automaticReviewNoProgress || len(revStalled.Rounds) != 3 || step.Load() != 5 {
+		t.Fatalf("expected 7->7->6 to stop after round 3 (5 calls) with NO_PROGRESS, got calls=%d rev=%+v", step.Load(), revStalled)
+	}
+
+	// Verify SMART_PAUSE_REVIEW_STALLED recorded in project_events and unrelated workflow remained untouched.
+	evReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+projectsPath+"/"+proj.ProjectID+"/events?after=0&limit=100", nil)
+	evRes := httptest.NewRecorder()
+	handler.ServeHTTP(evRes, evReq)
+	var evSnap ProjectEventsSnapshot
+	if err := json.Unmarshal(evRes.Body.Bytes(), &evSnap); err != nil {
+		t.Fatal(err)
+	}
+	foundStallReason := false
+	for _, ev := range evSnap.Items {
+		if ev.Kind == projectEventReviewUpdated && ev.EntityID == revStalled.ReviewID {
+			var payload map[string]any
+			if json.Unmarshal(ev.Payload, &payload) == nil && payload["reason"] == "SMART_PAUSE_REVIEW_STALLED" {
+				foundStallReason = true
+			}
+		}
+	}
+	if !foundStallReason {
+		t.Fatalf("expected review.updated event with reason=SMART_PAUSE_REVIEW_STALLED, got %+v", evSnap.Items)
+	}
+	wfAfter, err := store.latestWorkflow(ctx, proj.ProjectID)
+	if err != nil || wfAfter.RunID != wfRun.RunID || wfAfter.Status != workflowRangeCompleted || wfAfter.Revision != wfRun.Revision {
+		t.Fatalf("standalone review mutated unrelated project workflow: before=%+v after=%+v", wfRun, wfAfter)
+	}
+}
