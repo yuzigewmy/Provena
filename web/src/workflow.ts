@@ -272,6 +272,9 @@ export interface WorkflowRun extends WorkflowRunSummary {
   model?: string
   reasoningEffort?: string
   confirmEachStep?: boolean
+  pauseReason?: string
+  pauseMessage?: string
+  nextStepKey?: string
   targetPaperCount?: number
   sourceCount?: number
   language?: 'zh' | 'en'
@@ -536,6 +539,9 @@ function isRun(value: unknown): value is WorkflowRun {
     && (run.model === undefined || typeof run.model === 'string')
     && (run.reasoningEffort === undefined || typeof run.reasoningEffort === 'string')
     && (run.confirmEachStep === undefined || typeof run.confirmEachStep === 'boolean')
+    && (run.pauseReason === undefined || typeof run.pauseReason === 'string')
+    && (run.pauseMessage === undefined || typeof run.pauseMessage === 'string')
+    && (run.nextStepKey === undefined || typeof run.nextStepKey === 'string')
     && (run.sourceCount === undefined || Number.isSafeInteger(run.sourceCount))
     && (run.targetPaperCount === undefined || Number.isSafeInteger(run.targetPaperCount))
     && (run.language === undefined || run.language === 'zh' || run.language === 'en')

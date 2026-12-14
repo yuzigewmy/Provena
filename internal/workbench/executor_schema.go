@@ -382,6 +382,15 @@ func (s *Store) getWorkspaceGeneratorModel(ctx context.Context, versionID string
 	return strings.TrimSpace(model)
 }
 
+func projectHITLModeInTx(ctx context.Context, tx *sql.Tx, projectID string) (string, error) {
+	var mode string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(hitl_mode, '') FROM projects WHERE project_id = ?`, projectID).Scan(&mode)
+	if err != nil {
+		return "", err
+	}
+	return normalizeHITLModeOrDefault(mode), nil
+}
+
 func (s *Store) getProjectHITLMode(ctx context.Context, projectID string) string {
 	var mode string
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(hitl_mode, '') FROM projects WHERE project_id = ?`, projectID).Scan(&mode)

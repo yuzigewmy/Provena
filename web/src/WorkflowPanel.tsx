@@ -393,13 +393,19 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const completedWithSkip = run?.status === 'COMPLETED' && run.steps.some((step) => step.status === 'SKIPPED')
   const canStart = snapshot !== null && (run === null || run.status === 'COMPLETED' || run.status === 'IMPORTED' || cancelled)
   const waiting = run?.status === 'WAITING_CHECKPOINT'
-  const checkpointMessage = run?.confirmEachStep
-    ? (en ? 'Review the completed artifact, then confirm to run the next step.' : '核对已完成的成果后，确认运行下一步。')
-    : run?.workflowKey === softwareRegistrationV2
-      ? (en
-          ? 'Review the user manual draft, then confirm to prepare program materials. If no source code is available, the next step generates a Python sample for review.'
-          : '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。')
-      : checkpointHint
+  const nextStepObj = run?.nextStepKey ? run.steps.find((s) => s.key === run.nextStepKey) : undefined
+  const nextStepLabel = nextStepObj ? workflowStepTitle(locale, nextStepObj.title) : run?.nextStepKey
+  const checkpointMessage = run?.pauseReason === 'STEP_BY_STEP_REVIEW'
+    ? (en
+        ? `Step-by-step approval: review the completed artifact, then click Continue to run "${nextStepLabel ?? 'the next step'}".`
+        : `逐步确认模式：请审阅上方已完成的步骤产物，确认后点击「继续工作流」运行下一步「${nextStepLabel ?? '后续步骤'}」。`)
+    : run?.confirmEachStep
+      ? (en ? 'Review the completed artifact, then confirm to run the next step.' : '核对已完成的成果后，确认运行下一步。')
+      : run?.workflowKey === softwareRegistrationV2
+        ? (en
+            ? 'Review the user manual draft, then confirm to prepare program materials. If no source code is available, the next step generates a Python sample for review.'
+            : '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。')
+        : checkpointHint
   const waitingTopic = run?.status === 'WAITING_TOPIC_CHOICE'
   const rangeCompleted = run?.status === 'RANGE_COMPLETED'
   const pausing = run?.status === 'PAUSING'
@@ -866,7 +872,11 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         onConfirm={(target) => void submit('skip', target)} />}
       {waiting && <p className="workflow-note">{checkpointMessage}</p>}
       {pausing && <p className="workflow-note">{en ? 'You can resume once the current step stops.' : '当前步骤停止后即可继续运行。'}</p>}
-      {paused && <p className="workflow-note">{en ? 'Resuming starts from the first incomplete step. Completed artifacts remain downloadable.' : '继续时从第一个未完成的步骤开始。已完成的成果仍可下载。'}</p>}
+      {paused && <p className="workflow-note">
+        {run?.pauseMessage
+          ? `${workflowStepMessage(locale, run.pauseMessage)}${nextStepLabel ? (en ? ` (Next step: ${nextStepLabel})` : `（待继续步骤：${nextStepLabel}）`) : ''}`
+          : (en ? 'Resuming starts from the first incomplete step. Completed artifacts remain downloadable.' : '继续时从第一个未完成的步骤开始。已完成的成果仍可下载。')}
+      </p>}
       {cancelled && <p className="workflow-note">{en ? 'Completed artifacts remain downloadable.' : '已完成的成果仍可下载。'}</p>}
       {readError && <p className="form-error" role="alert">{workflowStepMessage(locale, readError)}</p>}
       {actionError && <p className="form-error" role="alert">{workflowStepMessage(locale, actionError)}</p>}

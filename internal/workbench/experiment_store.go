@@ -121,6 +121,9 @@ type WorkflowRun struct {
 	TemplateParams      map[string]string      `json:"templateParams,omitempty"`
 	Model               string                 `json:"model,omitempty"`
 	ReasoningEffort     string                 `json:"reasoningEffort,omitempty"`
+	PauseReason         string                 `json:"pauseReason,omitempty"`
+	PauseMessage        string                 `json:"pauseMessage,omitempty"`
+	NextStepKey         string                 `json:"nextStepKey,omitempty"`
 	modelID             string
 	modelConnection     string
 	stepModels          workflowStepModels
@@ -215,7 +218,11 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 	if err := json.Unmarshal([]byte(stepModelsJSON), &run.stepModels); err != nil {
 		return WorkflowRun{}, err
 	}
-	run.ConfirmEachStep = mode == turnModeConfirmAll
+	hitlMode, err := projectHITLModeInTx(ctx, tx, projectID)
+	if err != nil {
+		return WorkflowRun{}, err
+	}
+	run.ConfirmEachStep = mode == turnModeConfirmAll || hitlMode == hitlStepByStep
 	run.Checkpoints = workflowCheckpoints(run.templateCheckpoints, mode)
 	switch {
 	case run.Status == workflowImported:
@@ -342,6 +349,26 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 	}
 	run.AcceptStepKey = acceptableWorkflowStep(run, stages)
 	run.SkipStepKey = skippableWorkflowStep(run, stages)
+	if run.Status == workflowWaiting || run.Status == workflowWaitingTopic || run.Status == workflowRangeCompleted || run.Status == workflowPaused {
+		if run.step >= 0 && run.step < len(stages) {
+			run.NextStepKey = stages[run.step].key
+		}
+		var evSummary, evPayloadRaw string
+		if evErr := tx.QueryRowContext(ctx, `SELECT summary, payload_json FROM project_events
+			WHERE project_id = ? AND entity_id = ? AND kind = ?
+			ORDER BY seq DESC LIMIT 1`, projectID, run.RunID, projectEventWorkflowCheckpoint).Scan(&evSummary, &evPayloadRaw); evErr == nil {
+			run.PauseMessage = evSummary
+			var evPayload map[string]any
+			if json.Unmarshal([]byte(evPayloadRaw), &evPayload) == nil {
+				if reason, ok := evPayload["reason"].(string); ok && reason != "" {
+					run.PauseReason = reason
+				}
+				if nextKey, ok := evPayload["nextStepKey"].(string); ok && nextKey != "" {
+					run.NextStepKey = nextKey
+				}
+			}
+		}
+	}
 	return run, rows.Err()
 }
 
@@ -479,7 +506,7 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 			return WorkflowRun{}, false, errTopicCandidate
 		}
 		current.selectedTopic = req.CandidateNumber
-		queuesWork = current.rangeEnd != topicShortlistStep
+		queuesWork = current.rangeEnd == workflowThroughLast || current.step <= current.rangeEnd
 	case workflowSkip:
 		if current.SkipStepKey == "" || current.SkipStepKey != req.StepKey {
 			return WorkflowRun{}, false, errWorkflowState
@@ -704,7 +731,11 @@ func enqueueWorkflowStep(ctx context.Context, tx *sql.Tx, projectID, runID strin
 	return err
 }
 
-func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string) error {
+func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task Task, status string) error {
+	hitlMode, err := projectHITLModeInTx(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
 	stepStatus := status
 	// The task records interruption, while the run pauses at the same step.
 	pausedByBudget := status == workflowPaused
@@ -714,6 +745,10 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 	completedStep := task.workflowStep
 	step := task.workflowStep
 	var stages []workflowStage
+	checkpointReason := ""
+	if pausedByBudget {
+		checkpointReason = "MODEL_RUN_BUDGET_EXCEEDED"
+	}
 	if status == taskSucceeded {
 		var key, mode, optionsJSON string
 		var templateCheckpoints bool
@@ -725,8 +760,9 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 		}
 		runCfg := parseWorkflowRunConfig(optionsJSON)
 		checkpoints := workflowCheckpoints(templateCheckpoints, mode)
+		requiresTopicChoice := (checkpoints || hitlMode == hitlStepByStep) && key == topicWorkflow && step == topicShortlistStep
 		stages = workflowStagesForRun(key, optionsJSON)
-		if key == topicWorkflow && step == topicShortlistStep && !checkpoints {
+		if key == topicWorkflow && step == topicShortlistStep && !requiresTopicChoice {
 			choice, err := readTopicStep[topicChoice](ctx, tx, task.workflowRunID, step)
 			if err != nil {
 				return err
@@ -745,12 +781,21 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 			step = len(stages) - 1
 		} else {
 			switch {
-			case checkpoints && key == topicWorkflow && step == topicShortlistStep:
+			case requiresTopicChoice:
 				status = workflowWaitingTopic
+				checkpointReason = "WAITING_TOPIC_CHOICE"
 			case end >= 0 && nextStep > end:
 				status = workflowRangeCompleted
-			case mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
+				checkpointReason = "RANGE_COMPLETED"
+			case hitlMode == hitlStepByStep:
 				status = workflowWaiting
+				checkpointReason = "STEP_BY_STEP_REVIEW"
+			case mode == turnModeConfirmAll:
+				status = workflowWaiting
+				checkpointReason = "TURN_CONFIRM_ALL"
+			case checkpoints && stages[step].checkpoint:
+				status = workflowWaiting
+				checkpointReason = "HARD_CHECKPOINT"
 			default:
 				status = taskQueued
 			}
@@ -761,13 +806,18 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 		if err := checkProjectModelRunBudget(ctx, tx, projectID); errors.Is(err, errModelRunBudgetExceeded) {
 			status = workflowPaused
 			pausedByBudget = true
+			checkpointReason = "MODEL_RUN_BUDGET_EXCEEDED"
 		} else if err != nil {
 			return err
 		}
 	}
 	var finalRunStatus, workflowKey, runOptionsJSON string
 	if err := tx.QueryRowContext(ctx, `UPDATE workflow_runs SET
-		status = CASE WHEN ? = 'CANCELLED' AND status = 'PAUSING' THEN 'PAUSED' ELSE ? END,
+		status = CASE
+			WHEN status = 'CANCELLING' THEN 'CANCELLED'
+			WHEN status = 'PAUSING' AND ? <> 'COMPLETED' THEN 'PAUSED'
+			ELSE ?
+		END,
 		step_no = ?, revision = revision + 1 WHERE run_id = ? RETURNING status, workflow_key, COALESCE(options_json, '')`,
 		status, status, step, task.workflowRunID).Scan(&finalRunStatus, &workflowKey, &runOptionsJSON); err != nil {
 		return err
@@ -795,23 +845,31 @@ func finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID string, task 
 		if step >= 0 && step < len(stages) {
 			nextStepKey = stages[step].key
 		}
+		if finalRunStatus == workflowPaused && checkpointReason == "" {
+			checkpointReason = "MANUAL_PAUSE"
+		}
 		checkpointPayload := map[string]any{
 			"runId":       task.workflowRunID,
 			"workflowKey": workflowKey,
+			"stepKey":     completedStepKey,
 			"status":      finalRunStatus,
 			"nextStepKey": nextStepKey,
+			"reason":      checkpointReason,
 		}
 		checkpointSummary := fmt.Sprintf("工作流到达检查点或暂停（%s）", finalRunStatus)
-		if pausedByBudget {
+		switch {
+		case pausedByBudget:
 			checkpointPayload["reason"] = "MODEL_RUN_BUDGET_EXCEEDED"
 			checkpointSummary = "工作流因项目模型运行次数达技术上限而暂停，调高上限后可继续原步骤"
+		case checkpointReason == "STEP_BY_STEP_REVIEW":
+			checkpointSummary = fmt.Sprintf("逐步确认模式（step-by-step）：已完成步骤 %s，暂停等待确认后再运行下一步 %s", completedStepKey, nextStepKey)
 		}
 		if err := appendProjectEvent(ctx, tx, projectID, projectEventWorkflowCheckpoint, task.workflowRunID,
 			checkpointSummary, checkpointPayload); err != nil {
 			return err
 		}
 	}
-	if status == taskQueued {
+	if finalRunStatus == taskQueued {
 		return enqueueWorkflowStep(ctx, tx, projectID, task.workflowRunID, step, stages[step])
 	}
 	return nil
