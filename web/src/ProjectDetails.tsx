@@ -20,6 +20,8 @@ import type { ComparisonReviewTarget } from './EvidenceReview'
 import { ProjectEventsPanel } from './ProjectEventsPanel'
 import { ProjectMemorySummary } from './ProjectMemorySummary'
 import { ProjectTaskQueue } from './ProjectTaskQueue'
+import type { Project, ProjectNextAction } from './projects'
+import type { WorkspaceReviewTarget } from './WorkspacePanel'
 import { QuestionnairePanel } from './QuestionnairePanel'
 import { RestrictedScriptPanel } from './RestrictedScriptPanel'
 import { ReviewNoticeDetail } from './ReviewNoticeDetail'
@@ -30,7 +32,6 @@ import { bundleAddState } from './WorkspaceBundle'
 import type { BundleEntry, BundleSelection } from './WorkspaceBundle'
 import type { Material } from './materials'
 import { errorMessage, getProject, ProjectApiError } from './projects'
-import type { Project } from './projects'
 import {
   isManuscriptSelection, isManuscriptSelections, isTurnReferences, manuscriptSelectionLimit, sameManuscriptSelection, turnReferenceLimit,
 } from './turns'
@@ -213,11 +214,14 @@ export function ProjectDetails({
   const locale = useLocale()
   const [detail, setDetail] = useState<DetailState>({ kind: 'loading' })
   const [retry, setRetry] = useState(0)
+  // Returning to an existing project without an explicit URL/deep-link or fresh creation launch
+  // opens Overview so the single primary Next Action card prompts the user to resume their exact version/decision.
   const hasExplicitTab = Boolean(
     workflowRunLink || taskLink || scriptRunLink || reviewLink
     || launch?.startMode === 'start_workflow' || launch?.startMode === 'collaborate'
     || launch?.intent
-    || tabFromLocation(),
+    || tabFromLocation()
+    || !launch,
   )
   const smartTabApplied = useRef(hasExplicitTab)
   const [activeTab, setActiveTab] = useState<ProjectDomainTab>(() =>
@@ -238,6 +242,7 @@ export function ProjectDetails({
   const [aiReadiness, setAiReadiness] = useState<RoleReadiness>()
   const [comparisonReviewTarget, setComparisonReviewTarget] = useState<ComparisonReviewTarget>()
   const [focusSourceLinkId, setFocusSourceLinkId] = useState<string>()
+  const [workspaceReviewTarget, setWorkspaceReviewTarget] = useState<WorkspaceReviewTarget>()
   const [externalEvidenceRevision, setExternalEvidenceRevision] = useState(0)
 
   useEffect(() => {
@@ -686,6 +691,49 @@ export function ProjectDetails({
           {/* 1. Overview & Memory */}
           {shouldMountTab('overview') && (
             <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'overview'}>
+              <ProjectMemorySummary
+                projectId={project.projectId}
+                active={effectiveTab === 'overview'}
+                onRunNextAction={(action: ProjectNextAction) => {
+                  if (action.kind === 'workflow') {
+                    // Navigate to the workflow run only; never auto-execute Continue!
+                    selectTab('workflow', { pushHistory: true, hash: '#project-workflow' })
+                    return
+                  }
+                  if (action.kind === 'reviewEvidence' && action.versionId) {
+                    setFocusSourceLinkId(action.sourceLinkId)
+                    setWorkspaceReviewTarget((prev) => ({
+                      versionId: action.versionId!,
+                      path: action.path,
+                      sourceLinkId: action.sourceLinkId,
+                      line: action.line && action.line > 0 ? action.line : undefined,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }))
+                    selectTab('manuscript', { pushHistory: true })
+                    return
+                  }
+                  if (action.kind === 'resumeFile' && action.versionId) {
+                    setFocusSourceLinkId(undefined)
+                    setWorkspaceReviewTarget((prev) => ({
+                      versionId: action.versionId!,
+                      path: action.path,
+                      line: action.line && action.line > 0 ? action.line : undefined,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }))
+                    selectTab('manuscript', { pushHistory: true })
+                    return
+                  }
+                  // action.kind === 'start'
+                  if (project.templateId === 'market_research' || project.templateId === 'literature_review') {
+                    selectTab('materials', { pushHistory: true })
+                  } else if (project.templateId === 'interactive_survey') {
+                    selectTab('compute', { pushHistory: true })
+                  } else {
+                    selectTab('manuscript', { pushHistory: true })
+                  }
+                }}
+              />
+              {reviewLink && <ReviewNoticeDetail projectId={project.projectId} reviewLink={reviewLink} />}
               <dl className="project-properties">
                 {project.displayName && project.displayName !== project.title && (
                   <div><dt>{t(locale, 'details.researchTitle')}</dt><dd dir="auto">{project.title}</dd></div>
@@ -714,9 +762,7 @@ export function ProjectDetails({
                   </div>
                 </details>
               )}
-              {reviewLink && <ReviewNoticeDetail projectId={project.projectId} reviewLink={reviewLink} />}
               {!hasWorkflow && <ExecutorProjectPanel projectId={project.projectId} />}
-              <ProjectMemorySummary projectId={project.projectId} />
               <ProjectTaskQueue projectId={project.projectId} active={effectiveTab === 'overview'} onStopped={refreshWorkflow} />
               <ProjectEventsPanel projectId={project.projectId} />
             </div>
@@ -766,6 +812,7 @@ export function ProjectDetails({
                   bundleSelection={bundleSelection}
                   externalEvidenceRevision={externalEvidenceRevision}
                   focusSourceLinkId={focusSourceLinkId}
+                  reviewTarget={workspaceReviewTarget}
                   onRequestComparisonRerun={(target) => {
                     setComparisonReviewTarget(target)
                     selectTab('compute', { pushHistory: true })

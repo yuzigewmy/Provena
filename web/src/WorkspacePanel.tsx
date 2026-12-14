@@ -19,6 +19,7 @@ import type { BundleSelection } from './WorkspaceBundle'
 import { WorkspaceHTMLPreview } from './WorkspaceHTMLPreview'
 import { WorkspaceVersionDiff } from './WorkspaceVersionDiff'
 import { errorMessage, ProjectApiError } from './projects'
+import { saveLastEditPosition } from './ProjectMemorySummary'
 import { engineeringDocumentTemplates, researchBriefPath, researchDocumentTemplates } from './researchDocuments'
 import type { ResearchDocumentTemplate } from './researchDocuments'
 import { isManuscriptSelection, manuscriptSelectionByteLimit, manuscriptSelectionLimit, sameManuscriptSelection } from './turns'
@@ -355,15 +356,24 @@ function VersionHistory({ projectId, document, restoreBlocked, onRestore, select
   </div>
 }
 
+export interface WorkspaceReviewTarget {
+  versionId: string
+  path?: string
+  sourceLinkId?: string
+  line?: number
+  seq: number
+}
+
 type Destination =
   | { kind: 'open'; path: string }
   | { kind: 'create'; path: string; content: string }
   | { kind: 'import'; path: string; file: File }
+  | { kind: 'review'; path: string; target: WorkspaceReviewTarget }
 type Operation = Destination['kind'] | 'save' | 'reload' | 'restore' | 'delete'
 
-const destinationLabel = { open: '打开', create: '创建', import: '导入' }
+const destinationLabel = { open: '打开', create: '创建', import: '导入', review: '定位' }
 const progress: Record<Operation, string> = {
-  open: '正在打开文件…', create: '正在创建文件…', import: '正在导入稿件…',
+  open: '正在打开文件…', create: '正在创建文件…', import: '正在导入稿件…', review: '正在定位指定版本…',
   save: '正在保存…', reload: '正在重新加载…', restore: '正在恢复版本…', delete: '正在删除文件…',
 }
 
@@ -380,6 +390,7 @@ type WorkspaceProps = {
   bundleSelection: BundleSelection
   externalEvidenceRevision?: number
   focusSourceLinkId?: string
+  reviewTarget?: WorkspaceReviewTarget
   onRequestComparisonRerun?: (target: ComparisonReviewTarget) => void
 }
 
@@ -400,6 +411,7 @@ function ProjectWorkspace({
   bundleSelection,
   externalEvidenceRevision = 0,
   focusSourceLinkId,
+  reviewTarget,
   onRequestComparisonRerun,
 }: WorkspaceProps) {
   const availableTemplates: ReadonlyArray<ResearchDocumentTemplate> = isEngineering
@@ -482,6 +494,7 @@ function ProjectWorkspace({
     setSelection(undefined)
     setConflict(false)
     setJumpedLine(undefined)
+    saveLastEditPosition(projectId, { path: next.path, versionId: next.versionId })
   }
 
   function changeEditorFontSize(next: EditorFontSize) {
@@ -506,6 +519,9 @@ function ProjectWorkspace({
     control.scrollTop = Math.max(0, Math.round(ratio * Math.max(0, control.scrollHeight - control.clientHeight)))
     control.scrollIntoView({ block: 'nearest' })
     setJumpedLine(targetLine)
+    if (document) {
+      saveLastEditPosition(projectId, { path: document.path, versionId: document.versionId, line: targetLine })
+    }
     selectText(control)
   }
 
@@ -580,6 +596,10 @@ function ProjectWorkspace({
   }
 
   function goTo(next: Destination) {
+    if (next.kind === 'review') {
+      void applyReviewTarget(next.target)
+      return
+    }
     const { kind, path } = next
     void run(kind, async (signal) => {
       if (kind === 'open') return readText(projectId, path, signal)
@@ -588,6 +608,60 @@ function ProjectWorkspace({
       return saveText(projectId, path, content, '', signal)
     })
   }
+
+  const appliedReviewSeqRef = useRef(0)
+
+  async function applyReviewTarget(target: WorkspaceReviewTarget) {
+    if (operation.current || applying) return
+    const controller = new AbortController()
+    operation.current = controller
+    setBusy('review')
+    setError('')
+    setDestination(undefined)
+    try {
+      const signal = requestSignal(controller, 15_000)
+      const targetDoc = await readVersion(projectId, target.versionId, signal)
+      signal.throwIfAborted()
+      const latestDoc = await readText(projectId, targetDoc.path, signal)
+      if (controller.signal.aborted) return
+      loadDocument(latestDoc)
+      if (targetDoc.versionId !== latestDoc.versionId) {
+        // Target is an older historical version: open VersionHistory strictly read-only without guessing shifted line numbers.
+        setHistory(true)
+        setHistoryVersion(targetDoc.versionId)
+        setHistoryFinding(undefined)
+      } else {
+        setHistory(false)
+        setHistoryVersion(undefined)
+        setHistoryFinding(undefined)
+        if (target.line && target.line >= 1) {
+          const lineToJump = target.line
+          window.requestAnimationFrame(() => {
+            jumpToLine(lineToJump)
+          })
+        }
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(errorMessage(cause))
+    } finally {
+      operation.current = null
+      if (!controller.signal.aborted) setBusy(undefined)
+    }
+  }
+
+  useEffect(() => {
+    if (!reviewTarget || reviewTarget.seq === appliedReviewSeqRef.current) return
+    appliedReviewSeqRef.current = reviewTarget.seq
+    if (dirty) {
+      setDestination({
+        kind: 'review',
+        path: reviewTarget.path ?? currentPath ?? reviewTarget.versionId.slice(0, 8),
+        target: reviewTarget,
+      })
+      return
+    }
+    void applyReviewTarget(reviewTarget)
+  }, [reviewTarget, dirty, currentPath])
 
   function requestDestination(next: Destination) {
     if (operation.current || applying) return

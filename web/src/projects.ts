@@ -430,9 +430,20 @@ export interface ProjectMethodologyFile {
   label: string
   path: string
   present: boolean
+  recommended?: boolean
   versionId?: string
   sha256?: string
   updatedAt?: string
+}
+
+export interface ProjectNextAction {
+  kind: 'workflow' | 'reviewEvidence' | 'resumeFile' | 'start'
+  runId?: string
+  versionId?: string
+  path?: string
+  sourceLinkId?: string
+  line?: number
+  reason: string
 }
 
 export interface ProjectMemorySummary {
@@ -446,6 +457,7 @@ export interface ProjectMemorySummary {
     goal?: string
     deliverables?: string
   }
+  nextAction?: ProjectNextAction
   reviewDefaults?: CreateProjectReviewOptions
   researchBrief?: ProjectMemoryBrief
   claimLedger?: ProjectClaimLedgerSummary
@@ -527,6 +539,18 @@ function isMethodologyFile(value: unknown): value is ProjectMethodologyFile {
     && typeof value.label === 'string'
     && typeof value.path === 'string'
     && typeof value.present === 'boolean'
+    && (value.recommended === undefined || typeof value.recommended === 'boolean')
+}
+
+function isNextAction(value: unknown): value is ProjectNextAction {
+  return isRecord(value)
+    && (value.kind === 'workflow' || value.kind === 'reviewEvidence' || value.kind === 'resumeFile' || value.kind === 'start')
+    && typeof value.reason === 'string'
+    && (value.runId === undefined || typeof value.runId === 'string')
+    && (value.versionId === undefined || typeof value.versionId === 'string')
+    && (value.path === undefined || typeof value.path === 'string')
+    && (value.sourceLinkId === undefined || typeof value.sourceLinkId === 'string')
+    && (value.line === undefined || (typeof value.line === 'number' && Number.isSafeInteger(value.line) && value.line >= 0))
 }
 
 function isProjectMemorySummary(value: unknown): value is ProjectMemorySummary {
@@ -535,6 +559,7 @@ function isProjectMemorySummary(value: unknown): value is ProjectMemorySummary {
     && typeof value.project.projectId === 'string'
     && typeof value.project.title === 'string'
     && isTemplateId(value.project.templateId)
+    && (value.nextAction === undefined || isNextAction(value.nextAction))
     && isNonNegativeInt(value.verifiedCitationCount)
     && isNonNegativeInt(value.completedComparisonCount)
     && (value.reviewDefaults === undefined || isReviewOptions(value.reviewDefaults))

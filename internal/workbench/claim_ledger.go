@@ -39,13 +39,14 @@ type projectClaimLedgerSummary struct {
 }
 
 type projectMethodologyFile struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Path      string `json:"path"`
-	Present   bool   `json:"present"`
-	VersionID string `json:"versionId,omitempty"`
-	SHA256    string `json:"sha256,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Path        string `json:"path"`
+	Present     bool   `json:"present"`
+	Recommended bool   `json:"recommended,omitempty"`
+	VersionID   string `json:"versionId,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
 
 var trackedMethodologyDocs = []struct {
@@ -180,6 +181,54 @@ func (s *Store) readProjectClaimLedger(ctx context.Context, tx *sql.Tx, projectI
 	parsed.SHA256 = file.SHA256
 	parsed.UpdatedAt = file.CreatedAt
 	return &parsed, nil
+}
+
+func isMethodologyRecommendedForProject(docID string, project Project) bool {
+	text := strings.ToLower(project.Title + " " + project.Goal + " " + project.Deliverables)
+	isNetwork := strings.Contains(text, "network") || strings.Contains(text, "graph") ||
+		strings.Contains(project.Title+project.Goal, "复杂网络") || strings.Contains(project.Title+project.Goal, "图网络")
+	if docID == "network-dataset-card" || docID == "network-simulation-protocol" {
+		return isNetwork
+	}
+	switch project.TemplateID {
+	case "paper", "chinese_paper", "humanities_paper", "thesis", "course_paper", "course_report", "existing_materials":
+		switch docID {
+		case "brief", "claim-ledger", "paper-narrative", "chapter-table-plan", "manuscript-blackboard":
+			return true
+		}
+	case "experiment", "market_research", "math_modeling", "big_data_contest":
+		switch docID {
+		case "brief", "claim-ledger", "experiment-plan", "negative-results", "red-team-premortem":
+			return true
+		}
+	case "topic", "proposal", "full_research":
+		switch docID {
+		case "brief", "contract", "claim-ledger", "red-team-premortem", "experiment-plan", "paper-narrative":
+			return true
+		}
+	case "automatic_review":
+		switch docID {
+		case "claim-ledger", "rebuttal-faq":
+			return true
+		}
+	default:
+		switch docID {
+		case "brief", "claim-ledger":
+			return true
+		}
+	}
+	return false
+}
+
+func readProjectMethodologyFilesForProject(ctx context.Context, tx *sql.Tx, project Project) ([]projectMethodologyFile, error) {
+	items, err := readProjectMethodologyFiles(ctx, tx, project.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].Recommended = items[i].Present || isMethodologyRecommendedForProject(items[i].ID, project)
+	}
+	return items, nil
 }
 
 func readProjectMethodologyFiles(ctx context.Context, tx *sql.Tx, projectID string) ([]projectMethodologyFile, error) {

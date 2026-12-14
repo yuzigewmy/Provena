@@ -1,8 +1,37 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { t, templateLabel, useLocale } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 import { errorMessage, getProjectMemorySummary } from './projects'
-import type { ProjectMemorySummary as MemorySummaryData } from './projects'
+import type { ProjectMemorySummary as MemorySummaryData, ProjectNextAction } from './projects'
+
+export interface StoredLastEditPosition {
+  path: string
+  versionId: string
+  line?: number
+}
+
+export function readLastEditPosition(projectId: string): StoredLastEditPosition | null {
+  try {
+    const raw = localStorage.getItem(`research.last-edit.${projectId}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredLastEditPosition> | null
+    if (!parsed || typeof parsed.path !== 'string' || typeof parsed.versionId !== 'string') return null
+    const line = typeof parsed.line === 'number' && Number.isSafeInteger(parsed.line) && parsed.line >= 1
+      ? parsed.line
+      : undefined
+    return { path: parsed.path, versionId: parsed.versionId, line }
+  } catch {
+    return null
+  }
+}
+
+export function saveLastEditPosition(projectId: string, pos: StoredLastEditPosition) {
+  try {
+    localStorage.setItem(`research.last-edit.${projectId}`, JSON.stringify(pos))
+  } catch {
+    // Ignore storage quota restrictions.
+  }
+}
 
 type MemoryState =
   | { kind: 'idle' }
@@ -53,15 +82,40 @@ const workflowStatusLabels: Record<WorkbenchLanguage, Record<string, string>> = 
 
 const experimentDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
-export function ProjectMemorySummary({ projectId }: { projectId: string }) {
+export function ProjectMemorySummary({
+  projectId,
+  active = false,
+  onRunNextAction,
+}: {
+  projectId: string
+  active?: boolean
+  onRunNextAction?: (action: ProjectNextAction) => void
+}) {
   const locale = useLocale()
+  const en = locale === 'en'
   const headingId = useId()
   const [open, setOpen] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<MemoryState>({ kind: 'idle' })
+  const wasActiveRef = useRef(false)
+  const loadedOnceRef = useRef(false)
 
   useEffect(() => {
-    if (!open) return
+    if (active && !wasActiveRef.current) {
+      wasActiveRef.current = true
+      if (loadedOnceRef.current) {
+        setAttempt((v) => v + 1)
+      }
+      return
+    }
+    if (!active) {
+      wasActiveRef.current = false
+    }
+  }, [active])
+
+  useEffect(() => {
+    if (!active && !open) return
+    loadedOnceRef.current = true
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
     setState((prev) => ({ kind: 'loading', data: 'data' in prev ? prev.data : undefined }))
@@ -77,16 +131,80 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
       }
     })
     return () => controller.abort()
-  }, [projectId, open, attempt])
+  }, [projectId, active, open, attempt])
 
   const data = 'data' in state ? state.data : undefined
+  const nextAction = data?.nextAction
+  const storedLastEdit = nextAction?.kind === 'resumeFile' ? readLastEditPosition(projectId) : null
+  const resumeLine = storedLastEdit && storedLastEdit.versionId === nextAction?.versionId ? storedLastEdit.line : undefined
+
+  const primaryActionLabel = (() => {
+    if (!nextAction) return ''
+    switch (nextAction.kind) {
+      case 'workflow':
+        return en ? 'Open Workflow Run →' : '前往工作流审阅 →'
+      case 'reviewEvidence':
+        return en ? 'Review Evidence in Manuscript →' : '前往稿件复核证据 →'
+      case 'resumeFile':
+        return resumeLine
+          ? (en ? `Resume Editing (Line ${resumeLine}) →` : `继续编辑（第 ${resumeLine} 行） →`)
+          : (en ? 'Resume Editing File →' : '继续编辑最近文稿 →')
+      case 'start':
+      default:
+        return en ? 'Start First Step →' : '开始首项操作 →'
+    }
+  })()
+
+  const recommendedMethodology = data?.methodologyFiles?.filter((m) => m.present || m.recommended !== false) ?? []
+  const extraMethodology = data?.methodologyFiles?.filter((m) => !m.present && m.recommended === false) ?? []
 
   return (
-    <details
-      className="project-memory-summary"
-      aria-labelledby={headingId}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
+    <>
+      {nextAction && onRunNextAction && (
+        <section
+          className={`workflow-bridge-banner${nextAction.kind === 'reviewEvidence' ? ' warn' : ''}`}
+          aria-label={en ? 'Recommended next step' : '当前推荐下一步'}
+          style={{ marginBlockEnd: '0.85rem' }}
+        >
+          <div className="workflow-bridge-copy">
+            <strong>
+              {nextAction.kind === 'workflow' && (en ? 'Next Decision · Workflow Awaiting Review' : '下一步决策 · 工作流待审阅')}
+              {nextAction.kind === 'reviewEvidence' && (en ? 'Next Decision · Manuscript Evidence Needs Review' : '下一步决策 · 稿件证据需重看')}
+              {nextAction.kind === 'resumeFile' && (en ? 'Continue Where You Left Off' : '继续上次未完的编辑')}
+              {nextAction.kind === 'start' && (en ? 'Recommended First Action' : '推荐首项本地操作')}
+            </strong>
+            <span className="workflow-note">
+              {nextAction.reason}
+              {nextAction.path && (
+                <> · <code>{nextAction.path}</code></>
+              )}
+              {nextAction.versionId && (
+                <> ({en ? 'version' : '版本'} <code>{nextAction.versionId.slice(0, 8)}</code>)</>
+              )}
+              {(nextAction.line || resumeLine) ? (
+                <> · {en ? `Line ${nextAction.line || resumeLine}` : `第 ${nextAction.line || resumeLine} 行`}</>
+              ) : null}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="button primary"
+            onClick={() => onRunNextAction({
+              ...nextAction,
+              line: nextAction.line || resumeLine,
+            })}
+          >
+            {primaryActionLabel}
+          </button>
+        </section>
+      )}
+      <details
+        className="project-memory-summary"
+        aria-labelledby={headingId}
+        onToggle={(event) => {
+          if (event.target === event.currentTarget) setOpen(event.currentTarget.open)
+        }}
+      >
       <summary id={headingId}>{t(locale, 'panel.memorySummary')}</summary>
       <div className="project-memory-body">
         <div className="project-management-actions">
@@ -201,16 +319,31 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
             {data.methodologyFiles && data.methodologyFiles.length > 0 && (
               <div className="project-memory-section" aria-label="研究方法论文档就绪度">
                 <h5>
-                  研究方法论文档（{data.methodologyFiles.filter((item) => item.present).length}/{data.methodologyFiles.length} 已建立）
+                  研究方法论文档（{recommendedMethodology.filter((item) => item.present).length}/{recommendedMethodology.length} 推荐项已建立）
                 </h5>
                 <ul className="project-methodology-chips" role="list">
-                  {data.methodologyFiles.map((item) => (
+                  {recommendedMethodology.map((item) => (
                     <li key={item.id} data-present={item.present} title={item.path}>
                       <span>{item.label}</span>
                       <span className="project-methodology-state">{item.present ? '已建' : '待建'}</span>
                     </li>
                   ))}
                 </ul>
+                {extraMethodology.length > 0 && (
+                  <details style={{ marginBlockStart: '0.45rem' }}>
+                    <summary className="project-management-help" style={{ cursor: 'pointer' }}>
+                      展开其余领域专项文档清单（{extraMethodology.length} 项）
+                    </summary>
+                    <ul className="project-methodology-chips" role="list" style={{ marginBlockStart: '0.35rem' }}>
+                      {extraMethodology.map((item) => (
+                        <li key={item.id} data-present={item.present} title={item.path}>
+                          <span>{item.label}</span>
+                          <span className="project-methodology-state">{item.present ? '已建' : '选配'}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
             )}
             <div className="project-memory-section">
@@ -352,5 +485,6 @@ export function ProjectMemorySummary({ projectId }: { projectId: string }) {
         )}
       </div>
     </details>
+    </>
   )
 }
