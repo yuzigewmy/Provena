@@ -35,7 +35,7 @@
 
 **Provena** is a **local-first web workbench** built for academic researchers, graduate students, lab engineers, and modeling/data competition teams. It compiles the entire frontend and PDF.js assets into a single ~23 MiB executable backed by local SQLite (WAL, Schema v68) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
 
-> **Core Philosophy**: Bring-Your-Own-Model (BYO) only—connect any OpenAI-compatible endpoint via runtime environment variables with zero credential persistence, zero cloud lock-in, and zero billing/credit/quota accounts. Project isolation, SHA-256 integrity checks, optimistic concurrency control, and idempotent requests are enforced throughout.
+> **Core Philosophy**: Local-first by default—edit manuscripts, run staged structure & numerical checks, execute paired CSV comparisons, and run pure-Go survey statistics with zero model accounts configured. When enabling AI features (BYO model only, zero platform billing/quotas), manually saved CC-Switch API-key profiles live in the isolated `.provena/cc-switch/cc-switch.db` database (injected via loopback `/internal/llm-proxy`) and CLI OAuth sessions live under `.provena/homes/{claude,codex}`, kept separate from workspace backups. Project isolation, SHA-256 integrity checks, optimistic concurrency control, and idempotent requests are enforced throughout.
 
 ---
 
@@ -131,6 +131,9 @@ go build -tags embedweb -trimpath -ldflags "-s -w" -o ./dist/research-agent ./cm
 
 Open **<http://127.0.0.1:8080>** in your browser. On Windows, output `./dist/research-agent.exe`. The embedded binary can be copied to any standalone folder and run without `web/dist`.
 
+- **Local Mode (No AI Account Required)**: Create projects, edit/import Markdown manuscripts, run paired CSV calculations, bind and verify manuscript numbers, and run survey analytics immediately in an empty environment.
+- **Enabling Built-in Dual CLIs & Model Profiles**: AI workflows, Copilot, and peer reviews run through isolated Claude CLI / Codex CLI binaries under `.provena/runtime/` (prepare via `scripts/bundle-runtime.sh` or `PROVENA_CLAUDE_BIN` / `PROVENA_CODEX_BIN`). Open **Model Connection** in the left rail to add or import a profile, test connectivity, and save role routing.
+
 ### 2. Development Mode
 
 ```bash
@@ -143,9 +146,13 @@ pnpm --dir web run dev
 
 ---
 
-## Configuration
+## Profile Storage, Host Isolation & Data Access Boundaries
 
-All credentials and host paths are injected exclusively via process environment variables—never written into the database, backups, source files, or logs.
+Provena keeps **workspace project backups** separate from **local model credentials**:
+
+- **Isolated Profile Storage & Removal**: Profiles saved in the UI (including API keys) are stored in `.provena/cc-switch/cc-switch.db`, and CLI OAuth login files live under `.provena/homes/{claude,codex}`. Delete individual profiles anytime in **Model Connection** or remove `.provena/cc-switch/` and `.provena/homes/` to reset. Workspace backup ZIPs and project archives **never** include `.provena/` credentials; reconnect models separately after restoring to another machine.
+- **Host CLI Isolation**: One-click host import copies `~/.cc-switch/cc-switch.db` read-only into `.provena/cc-switch/cc-switch.db`; read-only host sharing opens the host DB with `mode=ro&query_only=ON`; deleting or editing `.provena` profiles never mutates host `~/.cc-switch`, `~/.claude`, or `~/.codex`.
+- **Material Access vs. Outbound Scope**: When running AI tasks or Copilot turns, distinguish four scopes: (1) **Accessible in local CLI sandbox** (workspace files and PII-masked table previews staged locally—staging alone does not mean all files were transmitted), (2) **Explicitly included in prompt** (instructions, selected quotes, pinned source metadata), (3) **Sent on CLI tool read** (files the CLI reads during execution and sends to your configured model provider), and (4) **Web/metadata search** (queries sent when web search is enabled). Optional environment variables are listed below.
 
 ### A. User-Supplied Models (OpenAI-Compatible)
 

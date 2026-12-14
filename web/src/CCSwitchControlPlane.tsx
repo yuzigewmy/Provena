@@ -364,7 +364,10 @@ export function CCSwitchControlPlane() {
         <div>
           <h3>内置双 CLI 执行器与 CC-Switch 控制面（Claude CLI / Codex CLI · .provena 全隔离）</h3>
           <p className="model-connection-note">
-            全部模块统一运行在内置 <code>.provena/runtime/</code> 双 CLI 上（无旧版直连 HTTP 执行器），经本地零明文回环代理（<code>/internal/llm-proxy</code>）注入凭据；支持只读导入或只读共享本机 <code>~/.cc-switch</code> 档案，绝不写入或影响本机 CLI 配置。
+            全部模块统一运行在内置 <code>.provena/runtime/</code> 双 CLI 上，经本地回环代理（<code>/internal/llm-proxy</code>）向运行沙箱注入凭据。手工保存的 API Key 存于本机隔离库 <code>.provena/cc-switch/cc-switch.db</code>，OAuth 登录态存于 <code>.provena/homes/</code>（均不包含在工作区备份 ZIP 内，删除本地档案不影响宿主机 <code>~/.cc-switch</code> / <code>~/.claude</code> / <code>~/.codex</code>）。
+          </p>
+          <p className="model-connection-note">
+            资料发送边界：区分「本机沙箱可访问」（挂载到临时运行目录供 CLI 按需读取，挂载量不等于实际外发量）、「明确放入请求」（当前指令与已选引用片段）、「可能按工具调用发送」（CLI 调用读取工具后发往所选模型服务商的内容）及「联网检索」（开启联网搜索时发起的外部检索）。
           </p>
         </div>
         <button type="button" className="button outline ccswitch-mini-btn" disabled={busy} onClick={() => void refreshAll()}>
