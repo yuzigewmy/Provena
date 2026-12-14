@@ -65,7 +65,7 @@ func (c conversation) startReply(ctx context.Context, projectID string, input se
 				stopSave()
 			}
 		}()
-		c.reply(replyCtx, model, project, turn)
+		c.reply(replyCtx, model, project, turn, input)
 	}()
 	return turn, true, nil
 }

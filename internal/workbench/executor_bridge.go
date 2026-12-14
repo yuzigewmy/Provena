@@ -426,8 +426,8 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 		ExtraHeaders:      resolved.ExtraHeaders,
 		WireAPI:           resolved.WireAPI,
 		MaxTurns:          route.MaxTurns,
-		AllowWebSearch:    route.AllowWebSearch,
-		EnablePeerMCP:     route.EnablePeerMCP,
+		AllowWebSearch:    route.AllowWebSearch && spec.AllowWebSearch,
+		EnablePeerMCP:     route.EnablePeerMCP && spec.EnablePeerMCP,
 		AdversarialStatus: advStatus,
 		MaxProxyRequests:  max(route.MaxTurns*4, 40),
 		OnDispatch: func(dCtx context.Context) error {
@@ -464,7 +464,7 @@ func (b *ExecutorBridge) ResolveDispatch(ctx context.Context, spec executor.Task
 // StageProjectContext populates WorkspaceFiles, ReadOnlyMaterials (PII-masked CSV/TSV),
 // BlackboardJSON, and VerifiedSourcesJSON onto spec from Store.
 func (b *ExecutorBridge) StageProjectContext(ctx context.Context, projectID string, spec *executor.TaskSpec) {
-	if b == nil || b.Store == nil || projectID == "" {
+	if b == nil || b.Store == nil || projectID == "" || spec.ExplicitScope {
 		return
 	}
 	// 1. Blackboard snapshot.
@@ -563,7 +563,7 @@ func (b *ExecutorBridge) runWorkflowTaskWithGate(
 			stagedBB = bb
 			stagedBBSHA = sha
 			hasStagedBB = true
-			if len(spec.BlackboardJSON) == 0 && len(raw) > 0 {
+			if !spec.ExplicitScope && len(spec.BlackboardJSON) == 0 && len(raw) > 0 {
 				spec.BlackboardJSON = raw
 			}
 		}
@@ -841,29 +841,61 @@ func (b *ExecutorBridge) hasIsolatedOAuthCred(appType string) bool {
 type executorCtxKey struct{}
 
 type executorCallContext struct {
-	bridge    *ExecutorBridge
-	projectID string
-	runID     string
-	role      executor.Role
-	sandbox   executor.SandboxPolicy
+	bridge        *ExecutorBridge
+	projectID     string
+	runID         string
+	role          executor.Role
+	sandbox       executor.SandboxPolicy
+	explicitScope bool
 }
 
 func withExecutorContext(ctx context.Context, bridge *ExecutorBridge, projectID, runID string, role executor.Role, sandbox executor.SandboxPolicy) context.Context {
+	return withExecutorContextWithScope(ctx, bridge, projectID, runID, role, sandbox, false)
+}
+
+func withExecutorContextWithScope(ctx context.Context, bridge *ExecutorBridge, projectID, runID string, role executor.Role, sandbox executor.SandboxPolicy, explicitScope bool) context.Context {
 	if bridge == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, executorCtxKey{}, executorCallContext{
-		bridge:    bridge,
-		projectID: projectID,
-		runID:     runID,
-		role:      role,
-		sandbox:   sandbox,
+		bridge:        bridge,
+		projectID:     projectID,
+		runID:         runID,
+		role:          role,
+		sandbox:       sandbox,
+		explicitScope: explicitScope,
 	})
 }
 
 func executorContextFrom(ctx context.Context) (executorCallContext, bool) {
 	v, ok := ctx.Value(executorCtxKey{}).(executorCallContext)
 	return v, ok && v.bridge != nil
+}
+
+type workflowFrozenSpecCtxKey struct{}
+
+func withWorkflowFrozenSpec(ctx context.Context, frozen *executor.TaskSpec) context.Context {
+	if frozen == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workflowFrozenSpecCtxKey{}, frozen)
+}
+
+func applyWorkflowFrozenSpecFromContext(ctx context.Context, dst *executor.TaskSpec) {
+	if dst == nil {
+		return
+	}
+	src, ok := ctx.Value(workflowFrozenSpecCtxKey{}).(*executor.TaskSpec)
+	if !ok || src == nil {
+		return
+	}
+	dst.ExplicitScope = src.ExplicitScope
+	dst.AllowWebSearch = src.AllowWebSearch
+	dst.EnablePeerMCP = src.EnablePeerMCP
+	dst.WorkspaceFiles = src.WorkspaceFiles
+	dst.ReadOnlyMaterials = src.ReadOnlyMaterials
+	dst.BlackboardJSON = src.BlackboardJSON
+	dst.VerifiedSourcesJSON = src.VerifiedSourcesJSON
 }
 
 type taskUsageCtxKey struct{}

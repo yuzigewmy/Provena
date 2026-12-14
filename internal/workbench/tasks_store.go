@@ -517,7 +517,7 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 		}
 		workflowStatus := status
 		pauseDecision := result.pause
-		if status == taskInterrupted && result.modelBudgetBlocked {
+		if status == taskInterrupted && (result.modelBudgetBlocked || pauseDecision.ShouldPause) {
 			workflowStatus = workflowPaused
 			if pauseDecision.ReasonCode == "" {
 				pauseDecision = SmartPauseDecision{

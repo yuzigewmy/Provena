@@ -186,6 +186,7 @@ type TaskSpec struct {
 	ReadOnlyMaterials   []MaterialMount  `json:"readOnlyMaterials,omitempty"`
 	VerifiedSourcesJSON []byte           `json:"verifiedSourcesJson,omitempty"`
 	EvidenceMetricsJSON []byte           `json:"evidenceMetricsJson,omitempty"`
+	ExplicitScope       bool             `json:"explicitScope,omitempty"`
 	ExpectedOutputs     []OutputContract `json:"expectedOutputs,omitempty"`
 	Sandbox             SandboxPolicy    `json:"sandbox"`
 	MaxTurns            int              `json:"maxTurns,omitempty"`

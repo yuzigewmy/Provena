@@ -31,13 +31,14 @@ import type { WorkflowTemplateParamsDraft } from './WorkflowTemplateOptions'
 import { WorkflowSelectedTopic, WorkflowTopicChoice } from './WorkflowTopicChoice'
 import type { TopicSelectionTarget } from './WorkflowTopicChoice'
 import {
-  acceptWorkflow, cancelWorkflow, continueWorkflow, getWorkflow, isSoftwarePdfStep, isWorkflowActive, pauseWorkflow, rerunWorkflow,
-  saveManuscript, selectWorkflowTopic, skipWorkflow, startWorkflow, workflowArtifactPath,
+  acceptWorkflow, cancelWorkflow, continueWorkflow, getWorkflow, isExecutionPreview, isSoftwarePdfStep, isWorkflowActive, pauseWorkflow,
+  previewWorkflow, rerunWorkflow, saveManuscript, selectWorkflowTopic, skipWorkflow, startWorkflow, workflowArtifactPath,
 } from './workflow'
 import type {
-  AcceptWorkflowInput, ContinueWorkflowInput, RerunWorkflowInput, SelectWorkflowTopicInput, SkipWorkflowInput,
-  StartWorkflowInput, WorkflowModelId, WorkflowRun, WorkflowRunActionInput, WorkflowSnapshot,
+  AcceptWorkflowInput, ContinueWorkflowInput, ExecutionPreview, RerunWorkflowInput, SelectWorkflowTopicInput, SkipWorkflowInput,
+  StartWorkflowInput, WorkflowModelId, WorkflowPreviewInput, WorkflowRun, WorkflowRunActionInput, WorkflowSnapshot,
 } from './workflow'
+import { ExecutionPreviewCard } from './ExecutionPreviewCard'
 import { WorkspaceArtifactBundleAdd } from './WorkspaceBundle'
 import type { BundleSelection } from './WorkspaceBundle'
 import type { FileRecord } from './workspace'
@@ -391,6 +392,11 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const [cancelTarget, setCancelTarget] = useState<CancelTarget | null>(null)
   const [pending, setPending] = useState<Attempt['kind'] | null>(null)
   const [execReadiness, setExecReadiness] = useState<RoleReadiness>()
+  const [explicitZeroFiles, setExplicitZeroFiles] = useState(false)
+  const [allowWebSearch, setAllowWebSearch] = useState(true)
+  const [execPreview, setExecPreview] = useState<ExecutionPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewDiffs, setPreviewDiffs] = useState<string[]>([])
   const run = snapshot?.run ?? null
   const acceptStep = run?.steps.find((step) => step.key === run.acceptStepKey)
   const skipStep = run?.steps.find((step) => step.key === run.skipStepKey)
@@ -554,6 +560,82 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     return () => controller.abort()
   }, [projectId, reload, refreshVersion, readinessRevision])
 
+  const activeSkippedForPreview = optionalSteps.map((step) => step.key).filter((key) => skippedSteps.includes(key))
+  const customOrderForPreview = isCustomOrder ? orderedStartSteps.map((step) => step.key) : undefined
+  const previewPayloadKey = canStart && !invalidStart
+    ? JSON.stringify({
+        checkpoints,
+        modelId: startModel?.id,
+        targetPaperCount: isReview ? target : undefined,
+        paper: isPaper ? { language: paperLanguage, outline: paperOutline } : undefined,
+        topic: isTopic ? { requirements: requirements || undefined } : undefined,
+        proposal: proposal?.options,
+        course: course?.options,
+        software: software?.options,
+        patent: patent?.options,
+        contestId: selectedContest?.id,
+        skippedSteps: activeSkippedForPreview.length ? activeSkippedForPreview : undefined,
+        stepOrder: customOrderForPreview,
+        maxStepRetries: parsedRetries !== 2 ? parsedRetries : undefined,
+        templateParams: normalizeTemplateParams(templateId, templateParamsDraft),
+        throughStep: endStep || undefined,
+        explicitZeroFiles,
+        allowWebSearch,
+        readinessRevision,
+      })
+    : ''
+
+  useEffect(() => {
+    if (!previewPayloadKey) {
+      setExecPreview(null)
+      setPreviewLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setPreviewLoading(true)
+      const stepModelIds: Record<string, WorkflowModelId> = {}
+      for (const { key } of modelSteps) {
+        const modelId = stepModelChoices.get(key)
+        if (modelId) stepModelIds[key] = modelId
+      }
+      const input: WorkflowPreviewInput = {
+        checkpoints,
+        modelId: startModel?.id,
+        stepModelIds: Object.keys(stepModelIds).length ? stepModelIds : undefined,
+        targetPaperCount: isReview ? target : undefined,
+        paper: isPaper ? { language: paperLanguage, outline: paperOutline } : undefined,
+        topic: isTopic ? { requirements: requirements || undefined } : undefined,
+        proposal: proposal?.options,
+        course: course?.options,
+        software: software?.options,
+        patent: patent?.options,
+        contestId: selectedContest?.id,
+        skippedSteps: activeSkippedForPreview.length ? activeSkippedForPreview : undefined,
+        stepOrder: customOrderForPreview,
+        maxStepRetries: parsedRetries !== 2 ? parsedRetries : undefined,
+        templateParams: normalizeTemplateParams(templateId, templateParamsDraft),
+        throughStep: endStep || undefined,
+        workspaceVersionIds: explicitZeroFiles ? [] : undefined,
+        materialIds: explicitZeroFiles ? [] : undefined,
+        allowWebSearch,
+      }
+      void previewWorkflow(projectId, input, requestSignal(controller)).then((next) => {
+        if (!controller.signal.aborted) {
+          setExecPreview(next)
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) setExecPreview(null)
+      }).finally(() => {
+        if (!controller.signal.aborted) setPreviewLoading(false)
+      })
+    }, 120)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [projectId, previewPayloadKey])
+
   useEffect(() => () => submission.current?.abort(), [])
 
   function refresh() {
@@ -673,6 +755,10 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             maxStepRetries: parsedRetries !== 2 ? parsedRetries : undefined,
             templateParams: normalizeTemplateParams(templateId, templateParamsDraft),
             throughStep: endStep || undefined,
+            previewHash: execPreview?.previewHash,
+            workspaceVersionIds: explicitZeroFiles ? [] : undefined,
+            materialIds: explicitZeroFiles ? [] : undefined,
+            allowWebSearch,
           } }
         } else if (kind === 'rerun') {
           if (!selectedRerun) return
@@ -707,6 +793,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       }
       if (controller.signal.aborted) return
       setRetry(null)
+      setPreviewDiffs([])
       setRerunTarget(null)
       setCancelTarget(null)
       setThroughStep('')
@@ -733,7 +820,15 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       refresh()
     } catch (error) {
       if (controller.signal.aborted) return
-      if (error instanceof ProjectApiError && error.code !== 'WORKFLOW_MODEL_CONNECTION_CHANGED'
+      if (error instanceof ProjectApiError && error.code === 'PREVIEW_CHANGED') {
+        setRetry(null)
+        const rawDiffs = error.details?.differences
+        setPreviewDiffs(Array.isArray(rawDiffs) ? rawDiffs.filter((d): d is string => typeof d === 'string') : [error.message])
+        if (isExecutionPreview(error.details?.latestPreview)) {
+          setExecPreview(error.details.latestPreview)
+        }
+        setActionError(error.message)
+      } else if (error instanceof ProjectApiError && error.code !== 'WORKFLOW_MODEL_CONNECTION_CHANGED'
         && (error.status === 409 || error.code === 'REVISION_CONFLICT')) {
         setRetry(null)
         setRerunTarget(null)
@@ -1190,11 +1285,55 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             </p>
           </div>}
           {canStart && (
-            <label className="workflow-checkpoint">
-              <input type="checkbox" checked={checkpoints} disabled={actionDisabled || retryStart !== null}
-                onChange={(event) => setCheckpoints(event.currentTarget.checked)} />
-              <span>{checkpointLabel}</span>
-            </label>
+            <>
+              <label className="workflow-checkpoint">
+                <input type="checkbox" checked={checkpoints} disabled={actionDisabled || retryStart !== null}
+                  onChange={(event) => {
+                    setCheckpoints(event.currentTarget.checked)
+                    setPreviewDiffs([])
+                  }} />
+                <span>{checkpointLabel}</span>
+              </label>
+              <label className="workflow-checkpoint">
+                <input
+                  type="checkbox"
+                  checked={explicitZeroFiles}
+                  disabled={actionDisabled || retryStart !== null}
+                  onChange={(event) => {
+                    setExplicitZeroFiles(event.currentTarget.checked)
+                    setPreviewDiffs([])
+                    if (retry?.kind === 'start') setRetry(null)
+                  }}
+                />
+                <span>
+                  {en
+                    ? 'Restrict sandbox to zero project files (do not mount existing workspace manuscripts or materials)'
+                    : '本轮限定为零项目文件挂载（不向沙箱挂载现有工作区稿件与上传资料）'}
+                </span>
+              </label>
+              <label className="workflow-checkpoint">
+                <input
+                  type="checkbox"
+                  checked={allowWebSearch}
+                  disabled={actionDisabled || retryStart !== null}
+                  onChange={(event) => {
+                    setAllowWebSearch(event.currentTarget.checked)
+                    setPreviewDiffs([])
+                    if (retry?.kind === 'start') setRetry(null)
+                  }}
+                />
+                <span>
+                  {en
+                    ? 'Allow external web search in this run (subject to 3-source citation verification)'
+                    : '允许本轮发起外部联网检索（须受路由开关允许，新文献经三库验真）'}
+                </span>
+              </label>
+              <ExecutionPreviewCard
+                preview={execPreview}
+                loading={previewLoading}
+                differences={previewDiffs}
+              />
+            </>
           )}
           {canPause && <p className="workflow-note" id={`${headingId}-pause-help`}>
             {en ? 'Pausing stops the current step; resuming will re-execute that step.' : '暂停会停止当前步骤，继续时将重新执行该步骤。'}

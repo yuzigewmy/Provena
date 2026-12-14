@@ -1,7 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ExecutionPreviewCard } from './ExecutionPreviewCard'
 import { errorMessage, ProjectApiError } from './projects'
 import { changeWorkflowProposal } from './turns'
 import type { WorkflowProposal } from './turns'
+import { previewWorkflow } from './workflow'
+import type { ExecutionPreview } from './workflow'
 
 type Decision = 'confirm' | 'cancel'
 
@@ -17,12 +20,34 @@ export function ConversationWorkflowProposal({ projectId, turnId, proposal, onCh
   const [pending, setPending] = useState<Decision>()
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
+  const [preview, setPreview] = useState<ExecutionPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
   const { steps, scope } = proposal
   const start = steps.findIndex((step) => step.key === scope.startStep)
   const end = steps.findIndex((step) => step.key === scope.endStep)
   const range = steps.slice(start, end + 1)
 
   useEffect(() => () => request.current?.abort(), [])
+
+  useEffect(() => {
+    if (proposal.status !== 'PROPOSED' || proposal.action !== 'start') {
+      setPreview(null)
+      return
+    }
+    const controller = new AbortController()
+    setPreviewLoading(true)
+    void previewWorkflow(projectId, {
+      checkpoints: proposal.checkpoints,
+      throughStep: proposal.scope.endStep,
+    }, controller.signal).then((next) => {
+      if (!controller.signal.aborted) setPreview(next)
+    }).catch(() => {
+      if (!controller.signal.aborted) setPreview(null)
+    }).finally(() => {
+      if (!controller.signal.aborted) setPreviewLoading(false)
+    })
+    return () => controller.abort()
+  }, [projectId, proposal.status, proposal.action, proposal.checkpoints, proposal.scope.endStep])
 
   async function decide(decision: Decision) {
     if (request.current || proposal.status !== 'PROPOSED' || (decision === 'confirm' && stale)) return
@@ -62,6 +87,9 @@ export function ConversationWorkflowProposal({ projectId, turnId, proposal, onCh
     <ol className="workflow-steps" aria-label="建议运行的步骤">
       {range.map(({ key, title }) => <li key={key} dir="auto">{title}</li>)}
     </ol>
+    {proposal.status === 'PROPOSED' && (
+      <ExecutionPreviewCard preview={preview} loading={previewLoading} compact />
+    )}
     {error && proposal.status === 'PROPOSED' && <p className="form-error" role="alert">{error}</p>}
     {proposal.status === 'PROPOSED' ? (
       <div className="workflow-actions">

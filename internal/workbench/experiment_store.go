@@ -172,13 +172,20 @@ type workflowRequest struct {
 	SkippedSteps     []string          `json:"skippedSteps"`
 	StepOrder        []string          `json:"stepOrder"`
 	MaxStepRetries   int               `json:"maxStepRetries"`
-	EvidenceTaskIDs  []string          `json:"evidenceTaskIds"`
-	TemplateParams   map[string]string `json:"templateParams,omitempty"`
-	ModelID          string            `json:"modelId"`
-	StepModelIDs     map[string]string `json:"stepModelIds"`
-	sourceTurnID     string
-	workflowKey      string
-	models           workflowModels
+	EvidenceTaskIDs     []string              `json:"evidenceTaskIds"`
+	TemplateParams      map[string]string     `json:"templateParams,omitempty"`
+	ModelID             string                `json:"modelId"`
+	StepModelIDs        map[string]string     `json:"stepModelIds"`
+	PreviewHash         string                `json:"previewHash,omitempty"`
+	WorkspaceVersionIDs *[]string             `json:"workspaceVersionIds,omitempty"`
+	MaterialIDs         *[]string             `json:"materialIds,omitempty"`
+	AllowWebSearch      *bool                 `json:"allowWebSearch,omitempty"`
+	EnablePeerMCP       *bool                 `json:"enablePeerMcp,omitempty"`
+	sourceTurnID        string
+	workflowKey         string
+	models              workflowModels
+	resolvedRoute       *resolvedPreviewRoute
+	objectsDir          string
 }
 
 func (s *Store) latestWorkflow(ctx context.Context, projectID string) (WorkflowRun, error) {
@@ -373,6 +380,15 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 }
 
 func (s *Store) applyWorkflow(ctx context.Context, projectID, action string, req workflowRequest, modelReady bool) (WorkflowRun, bool, error) {
+	req.objectsDir = s.objectsDir
+	if req.resolvedRoute == nil && (action == workflowStart || action == workflowContinue) {
+		templateID := ""
+		if proj, pErr := s.getProject(ctx, projectID); pErr == nil {
+			templateID = proj.TemplateID
+		}
+		route := resolveWorkflowExecutionRoute(ctx, s, s.ExecutorBridge(), nil, req.models, projectID, templateID, req.ModelID, req.AllowWebSearch, req.EnablePeerMCP)
+		req.resolvedRoute = &route
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return WorkflowRun{}, false, err
@@ -386,8 +402,8 @@ func (s *Store) applyWorkflow(ctx context.Context, projectID, action string, req
 }
 
 func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string, req workflowRequest, modelReady bool) (WorkflowRun, bool, error) {
-	var template, title string
-	if err := tx.QueryRowContext(ctx, `SELECT template_id, title FROM projects WHERE project_id = ?`, projectID).Scan(&template, &title); err != nil {
+	var template, title, goal string
+	if err := tx.QueryRowContext(ctx, `SELECT template_id, title, COALESCE(goal, '') FROM projects WHERE project_id = ?`, projectID).Scan(&template, &title, &goal); err != nil {
 		return WorkflowRun{}, false, err
 	}
 	key := projectWorkflowKey(template)
@@ -425,7 +441,10 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 				}
 			}
 			if checkpoints != run.templateCheckpoints || target != run.TargetPaperCount || requested != recorded ||
-				options != run.optionsJSON || !run.stepModels.matches(req.StepModelIDs) {
+				promptSafeOptionsJSON(options) != promptSafeOptionsJSON(run.optionsJSON) || !run.stepModels.matches(req.StepModelIDs) {
+				return WorkflowRun{}, false, errRequestConflict
+			}
+			if frozen := parseWorkflowFrozenScope(run.optionsJSON); frozen != nil && req.PreviewHash != "" && frozen.PreviewHash != req.PreviewHash {
 				return WorkflowRun{}, false, errRequestConflict
 			}
 		}
@@ -433,6 +452,44 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return WorkflowRun{}, false, err
+	}
+	if action == workflowStart {
+		hitlMode, hErr := projectHITLModeInTx(ctx, tx, projectID)
+		if hErr != nil {
+			return WorkflowRun{}, false, hErr
+		}
+		var route resolvedPreviewRoute
+		if req.resolvedRoute != nil {
+			route = *req.resolvedRoute
+		}
+		preview, frozen, _, _, pErr := buildWorkflowPreviewInTx(
+			ctx,
+			&Store{objectsDir: req.objectsDir},
+			tx,
+			projectID,
+			template,
+			title,
+			goal,
+			hitlMode,
+			"",
+			route,
+			req,
+		)
+		if pErr != nil {
+			return WorkflowRun{}, false, pErr
+		}
+		if req.PreviewHash != "" && preview.PreviewHash != req.PreviewHash {
+			return WorkflowRun{}, false, &previewChangedError{
+				Differences:   diffExecutionPreviews(req.PreviewHash, preview),
+				LatestPreview: preview,
+			}
+		}
+		if frozen.Bound {
+			options, err = injectFrozenScopeIntoOptions(options, frozen)
+			if err != nil {
+				return WorkflowRun{}, false, err
+			}
+		}
 	}
 	current, err := readWorkflow(ctx, tx, projectID, "")
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -633,10 +690,47 @@ func applyWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, action string
 		if !queuesWork {
 			status = workflowRangeCompleted
 		}
+		updatedOptions := current.optionsJSON
+		if action == workflowContinue && current.Status == workflowPaused && current.PauseReason == "EXECUTION_SCOPE_CHANGED" {
+			if prevFrozen := parseWorkflowFrozenScope(current.optionsJSON); prevFrozen != nil && req.resolvedRoute != nil {
+				rebound := *prevFrozen
+				rebound.Engine = req.resolvedRoute.Engine
+				rebound.ProfileID = req.resolvedRoute.ProfileID
+				rebound.Model = req.resolvedRoute.Model
+				if prevFrozen.ScopeMode == "legacy_project" {
+					if wsList, lErr := listWorkspaceFilesInTx(ctx, tx, projectID, 40); lErr == nil {
+						pins := make([]workflowFrozenFilePin, 0, len(wsList))
+						for _, f := range wsList {
+							if f.Size <= 512<<10 {
+								pins = append(pins, workflowFrozenFilePin{Path: f.Path, VersionID: f.VersionID, SHA256: f.SHA256})
+							}
+						}
+						rebound.WorkspaceFiles = pins
+					}
+					if matList, mErr := listMaterialsInTx(ctx, tx, projectID, 40); mErr == nil {
+						mpins := make([]workflowFrozenMaterialPin, 0, len(matList))
+						for _, m := range matList {
+							mpins = append(mpins, workflowFrozenMaterialPin{MaterialID: m.MaterialID, Name: m.Name, SHA256: m.SHA256})
+						}
+						rebound.Materials = mpins
+					}
+				} else {
+					for i := range rebound.WorkspaceFiles {
+						if curFile, qErr := currentWorkspaceFile(ctx, tx, projectID, rebound.WorkspaceFiles[i].Path); qErr == nil {
+							rebound.WorkspaceFiles[i].VersionID = curFile.VersionID
+							rebound.WorkspaceFiles[i].SHA256 = curFile.SHA256
+						}
+					}
+				}
+				if merged, mErr := injectFrozenScopeIntoOptions(promptSafeOptionsJSON(current.optionsJSON), rebound); mErr == nil {
+					updatedOptions = merged
+				}
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE workflow_runs SET status = ?, revision = revision + 1,
 			step_no = ?, range_start = ?, range_end = ?, skipped_request_id = NULL, selected_topic_number = ?,
-			range_source_turn_id = NULLIF(?, '') WHERE run_id = ?`,
-			status, current.step, current.rangeStart, current.rangeEnd, current.selectedTopic, current.rangeSourceTurnID, current.RunID)
+			range_source_turn_id = NULLIF(?, ''), options_json = ? WHERE run_id = ?`,
+			status, current.step, current.rangeStart, current.rangeEnd, current.selectedTopic, current.rangeSourceTurnID, updatedOptions, current.RunID)
 	}
 	if err != nil {
 		return WorkflowRun{}, false, err

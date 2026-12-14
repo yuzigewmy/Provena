@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatPrerequisites, getExecutorStatus } from './executorApi'
 import type { ExecutorRole, RoleReadiness } from './executorApi'
+import { ExecutionPreviewCard } from './ExecutionPreviewCard'
 import { startModeHelp, startModeLabel, t, useLocale } from './i18n'
 import { normalizeReviewDraft, ProjectTemplatePicker } from './ProjectTemplatePicker'
 import type { ReviewDraftOptions } from './ProjectTemplatePicker'
-import { createProject, errorMessage, projectStartModeLabels } from './projects'
+import { createProject, errorMessage, ProjectApiError, projectStartModeLabels } from './projects'
 import type { CreateProject, Project, ProjectStartMode, TemplateId } from './projects'
 import type { ProjectTemplate } from './projectTemplates'
+import { isExecutionPreview, previewTemplateWorkflow } from './workflow'
+import type { ExecutionPreview } from './workflow'
 
 const titleLimit = 200
 
@@ -73,6 +76,9 @@ export function CreateProjectForm({
   const [submitError, setSubmitError] = useState('')
   const [workflowReadiness, setWorkflowReadiness] = useState<RoleReadiness>()
   const [conversationReadiness, setConversationReadiness] = useState<RoleReadiness>()
+  const [startPreview, setStartPreview] = useState<ExecutionPreview | null>(null)
+  const [startPreviewLoading, setStartPreviewLoading] = useState(false)
+  const [startPreviewDiffs, setStartPreviewDiffs] = useState<string[]>([])
   const titleInput = useRef<HTMLInputElement>(null)
   const attempt = useRef<CreateProject | null>(null)
   const saving = useRef(false)
@@ -90,6 +96,36 @@ export function CreateProjectForm({
     return () => controller.abort()
   }, [readinessRevision])
 
+  useEffect(() => {
+    if (effectiveStartMode !== 'start_workflow' || !template) {
+      setStartPreview(null)
+      setStartPreviewLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setStartPreviewLoading(true)
+      const defaultCheckpoints = template === 'software_registration' || template === 'patent_disclosure'
+      void previewTemplateWorkflow({
+        templateId: template,
+        title: title.trim() || undefined,
+        goal: goal.trim() || undefined,
+        checkpoints: defaultCheckpoints,
+        contestId: contest?.id,
+      }, controller.signal).then((next) => {
+        if (!controller.signal.aborted) setStartPreview(next)
+      }).catch(() => {
+        if (!controller.signal.aborted) setStartPreview(null)
+      }).finally(() => {
+        if (!controller.signal.aborted) setStartPreviewLoading(false)
+      })
+    }, 150)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [effectiveStartMode, template, title, goal, contest?.id, readinessRevision])
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (saving.current || !template) return
@@ -106,8 +142,14 @@ export function CreateProjectForm({
     setSubmitError('')
     const previous = attempt.current
     const payloadStartMode = effectiveStartMode === 'save_only' ? undefined : effectiveStartMode
-    const payloadWorkflowOptions = payloadStartMode === 'start_workflow' && contest?.id
-      ? { contestId: contest.id }
+    const payloadWorkflowOptions = payloadStartMode === 'start_workflow'
+      ? {
+          ...(contest?.id ? { contestId: contest.id } : {}),
+          ...(startPreview?.previewHash ? { previewHash: startPreview.previewHash } : {}),
+        }
+      : undefined
+    const hasWorkflowOptions = payloadWorkflowOptions && Object.keys(payloadWorkflowOptions).length > 0
+      ? payloadWorkflowOptions
       : undefined
     let payloadReviewOptions: CreateProject['reviewOptions']
     if (template === 'automatic_review') {
@@ -124,7 +166,8 @@ export function CreateProjectForm({
       && previous.goal === trimmedGoal
       && previous.templateId === template
       && previous.startMode === payloadStartMode
-      && previous.workflowOptions?.contestId === payloadWorkflowOptions?.contestId
+      && previous.workflowOptions?.contestId === hasWorkflowOptions?.contestId
+      && previous.workflowOptions?.previewHash === hasWorkflowOptions?.previewHash
       && previous.reviewOptions?.maxRounds === payloadReviewOptions?.maxRounds
       && previous.reviewOptions?.targetScore === payloadReviewOptions?.targetScore
       && previous.reviewOptions?.reviewPrompt === payloadReviewOptions?.reviewPrompt
@@ -135,7 +178,7 @@ export function CreateProjectForm({
           goal: trimmedGoal,
           templateId: template,
           startMode: payloadStartMode,
-          workflowOptions: payloadWorkflowOptions,
+          workflowOptions: hasWorkflowOptions,
           reviewOptions: payloadReviewOptions,
         }
     attempt.current = input
@@ -159,8 +202,17 @@ export function CreateProjectForm({
         targetScore: String(reviewTemplate?.defaults.targetScore ?? 6),
         reviewPrompt: reviewTemplate?.defaults.reviewPrompt ?? '',
       })
+      setStartPreviewDiffs([])
       onCreated(project, launch)
     } catch (error) {
+      if (error instanceof ProjectApiError && error.code === 'PREVIEW_CHANGED') {
+        attempt.current = null
+        const rawDiffs = error.details?.differences
+        setStartPreviewDiffs(Array.isArray(rawDiffs) ? rawDiffs.filter((d): d is string => typeof d === 'string') : [error.message])
+        if (isExecutionPreview(error.details?.latestPreview)) {
+          setStartPreview(error.details.latestPreview)
+        }
+      }
       setSubmitError(errorMessage(error))
     } finally {
       saving.current = false
@@ -306,6 +358,14 @@ export function CreateProjectForm({
                 </button>
               </div>
             </div>
+          )}
+          {effectiveStartMode === 'start_workflow' && (
+            <ExecutionPreviewCard
+              preview={startPreview}
+              loading={startPreviewLoading}
+              differences={startPreviewDiffs}
+              compact
+            />
           )}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。

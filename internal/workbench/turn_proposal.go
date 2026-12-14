@@ -30,6 +30,8 @@ type sendTurnInput struct {
 	ModelID              string                     `json:"modelId"`
 	ManuscriptSelection  *manuscriptSelectionInput  `json:"manuscriptSelection"`
 	ManuscriptSelections []manuscriptSelectionInput `json:"manuscriptSelections"`
+	ContextScope         string                     `json:"contextScope,omitempty"`
+	AllowWebSearch       *bool                      `json:"allowWebSearch,omitempty"`
 }
 
 type turnProposal struct {

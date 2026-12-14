@@ -24,6 +24,8 @@ func (api workflows) register(mux *http.ServeMux) {
 	path := projectsPath + "/{id}/workflow"
 	mux.HandleFunc("GET "+path, api.latest)
 	mux.HandleFunc("POST "+path, api.change(workflowStart))
+	mux.HandleFunc("POST "+path+"/preview", api.preview)
+	mux.HandleFunc("POST /api/v1/workflow/preview", api.previewTemplate)
 	mux.HandleFunc("POST "+path+"/continue", api.change(workflowContinue))
 	mux.HandleFunc("POST "+path+"/pause", api.change(workflowPause))
 	mux.HandleFunc("POST "+path+"/cancel", api.change(workflowCancel))
@@ -137,6 +139,25 @@ func (api workflows) change(action string) http.HandlerFunc {
 		input.models = api.models
 		projectID := r.PathValue("id")
 		modelReady := api.model != nil || (api.bridge != nil && api.bridge.HasConfiguredRoute(r.Context(), projectID, executor.RoleWorkflowExecute))
+		if action == workflowStart || action == workflowContinue {
+			templateID := ""
+			if proj, pErr := api.store.getProject(r.Context(), projectID); pErr == nil {
+				templateID = proj.TemplateID
+			}
+			route := resolveWorkflowExecutionRoute(
+				r.Context(),
+				api.store,
+				api.bridge,
+				api.model,
+				api.models,
+				projectID,
+				templateID,
+				input.ModelID,
+				input.AllowWebSearch,
+				input.EnablePeerMCP,
+			)
+			input.resolvedRoute = &route
+		}
 		run, applied, err := api.store.applyWorkflow(r.Context(), projectID, action, input, modelReady)
 		if err != nil {
 			writeWorkflowError(w, "change workflow run", err)
@@ -165,7 +186,21 @@ func (api workflows) change(action string) http.HandlerFunc {
 }
 
 func writeWorkflowError(w http.ResponseWriter, actionLabel string, err error) {
+	var previewChanged *previewChangedError
+	if errors.As(err, &previewChanged) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": map[string]any{
+				"code":          "PREVIEW_CHANGED",
+				"message":       previewChanged.Error(),
+				"differences":   previewChanged.Differences,
+				"latestPreview": previewChanged.LatestPreview,
+			},
+		})
+		return
+	}
 	switch {
+	case errors.Is(err, errInvalidExecutionScope):
+		writeError(w, http.StatusUnprocessableEntity, "INVALID_EXECUTION_SCOPE", "请选择当前项目中有效且未超限的工作区稿件版本与资料。")
 	case errors.Is(err, errWorkflowStepModel):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择本模板中需要模型的步骤和可用的模型。")
 	case errors.Is(err, errWorkflowModelUnavailable):

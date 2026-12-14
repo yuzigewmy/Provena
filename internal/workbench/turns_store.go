@@ -65,6 +65,7 @@ type TurnEvent struct {
 	WorkflowProposal *turnWorkflowProposal `json:"workflowProposal,omitempty"`
 	proposal         turnProposal
 	workflowModels   workflowModels
+	workflowReady    bool
 	editModel        modelSnapshot
 	queued           bool
 }
@@ -276,9 +277,12 @@ func (s *Store) beginTurn(ctx context.Context, projectID string, input sendTurnI
 	if err != nil {
 		return Turn{}, Project{}, false, err
 	}
-	results, err := pendingTurnTaskResults(ctx, tx, projectID)
-	if err != nil {
-		return Turn{}, Project{}, false, err
+	results := []turnTaskResult{}
+	if input.ContextScope != "selected" {
+		results, err = pendingTurnTaskResults(ctx, tx, projectID)
+		if err != nil {
+			return Turn{}, Project{}, false, err
+		}
 	}
 	resultsJSON, err := json.Marshal(results)
 	if err != nil {
@@ -352,7 +356,7 @@ func recordTurnEvent(ctx context.Context, tx *sql.Tx, turnID string, e *TurnEven
 	if completed {
 		switch {
 		case e.proposal.workflow != nil:
-			queued, err := dispatchTurnWorkflow(ctx, tx, turnID, e.proposal.workflow, e.workflowModels)
+			queued, err := dispatchTurnWorkflow(ctx, tx, turnID, e.proposal.workflow, e.workflowModels, e.workflowReady)
 			if err != nil {
 				return 0, err
 			}

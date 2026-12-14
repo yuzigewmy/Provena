@@ -40,6 +40,8 @@ interface TurnTaskResult {
   instruction: string
 }
 
+export type TurnContextScope = 'project' | 'selected'
+
 export interface TurnInput {
   requestId: string
   text: string
@@ -50,6 +52,8 @@ export interface TurnInput {
   manuscriptSelections?: ManuscriptSelectionInput[]
   mode?: TurnMode
   modelId?: ConversationModelId
+  contextScope?: TurnContextScope
+  allowWebSearch?: boolean
 }
 
 export interface WorkflowProposal {

@@ -325,6 +325,56 @@ export interface StartWorkflowInput {
   evidenceTaskIds?: string[]
   templateParams?: Record<string, string>
   throughStep?: string
+  previewHash?: string
+  workspaceVersionIds?: string[]
+  materialIds?: string[]
+  allowWebSearch?: boolean
+  enablePeerMcp?: boolean
+}
+
+export type WorkflowPreviewInput = Omit<StartWorkflowInput, 'requestId' | 'previewHash'>
+
+export interface TemplateWorkflowPreviewInput extends WorkflowPreviewInput {
+  templateId: string
+  title?: string
+  goal?: string
+}
+
+export interface ExecutionPreviewStep {
+  key: string
+  title: string
+  requiresModel: boolean
+  willPause: boolean
+  reason?: string
+  conditions?: string[]
+}
+
+export interface ExecutionPreviewItem {
+  kind: string
+  id?: string
+  label: string
+  path?: string
+  versionId?: string
+  sha256?: string
+  note?: string
+}
+
+export interface ExecutionPreview {
+  workflowKey: string
+  scopeMode: 'legacy_project' | 'explicit' | string
+  steps: ExecutionPreviewStep[]
+  role: string
+  engine?: string
+  profileId?: string
+  model?: string
+  dispatchable: boolean
+  accessibleItems: ExecutionPreviewItem[]
+  promptItems: ExecutionPreviewItem[]
+  dynamicNote: string
+  webSearch: boolean
+  peerEnabled: boolean
+  outputs: string[]
+  previewHash: string
 }
 
 export interface WorkflowRunActionInput {
@@ -597,6 +647,43 @@ export function getWorkflowRun(projectId: string, runId: string, signal: AbortSi
 
 function postRun(path: string, input: StartWorkflowInput | WorkflowRunActionInput, signal: AbortSignal) {
   return request(path, isRun, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  })
+}
+
+export function isExecutionPreview(value: unknown): value is ExecutionPreview {
+  const p = value as Partial<ExecutionPreview> | null
+  return !!p
+    && typeof p.workflowKey === 'string'
+    && typeof p.scopeMode === 'string'
+    && Array.isArray(p.steps)
+    && p.steps.every((s) => !!s && typeof s.key === 'string' && typeof s.title === 'string'
+      && typeof s.requiresModel === 'boolean' && typeof s.willPause === 'boolean')
+    && typeof p.role === 'string'
+    && typeof p.dispatchable === 'boolean'
+    && Array.isArray(p.accessibleItems)
+    && Array.isArray(p.promptItems)
+    && typeof p.dynamicNote === 'string'
+    && typeof p.webSearch === 'boolean'
+    && typeof p.peerEnabled === 'boolean'
+    && Array.isArray(p.outputs)
+    && typeof p.previewHash === 'string' && p.previewHash.length > 0
+}
+
+export function previewWorkflow(projectId: string, input: WorkflowPreviewInput, signal: AbortSignal) {
+  return request(`${workflowPath(projectId)}/preview`, isExecutionPreview, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  })
+}
+
+export function previewTemplateWorkflow(input: TemplateWorkflowPreviewInput, signal: AbortSignal) {
+  return request('/api/v1/workflow/preview', isExecutionPreview, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),

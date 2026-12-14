@@ -73,6 +73,10 @@ func (c conversation) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择受支持的对话模型。")
 		return
 	}
+	if input.ContextScope != "" && input.ContextScope != "project" && input.ContextScope != "selected" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择受支持的对话资料访问范围。")
+		return
+	}
 	turn, created, err := c.startReply(r.Context(), r.PathValue("id"), input)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -100,9 +104,14 @@ func (c conversation) send(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c conversation) reply(ctx context.Context, model *inference.Client, project Project, turn Turn) {
-	proposal, generateErr := c.generate(ctx, model, project, turn)
-	event := TurnEvent{Kind: "done", Status: "COMPLETED", proposal: proposal, editModel: c.editModel}
+func (c conversation) reply(ctx context.Context, model *inference.Client, project Project, turn Turn, turnOpts ...sendTurnInput) {
+	var opts sendTurnInput
+	if len(turnOpts) > 0 {
+		opts = turnOpts[0]
+	}
+	proposal, generateErr := c.generate(ctx, model, project, turn, opts)
+	wfReady := c.model != nil || (c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, project.ProjectID, executor.RoleWorkflowExecute))
+	event := TurnEvent{Kind: "done", Status: "COMPLETED", proposal: proposal, editModel: c.editModel, workflowReady: wfReady}
 	if proposal.workflow != nil {
 		event.workflowModels = c.workflowModels
 	}
@@ -148,11 +157,15 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 	}
 }
 
-func (c conversation) generate(ctx context.Context, model *inference.Client, project Project, turn Turn) (turnProposal, error) {
+func (c conversation) generate(ctx context.Context, model *inference.Client, project Project, turn Turn, opts ...sendTurnInput) (turnProposal, error) {
+	var turnOpt sendTurnInput
+	if len(opts) > 0 {
+		turnOpt = opts[0]
+	}
 	// Locked decision #3: Right-hand AI Copilot defaults to built-in CLI read-only sandbox (SandboxReadOnly)
 	// with full project Read/Grep/Glob and WebSearch across ALL turn modes when CC-Switch is configured.
 	if c.bridge != nil && c.bridge.HasConfiguredRoute(ctx, project.ProjectID, executor.RoleConversation) {
-		return c.generateWithCLIReadOnly(ctx, project, turn)
+		return c.generateWithCLIReadOnly(ctx, project, turn, turnOpt)
 	}
 	if model == nil {
 		return turnProposal{}, errModelUnavailable
@@ -266,10 +279,15 @@ func (c conversation) generate(ctx context.Context, model *inference.Client, pro
 	return proposal, nil
 }
 
-func (c conversation) generateWithCLIReadOnly(ctx context.Context, project Project, turn Turn) (turnProposal, error) {
-	previous, err := c.store.listTurns(ctx, project.ProjectID, turn.ordinal, 6)
-	if err != nil {
-		return turnProposal{}, err
+func (c conversation) generateWithCLIReadOnly(ctx context.Context, project Project, turn Turn, turnOpt sendTurnInput) (turnProposal, error) {
+	selectedOnly := turnOpt.ContextScope == "selected"
+	var previous []Turn
+	var err error
+	if !selectedOnly {
+		previous, err = c.store.listTurns(ctx, project.ProjectID, turn.ordinal, 6)
+		if err != nil {
+			return turnProposal{}, err
+		}
 	}
 	input, err := c.store.turnInput(ctx, turn)
 	if err != nil {
@@ -285,6 +303,11 @@ func (c conversation) generateWithCLIReadOnly(ctx context.Context, project Proje
 			fmt.Fprintf(&prompt, "\n[历史提问] %s\n[历史回答] %s\n", previous[i].Text, previous[i].Answer)
 		}
 	}
+	if !selectedOnly && len(turn.TaskResults) != 0 {
+		if results, rErr := c.store.turnTaskResultsContext(ctx, project.ProjectID, turn.TaskResults); rErr == nil && results != "" {
+			fmt.Fprintf(&prompt, "\n[已完成任务节选] %s\n", results)
+		}
+	}
 	fmt.Fprintf(&prompt, "\n[当前问题] %s\n", input)
 
 	var bytesWritten int
@@ -296,17 +319,27 @@ func (c conversation) generateWithCLIReadOnly(ctx context.Context, project Proje
 		return c.store.appendTurnEvent(ctx, turn.TurnID, &TurnEvent{Kind: "delta", Text: delta})
 	}
 
-	res, execErr := c.bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+	allowSearch := true
+	if turnOpt.AllowWebSearch != nil && !*turnOpt.AllowWebSearch {
+		allowSearch = false
+	}
+	contract := strings.TrimSpace(conversationPrompt) + "\n\n当前为只读 Copilot 模式（SandboxReadOnly）：你可以自主 Read/Grep/Glob 查阅 materials/ 与 workspace/ 全项目文件及联网检索，但严禁改写工作区文件。"
+	if selectedOnly {
+		contract = strings.TrimSpace(conversationPrompt) + "\n\n当前为限定选区只读模式（SandboxReadOnly · ExplicitScope）：仅处理提示词中已确认放入的稿件选区与引用资料节选，未授权的项目其余文件未挂载。"
+	}
+	spec := executor.TaskSpec{
 		RunID:          turn.TurnID,
 		ProjectID:      project.ProjectID,
 		Role:           executor.RoleConversation,
-		AllowWebSearch: true,
+		AllowWebSearch: allowSearch,
+		ExplicitScope:  selectedOnly,
 		Skills:         executor.SkillsForWorkflowStep(project.TemplateID, "", false, false),
-		SystemContract: strings.TrimSpace(conversationPrompt) + "\n\n当前为只读 Copilot 模式（SandboxReadOnly）：你可以自主 Read/Grep/Glob 查阅 materials/ 与 workspace/ 全项目文件及联网检索，但严禁改写工作区文件。",
+		SystemContract: contract,
 		UserPrompt:     prompt.String(),
 		Sandbox:        executor.SandboxReadOnly,
 		MaxOutputBytes: maxTurnOutputBytes,
-	}, nil)
+	}
+	res, execErr := c.bridge.RunTaskWithGate(ctx, spec, nil)
 	if execErr != nil {
 		return turnProposal{}, execErr
 	}

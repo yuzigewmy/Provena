@@ -93,6 +93,11 @@ export interface CreateProjectWorkflowOptions {
   maxStepRetries?: number
   modelId?: string
   stepModelIds?: Record<string, string>
+  previewHash?: string
+  workspaceVersionIds?: string[]
+  materialIds?: string[]
+  allowWebSearch?: boolean
+  enablePeerMcp?: boolean
 }
 
 export interface CreateProjectReviewOptions {

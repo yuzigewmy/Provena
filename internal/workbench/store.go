@@ -735,6 +735,18 @@ func (s *Store) createProject(ctx context.Context, input createProjectInput) (Pr
 
 func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProjectInput, modelReady bool, models workflowModels) (Project, *WorkflowRun, bool, error) {
 	startMode := normalizeProjectStartMode(input.StartMode)
+	var preResolvedRoute *resolvedPreviewRoute
+	if startMode == projectStartWorkflow {
+		var modelID string
+		var allowSearch, enablePeer *bool
+		if input.WorkflowOptions != nil {
+			modelID = input.WorkflowOptions.ModelID
+			allowSearch = input.WorkflowOptions.AllowWebSearch
+			enablePeer = input.WorkflowOptions.EnablePeerMCP
+		}
+		route := resolveWorkflowExecutionRoute(ctx, s, s.ExecutorBridge(), nil, models, "", input.TemplateID, modelID, allowSearch, enablePeer)
+		preResolvedRoute = &route
+	}
 	defaultMode := turnModeChat
 	if startMode == projectStartCollaborate {
 		defaultMode = turnModeConfirm
@@ -776,6 +788,8 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 			if err != nil {
 				return Project{}, nil, false, err
 			}
+			wfReq.resolvedRoute = preResolvedRoute
+			wfReq.objectsDir = s.objectsDir
 			run, _, err := applyWorkflowInTx(ctx, tx, project.ProjectID, workflowStart, wfReq, modelReady)
 			if err != nil {
 				return Project{}, nil, false, err

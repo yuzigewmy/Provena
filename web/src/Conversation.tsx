@@ -25,7 +25,7 @@ import {
   matchesTurnPdfQuotes, matchesTurnWordQuotes, sameManuscriptSelections, sendTurn, stopTurn, turnReferenceLimit, turnsPath,
 } from './turns'
 import type {
-  ConversationModelId, ConversationModelOption, ManuscriptSelection, ManuscriptSelectionInput, PdfQuote, Turn, TurnEvent,
+  ConversationModelId, ConversationModelOption, ManuscriptSelection, ManuscriptSelectionInput, PdfQuote, Turn, TurnContextScope, TurnEvent,
   TurnInput, TurnReference, WordQuote, WorkflowProposal,
 } from './turns'
 
@@ -60,12 +60,16 @@ function readAttempt(key: string): TurnInput | null {
         || !input.referenceIds.every(isProposedTaskId)))
       || (input.pdfQuotes !== undefined && !isPdfQuotes(input.pdfQuotes, input.referenceIds))
       || (input.wordQuotes !== undefined && !isWordQuotes(input.wordQuotes, input.referenceIds, input.pdfQuotes))
+      || (input.contextScope !== undefined && input.contextScope !== 'project' && input.contextScope !== 'selected')
+      || (input.allowWebSearch !== undefined && typeof input.allowWebSearch !== 'boolean')
       || (input.manuscriptSelection !== undefined && !isManuscriptSelectionInput(input.manuscriptSelection))
       || (input.manuscriptSelections !== undefined && (input.manuscriptSelection !== undefined
         || !isManuscriptSelectionInputs(input.manuscriptSelections)))) return null
     return {
       requestId: input.requestId, text: input.text, referenceIds: input.referenceIds,
       pdfQuotes: input.pdfQuotes, wordQuotes: input.wordQuotes, mode: input.mode ?? 'CHAT', modelId: input.modelId,
+      contextScope: input.contextScope,
+      allowWebSearch: input.allowWebSearch,
       manuscriptSelection: input.manuscriptSelection ? manuscriptSelectionInput(input.manuscriptSelection) : undefined,
       manuscriptSelections: input.manuscriptSelections?.map(manuscriptSelectionInput),
     }
@@ -205,6 +209,8 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
   const [stopState, setStopState] = useState<StopState>()
   const [reload, setReload] = useState(0)
   const [convReadiness, setConvReadiness] = useState<RoleReadiness>()
+  const [contextScope, setContextScope] = useState<TurnContextScope>('project')
+  const [allowWebSearch, setAllowWebSearch] = useState(true)
   const runningTurn = turns.find((turn) => turn.status === 'RUNNING')
   const automaticTurnId = turns.filter((turn) => turn.workflowProposal?.automatic).at(-1)?.turnId
   const streamId = loading ? undefined : runningTurn?.turnId
@@ -360,6 +366,8 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     const selections = manuscriptSelections.map(manuscriptSelectionInput)
     const input: TurnInput = retry ?? {
       requestId: crypto.randomUUID(), text: draft, mode, modelId: preferredModel?.id,
+      contextScope: contextScope === 'selected' ? 'selected' : undefined,
+      allowWebSearch: allowWebSearch ? undefined : false,
       referenceIds: references.length ? references.map(({ materialId }) => materialId) : undefined,
       pdfQuotes: Object.keys(pdfQuotes).length ? pdfQuotes : undefined,
       wordQuotes: Object.keys(wordQuotes).length ? wordQuotes : undefined,
@@ -614,12 +622,52 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
             <p className="turn-status" id="turn-mode-help">{turnModeHelp[mode]}</p>
           </div>
           <div className="field">
+            <label htmlFor="turn-context-scope">{locale === 'en' ? 'Context Access Scope' : '本轮资料访问范围'}</label>
+            <select
+              id="turn-context-scope"
+              value={contextScope}
+              disabled={loading || sending}
+              onChange={(event) => {
+                const next = event.currentTarget.value === 'selected' ? 'selected' : 'project'
+                setContextScope(next)
+                if (attempt) discardAttemptKeepingDraft()
+              }}
+            >
+              <option value="project">
+                {locale === 'en'
+                  ? 'Project read-only sandbox (CLI may read workspace & materials on demand)'
+                  : '全项目只读沙箱（默认：CLI 可按需查阅工作区与资料，不等于全量外发）'}
+              </option>
+              <option value="selected">
+                {locale === 'en'
+                  ? 'Confirmed selections only (0 unconfirmed project files mounted)'
+                  : '仅限已选片段模式（不挂载其余项目文件、不附带历史任务节选）'}
+              </option>
+            </select>
+            <label className="workflow-checkpoint" style={{ marginBlockStart: '0.35rem' }}>
+              <input
+                type="checkbox"
+                checked={allowWebSearch}
+                disabled={loading || sending}
+                onChange={(event) => {
+                  setAllowWebSearch(event.currentTarget.checked)
+                  if (attempt) discardAttemptKeepingDraft()
+                }}
+              />
+              <span>{locale === 'en' ? 'Allow web search in this turn' : '允许本轮对话联网检索'}</span>
+            </label>
+          </div>
+          <div className="field">
             <label htmlFor="turn-message">消息</label>
             <textarea id="turn-message" ref={inputRef} rows={3} maxLength={16_384} value={draft} readOnly={sending}
               aria-describedby="turn-task-results-hint" onChange={(event) => updateDraft(event.currentTarget.value)} />
             <p className="turn-status" id="turn-task-results-hint">
-              发送消息时，本项目已完成且尚未同步的关联任务成果节选（最多 4 项）会随本轮发送给研究模型。
-              {mode !== 'CHAT' && ' 建议任务时，模型会收到最近保存的最多 20 份 Markdown 稿件的路径、版本号和摘要。'}
+              {contextScope === 'selected'
+                ? `当前为限定选区模式：仅将本条消息及上方已确认勾选的 ${manuscriptSelections.length} 处稿件选区、${references.length} 份引用节选放入请求，其余工作区文件与未同步任务成果均不挂载。`
+                : <>
+                    发送消息时，明确放入请求的内容包括当前提问、已选引用节选及本项目已完成且尚未同步的关联任务成果节选（最多 4 项）；内置 CLI 在只读沙箱中可按工具调用查阅项目资料。
+                    {mode !== 'CHAT' && ' 建议任务时，模型还会收到最近保存的最多 20 份 Markdown 稿件的路径、版本号和摘要。'}
+                  </>}
             </p>
           </div>
           <div className="form-actions">

@@ -65,6 +65,19 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	}
 	bridge := s.ExecutorBridge()
 	useBridge := bridge != nil && bridge.HasConfiguredRoute(ctx, projectID, executor.RoleWorkflowExecute)
+	frozenScope := parseWorkflowFrozenScope(options)
+	promptOptions := promptSafeOptionsJSON(options)
+	var prebuiltSpec executor.TaskSpec
+	if useBridge && frozenScope != nil && stage.prompt != "" {
+		pauseDec, fErr := s.verifyAndMaterializeFrozenWorkflowScope(ctx, bridge, projectID, frozenScope, &prebuiltSpec)
+		if fErr != nil {
+			return taskResult{}, fErr
+		}
+		if pauseDec.ShouldPause {
+			return taskResult{pause: pauseDec}, errExecutionScopeChanged
+		}
+		ctx = withWorkflowFrozenSpec(ctx, &prebuiltSpec)
+	}
 	if modelName != "" && !useBridge {
 		if model == nil || connection != model.ConnectionFingerprint() {
 			return taskResult{}, workflowOutputError{errWorkflowModelConnection}
@@ -88,19 +101,19 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 		input += paramsContext
 	}
 	if key == topicWorkflow {
-		return s.generateTopicStep(ctx, model, task, input, evidence, options, selectedNumber)
+		return s.generateTopicStep(ctx, model, task, input, evidence, promptOptions, selectedNumber)
 	}
 	if isCourseWorkflow(key) {
-		return s.generateCourseStep(ctx, model, project, task, key, input, evidence, options)
+		return s.generateCourseStep(ctx, model, project, task, key, input, evidence, promptOptions)
 	}
 	if isSoftwareRegistrationWorkflow(key) {
-		return s.generateSoftwareRegistrationStep(ctx, model, project, task, stage, input, options)
+		return s.generateSoftwareRegistrationStep(ctx, model, project, task, stage, input, promptOptions)
 	}
 	if isPatentWorkflow(key) {
-		return s.generatePatentStep(ctx, model, project, task, key, input, options)
+		return s.generatePatentStep(ctx, model, project, task, key, input, promptOptions)
 	}
 	if isExpandedWorkflow(key) {
-		return s.generateExpandedWorkflowStep(ctx, model, project, task, key, input, evidence, options)
+		return s.generateExpandedWorkflowStep(ctx, model, project, task, key, input, evidence, promptOptions)
 	}
 	var sources []reviewSource
 	first := 0
@@ -113,7 +126,7 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			}
 			return taskResult{markdown: paperCheck(manuscript)}, nil
 		}
-		input += "\n\n本轮写作设置（JSON）：\n" + options
+		input += "\n\n本轮写作设置（JSON）：\n" + promptOptions
 	}
 	if usesLiterature {
 		if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
@@ -131,10 +144,10 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 		}
 	}
 	if isProposalWorkflow(key) {
-		input += "\n\n本轮开题设置（JSON）：\n" + options
+		input += "\n\n本轮开题设置（JSON）：\n" + promptOptions
 		if stage.key == "check" || (key == proposalWorkflow && stage.key != "sources" && stage.key != "outline") {
 			var goals proposalTargets
-			if err := json.Unmarshal([]byte(options), &goals); err != nil {
+			if err := json.Unmarshal([]byte(promptOptions), &goals); err != nil {
 				return taskResult{}, err
 			}
 			if stage.key == "check" {
@@ -154,7 +167,7 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			complexity = executor.ComplexityDeepExecute
 		}
 		skills := executor.SkillsForWorkflowStep(key, stage.key, hasNetCard == nil, strings.Contains(stage.key, "figure"))
-		res, cand, execErr := bridge.runWorkflowTaskWithGate(ctx, executor.TaskSpec{
+		spec := executor.TaskSpec{
 			RunID:          task.TaskID,
 			ProjectID:      projectID,
 			Role:           executor.RoleWorkflowExecute,
@@ -166,7 +179,9 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 			UserPrompt:     input + previous,
 			Sandbox:        executor.SandboxWorkspaceWrite,
 			MaxOutputBytes: planMaxSize,
-		}, workflowGateOptions{
+		}
+		applyWorkflowFrozenSpecFromContext(ctx, &spec)
+		res, cand, execErr := bridge.runWorkflowTaskWithGate(ctx, spec, workflowGateOptions{
 			allowPublish:    true,
 			workflowKey:     key,
 			stepKey:         stage.key,

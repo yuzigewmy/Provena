@@ -159,7 +159,8 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			if role == executor.RoleBlindReview || role == executor.RoleSelectionEdit {
 				sb = executor.SandboxReadOnly
 			}
-			ctx = withExecutorContext(ctx, bridge, projectID, task.TaskID, role, sb)
+			explicit := task.selectionEdit || task.findingRecheck || task.Kind == focusedResearchTask
+			ctx = withExecutorContextWithScope(ctx, bridge, projectID, task.TaskID, role, sb, explicit)
 		}
 		var usageTracker *taskUsageTracker
 		ctx, usageTracker = withTaskUsageTracker(ctx)
@@ -182,6 +183,10 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 			}
 		}
 		status, message := planOutcome(ctx.Err(), err, task.TaskID)
+		if errors.Is(err, errExecutionScopeChanged) && result.pause.ShouldPause {
+			status = taskInterrupted
+			message = result.pause.Message
+		}
 		if status == taskInterrupted && task.Kind == experimentComparisonTask {
 			message = "服务关闭中断了指标对比。可按原数据继续。"
 		}
@@ -414,10 +419,7 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	}
 	if useBridge {
 		systemContract := researchPlanPrompt
-		if task.Kind == focusedResearchTask {
-			systemContract = focusedResearchPrompt
-		}
-		res, execErr := bridge.RunTaskWithGate(ctx, executor.TaskSpec{
+		spec := executor.TaskSpec{
 			RunID:          task.TaskID,
 			ProjectID:      projectID,
 			Role:           executor.RoleWorkflowExecute,
@@ -428,7 +430,25 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 			UserPrompt:     input,
 			Sandbox:        executor.SandboxWorkspaceWrite,
 			MaxOutputBytes: planMaxSize,
-		}, nil)
+		}
+		if task.Kind == focusedResearchTask {
+			spec.SystemContract = focusedResearchPrompt
+			spec.ExplicitScope = true
+			spec.WorkspaceFiles = make([]executor.VersionedFile, 0, len(task.Inputs))
+			for _, in := range task.Inputs {
+				if vf, vErr := s.workspaceVersion(ctx, projectID, in.VersionID); vErr == nil {
+					if doc, dErr := s.readWorkspaceDocument(vf); dErr == nil {
+						spec.WorkspaceFiles = append(spec.WorkspaceFiles, executor.VersionedFile{
+							Path:      vf.Path,
+							VersionID: vf.VersionID,
+							SHA256:    vf.SHA256,
+							Content:   doc.Content,
+						})
+					}
+				}
+			}
+		}
+		res, execErr := bridge.RunTaskWithGate(ctx, spec, nil)
 		if execErr != nil {
 			return taskResult{}, execErr
 		}
@@ -499,11 +519,15 @@ func streamTaskText(ctx context.Context, model *inference.Client, prompt, input 
 			Role:           ec.role,
 			AllowWebSearch: allowSearch,
 			EnablePeerMCP:  ec.role == executor.RoleWorkflowExecute,
+			ExplicitScope:  ec.explicitScope,
 			SystemContract: strings.TrimSpace(prompt),
 			UserPrompt:     input,
 			Sandbox:        sb,
 			MaxTurns:       maxTurns,
 			MaxOutputBytes: outputLimit,
+		}
+		if ec.role == executor.RoleWorkflowExecute {
+			applyWorkflowFrozenSpecFromContext(ctx, &spec)
 		}
 		var (
 			res     executor.ExecResult
