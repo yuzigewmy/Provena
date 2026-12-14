@@ -349,6 +349,16 @@ function AdvisorBundlePreset({
       createdAt: '',
     })
   }
+  if (mainVersionId && !mainOptions.some((f) => f.versionId === mainVersionId)) {
+    const pinnedEntry = preview?.files.find((f) => f.versionId === mainVersionId)
+    mainOptions.unshift({
+      path: `${pinnedEntry?.path ?? '已选历史主稿'}（历史固定版本）`,
+      versionId: mainVersionId,
+      size: pinnedEntry?.size ?? 0,
+      sha256: pinnedEntry?.sha256 ?? '',
+      createdAt: pinnedEntry?.createdAt ?? '',
+    })
+  }
 
   return (
     <div id="advisor-bundle-preset" className="workspace-section-card" style={{ marginTop: '0.85rem' }}>

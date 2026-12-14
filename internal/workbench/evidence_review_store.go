@@ -15,7 +15,7 @@ import (
 )
 
 const evidenceReviewsSchema = `
-	CREATE TABLE manuscript_evidence_reviews (
+	CREATE TABLE IF NOT EXISTS manuscript_evidence_reviews (
 		ordinal INTEGER PRIMARY KEY,
 		project_id TEXT NOT NULL REFERENCES projects(project_id),
 		request_id TEXT NOT NULL,
@@ -30,8 +30,8 @@ const evidenceReviewsSchema = `
 		UNIQUE (project_id, request_id),
 		UNIQUE (project_id, source_link_id, target_version_id, observed_input_version_id)
 	);
-	CREATE INDEX manuscript_evidence_reviews_target ON manuscript_evidence_reviews(project_id, target_version_id);
-	CREATE INDEX manuscript_evidence_reviews_source ON manuscript_evidence_reviews(project_id, source_link_id);
+	CREATE INDEX IF NOT EXISTS manuscript_evidence_reviews_target ON manuscript_evidence_reviews(project_id, target_version_id);
+	CREATE INDEX IF NOT EXISTS manuscript_evidence_reviews_source ON manuscript_evidence_reviews(project_id, source_link_id);
 	PRAGMA user_version = 74;
 `
 
