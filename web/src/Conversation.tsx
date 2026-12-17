@@ -117,56 +117,6 @@ function matchesSentReference(input: TurnInput, reference: TurnReference) {
   return reference.page === undefined && reference.wordQuote === undefined
 }
 
-function PdfReferenceDetails({ page, quote }: { page?: number; quote?: string }) {
-  if (page === undefined) return null
-  return <>
-    <span className="turn-status">第 {page} 页</span>
-    <details className="turn-quote">
-      <summary>查看选区</summary>
-      <blockquote className="turn-content" dir="auto">{quote}</blockquote>
-    </details>
-  </>
-}
-
-function WordReferenceDetails({ quote }: { quote?: string }) {
-  if (quote === undefined) return null
-  return <details className="turn-quote" data-word-quote>
-    <summary>查看 Word 选区</summary>
-    <blockquote className="turn-content" dir="auto">{quote}</blockquote>
-  </details>
-}
-
-function ManuscriptQuotes({ selections, onRemove }: {
-  selections: readonly ManuscriptSelection[]
-  onRemove?: (selection: ManuscriptSelection) => void
-}) {
-  if (!selections.length) return null
-  const label = onRemove ? '已选稿件选区' : '随消息发送的稿件选区'
-  return <div className={onRemove ? 'turn-references draft-references' : 'turn-references'}
-    aria-labelledby={onRemove ? 'draft-manuscript-title' : undefined}>
-    {onRemove ? <>
-      <p id="draft-manuscript-title">{label}</p>
-      <p className="turn-status">发送消息时，所选稿件文字会发送给研究模型。</p>
-    </> : <p className="turn-status">{label}</p>}
-    <ul aria-label={label}>
-      {selections.map((selection) => {
-        const { path, versionId, sha256, text } = selection
-        return <li key={path}>
-          <bdi>{path}</bdi>
-          <span className="turn-status">版本 <bdi>{versionId}</bdi> · SHA-256 <code title={sha256}>{sha256.slice(0, 12)}</code></span>
-          {onRemove && <button className="button outline" type="button"
-            aria-label={selections.length === 1 ? '移除稿件选区' : `移除稿件选区：${path}`}
-            onClick={() => onRemove(selection)}>移除</button>}
-          <details className="turn-quote">
-            <summary>查看稿件选区</summary>
-            <blockquote className="turn-content" dir="auto">{text}</blockquote>
-          </details>
-        </li>
-      })}
-    </ul>
-  </div>
-}
-
 interface ConversationProps {
   projectId: string
   defaultTurnMode?: TurnMode
@@ -472,8 +422,6 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     setReload((revision) => revision + 1)
   }
 
-  const visibleTurnIds = new Set(turns.map(({ turnId }) => turnId))
-
   useEffect(() => {
     if (!autoFocus || loading || autoFocused.current) return
     autoFocused.current = true
@@ -482,226 +430,333 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     target?.focus()
   }, [autoFocus, loading, configured])
 
+  const formRef = useRef<HTMLFormElement>(null)
+  const streamEndRef = useRef<HTMLDivElement>(null)
+  const prevTurnCount = useRef(turns.length)
+
+  useEffect(() => {
+    if (turns.length > prevTurnCount.current) {
+      streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    }
+    prevTurnCount.current = turns.length
+  }, [turns.length])
+
   return (
-    <section className="conversation" aria-labelledby="conversation-title">
-      <h4 id="conversation-title" ref={headingRef} tabIndex={-1}>{t(locale, 'panel.conversation')}</h4>
-      {loading && <p role="status">正在读取会话…</p>}
-      {cursor && <button className="button outline" type="button" disabled={loadingEarlier} onClick={() => void earlier()}>
-        {loadingEarlier ? '正在读取…' : '更早的对话'}
-      </button>}
-      <ol className="turns" aria-label="对话记录" aria-live="polite" aria-busy={!!runningTurn}>
-        {turns.map((turn) => (
-          <li key={turn.turnId} className="turn" id={conversationTurnAnchor(turn.turnId)} tabIndex={-1}>
-            <p className="turn-role">你</p>
-            <p className="turn-content" dir="auto">{turn.text}</p>
-            {!!turn.references?.length && <div className="turn-references">
-              <p className="turn-status">随消息发送的资料</p>
-              <ul aria-label="随消息发送的资料">
-                {turn.references.map(({ materialId, name, sha256, page, quote, wordQuote }) => <li key={materialId}>
-                  <a href={materialDownloadPath(projectId, materialId)} download
-                    aria-label={`下载原件：${name}`}><bdi>{name}</bdi></a>
-                  <code className="turn-status" title={sha256}>{sha256.slice(0, 8)}</code>
-                  <PdfReferenceDetails page={page} quote={quote} />
-                  <WordReferenceDetails quote={wordQuote} />
-                </li>)}
-              </ul>
-            </div>}
-            <ManuscriptQuotes selections={manuscriptSelectionsOf(turn)} />
-            {!!turn.taskResults?.length && <div className="turn-references">
-              <p className="turn-status">本轮参考的任务成果</p>
-              <ul aria-label="本轮参考的任务成果">
-                {turn.taskResults.map(({ taskId, sourceTurnId, instruction }) => (
-                  <li key={taskId}>
-                    <bdi className="turn-status">{instruction}</bdi>
-                    <a href={taskArtifactPath(projectId, taskId)} download>下载 Markdown</a>
-                    {visibleTurnIds.has(sourceTurnId) && (
-                      <a href={`#${encodeURIComponent(conversationTurnAnchor(sourceTurnId))}`}>回到原消息</a>
-                    )}
-                  </li>
+    <section className="conversation copilot-chat-shell" aria-labelledby="conversation-title">
+      <h4 id="conversation-title" ref={headingRef} tabIndex={-1} className="sr-only-select">
+        {t(locale, 'panel.conversation')}
+      </h4>
+
+      {/* Scrollable Chat History Stream (occupies 85%+ of pane height) */}
+      <div className="copilot-stream">
+        {loading && <p className="workspace-note" role="status">正在读取会话…</p>}
+        {cursor && (
+          <button className="button outline project-info-btn" type="button" disabled={loadingEarlier} onClick={() => void earlier()}>
+            {loadingEarlier ? '读取中…' : '↑ 加载更早对话'}
+          </button>
+        )}
+
+        {!loading && turns.length === 0 && (
+          <div className="copilot-empty-hero">
+            <strong>{locale === 'en' ? 'Research Copilot' : 'AI 科研协同副驾驶'}</strong>
+            <p className="workspace-note">
+              {locale === 'en'
+                ? 'Ask research questions, select manuscript sentences on the left for claim checks, or quote PDF pages.'
+                : '可直接提问拆解课题，或在左侧论文画布/PDF 阅读器中选中任意片段发送至此协同分析。'}
+            </p>
+            {configured && !draft && (
+              <div className="starter-prompts" role="group" aria-label="快速开场提示">
+                {STARTER_PROMPTS.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="starter-prompt-chip"
+                    disabled={loading || sending}
+                    onClick={() => {
+                      updateDraft(item)
+                      inputRef.current?.focus()
+                    }}
+                  >
+                    {item}
+                  </button>
                 ))}
-              </ul>
-            </div>}
-            <p className="turn-role">研究助手</p>
-            {turn.model && <p className="turn-status">模型 <bdi>{turn.model}</bdi> · 推理档 <bdi>{turn.reasoningEffort || '默认'}</bdi></p>}
-            {turn.answer && (
-              <div className="turn-content" dir="auto">
-                <Suspense fallback={<p className="turn-content" dir="auto">{turn.answer}</p>}>
-                  <MarkdownAnswer content={turn.answer} projectId={projectId} />
-                </Suspense>
               </div>
             )}
-            {turn.status === 'RUNNING' && <>
-              <p className="turn-status" role="status">{connectionLost ? '连接中断，正在续接…' : '正在回复…'}</p>
-              <div className="form-actions">
-                <button className="button outline" type="button"
-                  disabled={loading || (stopState?.turnId === turn.turnId && stopState.kind === 'pending')}
-                  onClick={() => void stop(turn.turnId)}>
-                  {stopState?.turnId === turn.turnId && stopState.kind === 'pending' ? '正在停止…' : '停止回复'}
-                </button>
-              </div>
-              {stopState?.turnId === turn.turnId && stopState.kind === 'error' && (
-                <p className="form-error" role="alert">{stopState.message}</p>
-              )}
-            </>}
-            {turn.status === 'STOPPED'
-              ? <p className="turn-status" role="status">{turn.message || '已停止回复。已生成的内容已保留。'}</p>
-              : turn.message && <p className="turn-status">{turn.message}</p>}
-            {turn.status === 'COMPLETED' && turn.workflowProposal && (
-              <ConversationWorkflowProposal projectId={projectId} turnId={turn.turnId} proposal={turn.workflowProposal}
-                onChanged={(proposal) => updateWorkflowProposal(turn.turnId, proposal)} />
-            )}
-            {turn.status === 'COMPLETED' && <ConversationTasks key={turn.proposedTaskId ?? turn.turnId}
-              projectId={projectId} turnId={turn.turnId} text={turn.text}
-              proposedTaskId={turn.proposedTaskId} sync={taskSync} />}
-          </li>
-        ))}
-      </ol>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {error && <button className="button outline" type="button" disabled={loading || sending} onClick={refresh}>刷新会话</button>}
-      {!loading && !configured && !error && (
-        <div className="workflow-bridge-banner warn" role="status">
-          <div className="workflow-bridge-copy">
-            <strong>
-              {locale === 'en'
-                ? `Conversation model is not ready (${formatPrerequisites(convReadiness?.prerequisites, true)})`
-                : `对话模型尚未就绪（缺项：${formatPrerequisites(convReadiness?.prerequisites, false)}）`}
-            </strong>
-            <span className="workflow-note">
-              {locale === 'en'
-                ? 'Connect a conversation model and return here; selected excerpts and draft text stay preserved and will not send automatically.'
-                : '配置对话模型后返回此处即可提问；当前已选资料节选与输入草稿均完整保留，返回后不会自动发送。'}
-            </span>
           </div>
-          {onConfigureModel && (
-            <button type="button" className="button primary" onClick={() => onConfigureModel('conversation')}>
-              {locale === 'en' ? 'Connect Conversation Model →' : '连接对话模型 →'}
+        )}
+
+        <ol className="turns" aria-label="对话记录" aria-live="polite" aria-busy={!!runningTurn}>
+          {turns.map((turn) => (
+            <li key={turn.turnId} className="turn" id={conversationTurnAnchor(turn.turnId)} tabIndex={-1}>
+              <div className="turn-user-bubble">
+                <p className="turn-content" dir="auto">{turn.text}</p>
+                {(!!turn.references?.length || manuscriptSelectionsOf(turn).length > 0) && (
+                  <div className="turn-attached-chips">
+                    {turn.references?.map(({ materialId, name, page }) => (
+                      <a
+                        key={materialId}
+                        className="turn-context-chip"
+                        href={materialDownloadPath(projectId, materialId)}
+                        download
+                        title={name}
+                      >
+                        📄 <bdi>{name}</bdi>{page !== undefined ? ` P.${page}` : ''}
+                      </a>
+                    ))}
+                    {manuscriptSelectionsOf(turn).map((sel) => (
+                      <span key={sel.path} className="turn-context-chip" title={sel.text}>
+                        📝 <bdi>{sel.path}</bdi> ({sel.text.length}字)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {!!turn.taskResults?.length && (
+                <div className="turn-references">
+                  <ul aria-label="本轮参考的任务成果">
+                    {turn.taskResults.map(({ taskId, instruction }) => (
+                      <li key={taskId}>
+                        <span className="turn-status">✓ 已同步任务成果：<bdi>{instruction}</bdi></span>
+                        <a href={taskArtifactPath(projectId, taskId)} download>下载</a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="turn-ai-block">
+                <div className="turn-ai-header">
+                  <span className="turn-role">{locale === 'en' ? 'Copilot' : '科研助手'}</span>
+                  {turn.model && <span className="turn-status"><bdi>{turn.model}</bdi></span>}
+                </div>
+                {turn.answer && (
+                  <div className="turn-content" dir="auto">
+                    <Suspense fallback={<p className="turn-content" dir="auto">{turn.answer}</p>}>
+                      <MarkdownAnswer content={turn.answer} projectId={projectId} />
+                    </Suspense>
+                  </div>
+                )}
+                {turn.status === 'RUNNING' && (
+                  <div className="turn-running-row">
+                    <span className="turn-status" role="status">{connectionLost ? '连接中断，正在续接…' : '正在推理撰写…'}</span>
+                    <button
+                      className="button outline project-info-btn"
+                      type="button"
+                      disabled={loading || (stopState?.turnId === turn.turnId && stopState.kind === 'pending')}
+                      onClick={() => void stop(turn.turnId)}
+                    >
+                      {stopState?.turnId === turn.turnId && stopState.kind === 'pending' ? '停止中…' : '■ 停止'}
+                    </button>
+                  </div>
+                )}
+                {stopState?.turnId === turn.turnId && stopState.kind === 'error' && (
+                  <p className="form-error" role="alert">{stopState.message}</p>
+                )}
+                {turn.status === 'STOPPED'
+                  ? <p className="turn-status" role="status">{turn.message || '已停止回复，已生成内容已保留。'}</p>
+                  : turn.message && <p className="turn-status">{turn.message}</p>}
+                {turn.status === 'COMPLETED' && turn.workflowProposal && (
+                  <ConversationWorkflowProposal
+                    projectId={projectId}
+                    turnId={turn.turnId}
+                    proposal={turn.workflowProposal}
+                    onChanged={(proposal) => updateWorkflowProposal(turn.turnId, proposal)}
+                  />
+                )}
+                {turn.status === 'COMPLETED' && (
+                  <ConversationTasks
+                    key={turn.proposedTaskId ?? turn.turnId}
+                    projectId={projectId}
+                    turnId={turn.turnId}
+                    text={turn.text}
+                    proposedTaskId={turn.proposedTaskId}
+                    sync={taskSync}
+                  />
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+        <div ref={streamEndRef} />
+      </div>
+
+      {/* Bottom Docked Unified Composer Card */}
+      <div className="copilot-composer-dock">
+        {error && (
+          <div className="copilot-error-strip" role="alert">
+            <span>{error}</span>
+            <button className="button outline project-info-btn" type="button" disabled={loading || sending} onClick={refresh}>
+              刷新
             </button>
-          )}
-        </div>
-      )}
-      {references.length > 0 && <div className="turn-references draft-references" aria-labelledby="draft-references-title">
-        <p id="draft-references-title">已选资料</p>
-        <p className="turn-status">发送消息时，模型会收到已选资料的文字节选。PDF 只发送所选文字和页码，Word 选区只发送所选文字。</p>
-        <ul aria-labelledby="draft-references-title">
-          {references.map(({ materialId, name, sha256, page, quote, wordQuote }) => <li key={materialId}>
-            <bdi>{name}</bdi>
-            <span className="turn-status">原文件 SHA-256 <code title={sha256}>{sha256.slice(0, 8)}</code></span>
-            {wordQuote !== undefined && <a href={materialDownloadPath(projectId, materialId)} download
-              aria-label={`下载原件：${name}`}>下载原件</a>}
-            {page !== undefined && (
-              <button
-                className="button outline"
-                type="button"
-                onClick={() => {
-                  setContextScope('selected')
-                  updateDraft(`请基于已选 PDF 节选（${name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`)
-                  inputRef.current?.focus()
-                }}
-              >
-                提取方法与适用范围
+          </div>
+        )}
+
+        {!loading && !configured && !error && (
+          <div className="copilot-unconfigured-card" role="status">
+            <div>
+              <strong>
+                {locale === 'en'
+                  ? 'Connect a model to start chatting'
+                  : `尚未连接对话模型（${formatPrerequisites(convReadiness?.prerequisites, false)}）`}
+              </strong>
+              <p className="workspace-note">
+                {locale === 'en'
+                  ? 'Selected quotes and drafts remain safely preserved.'
+                  : '已选中的稿件与文献片段会完整保留，连接后即可直接提问。'}
+              </p>
+            </div>
+            {onConfigureModel && (
+              <button type="button" className="button primary project-info-btn" onClick={() => onConfigureModel('conversation')}>
+                {locale === 'en' ? 'Connect Model →' : '配置模型连接 →'}
               </button>
             )}
-            <button className="button outline" type="button" aria-label={`移除资料：${name}`}
-              onClick={() => onClearReferences((reference) => reference.materialId === materialId)}>移除</button>
-            <PdfReferenceDetails page={page} quote={quote} />
-            <WordReferenceDetails quote={wordQuote} />
-          </li>)}
-        </ul>
-      </div>}
-      <ManuscriptQuotes selections={manuscriptSelections} onRemove={(selection) => onClearManuscriptSelections([selection])} />
-      {configured && (
-        <form className="create-form" onSubmit={send} aria-busy={sending}>
-          {turns.length === 0 && !draft && (
-            <div className="starter-prompts" role="group" aria-label="快速开场提示">
-              {STARTER_PROMPTS.map((item) => (
+          </div>
+        )}
+
+        {/* Attached Context Chips (PDF / Word / Manuscript selections) */}
+        {(references.length > 0 || manuscriptSelections.length > 0) && (
+          <div className="composer-chips-tray" aria-label="已附加引用片段">
+            {manuscriptSelections.map((sel) => (
+              <span key={sel.path} className="composer-chip" title={sel.text}>
+                <span className="composer-chip-label">📝 <bdi>{sel.path}</bdi> ({sel.text.length}字)</span>
                 <button
-                  key={item}
                   type="button"
-                  className="starter-prompt-chip"
+                  className="composer-chip-del"
+                  aria-label={`移除稿件选区：${sel.path}`}
+                  onClick={() => onClearManuscriptSelections([sel])}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            {references.map(({ materialId, name, page }) => (
+              <span key={materialId} className="composer-chip">
+                <span className="composer-chip-label">
+                  📄 <bdi>{name}</bdi>{page !== undefined ? ` P.${page}` : ''}
+                </span>
+                {page !== undefined && (
+                  <button
+                    type="button"
+                    className="composer-chip-act"
+                    onClick={() => {
+                      setContextScope('selected')
+                      updateDraft(`请基于已选 PDF 节选（${name} 第 ${page} 页），提取其研究方法、核心假设与适用范围边界，并指出不可外推的条件。`)
+                      inputRef.current?.focus()
+                    }}
+                  >
+                    提取方法
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="composer-chip-del"
+                  aria-label={`移除资料：${name}`}
+                  onClick={() => onClearReferences((r) => r.materialId === materialId)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {configured && (
+          <form ref={formRef} className="copilot-composer-box" onSubmit={send} aria-busy={sending}>
+            <textarea
+              id="turn-message"
+              aria-label={locale === 'en' ? 'Message' : '消息内容'}
+              ref={inputRef}
+              rows={3}
+              maxLength={16_384}
+              value={draft}
+              readOnly={sending}
+              placeholder={
+                locale === 'en'
+                  ? 'Ask a research question or refine selected claims… (Enter to send, Shift+Enter for newline)'
+                  : '探讨课题、核查选中论点或生成实验方案…（Enter 发送，Shift+Enter 换行）'
+              }
+              onChange={(event) => updateDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  if (!loading && !sending && !runningTurn && draft.trim()) {
+                    formRef.current?.requestSubmit()
+                  }
+                }
+              }}
+            />
+            <div className="copilot-composer-bar">
+              <div className="copilot-micro-pills">
+                {modelOptions.length > 1 && (
+                  <select
+                    aria-label="对话模型"
+                    className="composer-micro-select"
+                    value={selectedModelId ?? ''}
+                    disabled={loading || sending}
+                    onChange={(event) => changeModel(event.currentTarget.value)}
+                  >
+                    {modelOptions.map(({ id: mid, model }) => (
+                      <option key={mid} value={mid}>{model}</option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  aria-label="协作模式"
+                  className="composer-micro-select"
+                  title={turnModeHelp[mode]}
+                  value={mode}
                   disabled={loading || sending}
-                  onClick={() => {
-                    updateDraft(item)
-                    inputRef.current?.focus()
+                  onChange={(event) => {
+                    const nextMode = event.currentTarget.value
+                    if (isTurnMode(nextMode)) setModeOverride(nextMode === inheritedMode ? undefined : nextMode)
                   }}
                 >
-                  {item}
+                  {Object.entries(turnModeLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="资料访问范围"
+                  className="composer-micro-select"
+                  value={contextScope}
+                  disabled={loading || sending}
+                  title={contextScope === 'selected' ? '仅发送已勾选片段，不挂载其余文件' : '允许内置助手按需只读查阅本项目资料'}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value === 'selected' ? 'selected' : 'project'
+                    setContextScope(next)
+                    if (attempt) discardAttemptKeepingDraft()
+                  }}
+                >
+                  <option value="project">{locale === 'en' ? 'Scope: Project' : '全项目只读'}</option>
+                  <option value="selected">{locale === 'en' ? 'Scope: Selected' : '仅限已选片段'}</option>
+                </select>
+                <button
+                  type="button"
+                  className="composer-micro-toggle"
+                  aria-pressed={allowWebSearch}
+                  disabled={loading || sending}
+                  title={locale === 'en' ? 'Toggle web search' : '允许本轮联网检索学术资料'}
+                  onClick={() => {
+                    setAllowWebSearch((v) => !v)
+                    if (attempt) discardAttemptKeepingDraft()
+                  }}
+                >
+                  🌐 {locale === 'en' ? 'Web' : '联网'}
                 </button>
-              ))}
+              </div>
+
+              <button
+                className="button primary composer-send-btn"
+                type="submit"
+                disabled={loading || sending || !!runningTurn || !draft.trim()}
+              >
+                {sending ? '…' : (locale === 'en' ? 'Send ↑' : '发送 ↑')}
+              </button>
             </div>
-          )}
-          {modelOptions.length > 1 && <div className="field">
-            <label htmlFor="turn-model">对话模型</label>
-            <select id="turn-model" value={selectedModelId ?? ''} disabled={loading || sending}
-              onChange={(event) => changeModel(event.currentTarget.value)}>
-              {modelOptions.map(({ id, model, reasoningEffort }) => (
-                <option key={id} value={id}>{model} · 推理档 {reasoningEffort || '默认'}</option>
-              ))}
-            </select>
-          </div>}
-          <div className="field">
-            <label htmlFor="turn-mode">本轮协作</label>
-            <select id="turn-mode" value={mode} disabled={loading || sending} aria-describedby="turn-mode-help" onChange={(event) => {
-              const nextMode = event.currentTarget.value
-              if (isTurnMode(nextMode)) setModeOverride(nextMode === inheritedMode ? undefined : nextMode)
-            }}>
-              {Object.entries(turnModeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-            <p className="turn-status" id="turn-mode-help">{turnModeHelp[mode]}</p>
-          </div>
-          <div className="field">
-            <label htmlFor="turn-context-scope">{locale === 'en' ? 'Context Access Scope' : '本轮资料访问范围'}</label>
-            <select
-              id="turn-context-scope"
-              value={contextScope}
-              disabled={loading || sending}
-              onChange={(event) => {
-                const next = event.currentTarget.value === 'selected' ? 'selected' : 'project'
-                setContextScope(next)
-                if (attempt) discardAttemptKeepingDraft()
-              }}
-            >
-              <option value="project">
-                {locale === 'en'
-                  ? 'Project read-only sandbox (CLI may read workspace & materials on demand)'
-                  : '全项目只读沙箱（默认：CLI 可按需查阅工作区与资料，不等于全量外发）'}
-              </option>
-              <option value="selected">
-                {locale === 'en'
-                  ? 'Confirmed selections only (0 unconfirmed project files mounted)'
-                  : '仅限已选片段模式（不挂载其余项目文件、不附带历史任务节选）'}
-              </option>
-            </select>
-            <label className="workflow-checkpoint" style={{ marginBlockStart: '0.35rem' }}>
-              <input
-                type="checkbox"
-                checked={allowWebSearch}
-                disabled={loading || sending}
-                onChange={(event) => {
-                  setAllowWebSearch(event.currentTarget.checked)
-                  if (attempt) discardAttemptKeepingDraft()
-                }}
-              />
-              <span>{locale === 'en' ? 'Allow web search in this turn' : '允许本轮对话联网检索'}</span>
-            </label>
-          </div>
-          <div className="field">
-            <label htmlFor="turn-message">消息</label>
-            <textarea id="turn-message" ref={inputRef} rows={3} maxLength={16_384} value={draft} readOnly={sending}
-              aria-describedby="turn-task-results-hint" onChange={(event) => updateDraft(event.currentTarget.value)} />
-            <p className="turn-status" id="turn-task-results-hint">
-              {contextScope === 'selected'
-                ? `当前为限定选区模式：仅将本条消息及上方已确认勾选的 ${manuscriptSelections.length} 处稿件选区、${references.length} 份引用节选放入请求，其余工作区文件与未同步任务成果均不挂载。`
-                : <>
-                    发送消息时，明确放入请求的内容包括当前提问、已选引用节选及本项目已完成且尚未同步的关联任务成果节选（最多 4 项）；内置 CLI 在只读沙箱中可按工具调用查阅项目资料。
-                    {mode !== 'CHAT' && ' 建议任务时，模型还会收到最近保存的最多 20 份 Markdown 稿件的路径、版本号和摘要。'}
-                  </>}
-            </p>
-          </div>
-          <div className="form-actions">
-            <button className="button primary" type="submit" disabled={loading || sending || !!runningTurn || !draft.trim()}>发送</button>
-          </div>
-        </form>
-      )}
+          </form>
+        )}
+      </div>
     </section>
   )
 }

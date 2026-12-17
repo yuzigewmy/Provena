@@ -698,22 +698,35 @@ function DiagramWorkspace({ projectId }: { projectId: string }) {
 
 export function DiagramPanel({ projectId }: { projectId: string }) {
   const locale = useLocale()
-  const [visited, setVisited] = useState(false)
   const [mode, setMode] = useState<'flow' | 'html'>('flow')
-  return <details className="diagram-panel" id="project-diagrams" onToggle={(event) => {
-    if (event.target === event.currentTarget && event.currentTarget.open) setVisited(true)
-  }}>
-    <summary>{t(locale, 'panel.diagramWorkspace')}</summary>
-    {visited && <div className="diagram-panel-body">
-      <div className="workspace-actions" role="group" aria-label="图表编辑模式">
-        <button className="button outline" type="button" aria-pressed={mode === 'flow'}
-          onClick={() => setMode('flow')}>{t(locale, 'panel.diagramFlowMode')}</button>
-        <button className="button outline" type="button" aria-pressed={mode === 'html'}
-          onClick={() => setMode('html')}>{t(locale, 'panel.diagramHtmlMode')}</button>
+  return (
+    <section className="diagram-panel surface-card" id="project-diagrams" aria-label={t(locale, 'panel.diagramWorkspace')}>
+      <div className="lit-card-head" style={{ marginBlockEnd: '0.75rem' }}>
+        <h4>{t(locale, 'panel.diagramWorkspace')}</h4>
+        <div className="lit-mode-switch" role="group" aria-label="图表编辑模式">
+          <button
+            className="lit-mode-btn"
+            type="button"
+            aria-selected={mode === 'flow'}
+            onClick={() => setMode('flow')}
+          >
+            {t(locale, 'panel.diagramFlowMode')}
+          </button>
+          <button
+            className="lit-mode-btn"
+            type="button"
+            aria-selected={mode === 'html'}
+            onClick={() => setMode('html')}
+          >
+            {t(locale, 'panel.diagramHtmlMode')}
+          </button>
+        </div>
       </div>
-      {mode === 'flow'
-        ? <DiagramWorkspace key={`flow:${projectId}`} projectId={projectId} />
-        : <HtmlDiagramWorkspace key={`html:${projectId}`} projectId={projectId} />}
-    </div>}
-  </details>
+      <div className="diagram-panel-body">
+        {mode === 'flow'
+          ? <DiagramWorkspace key={`flow:${projectId}`} projectId={projectId} />
+          : <HtmlDiagramWorkspace key={`html:${projectId}`} projectId={projectId} />}
+      </div>
+    </section>
+  )
 }

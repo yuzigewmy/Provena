@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import { extractDoisFromText } from './citationKey'
+import { SearchIcon } from './Icons'
 import { t, useLocale } from './i18n'
 import { LocalDirectory } from './LocalDirectory'
 import { MaterialImageGeneration } from './MaterialImageGeneration'
@@ -31,6 +33,7 @@ type TablePreviewStatus = ReadStatus | { kind: 'ready'; preview: MaterialTablePr
 type StructuredPreviewStatus = ReadStatus | { kind: 'ready'; preview: MaterialStructuredPreview }
 type DocxPagesStatus = ReadStatus | { kind: 'ready'; receipt: DocxPagesReceipt }
 type UploadFailure = { name: string; message: string; file?: File }
+type ReaderMode = 'primary' | 'docxPages' | 'imageReview'
 
 function formatSize(size: number) {
   if (size >= 1_048_576) return `${sizeFormat.format(size / 1_048_576)} MiB`
@@ -42,6 +45,40 @@ function mergeMaterials(current: Material[], incoming: Material[]) {
   const byId = new Map(current.map((material) => [material.materialId, material]))
   for (const material of incoming) byId.set(material.materialId, material)
   return [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+}
+
+async function extractFirstPagesPdfDois(source: Uint8Array | string): Promise<string[]> {
+  try {
+    const [{ getDocument, GlobalWorkerOptions }, workerModule] = await Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ])
+    GlobalWorkerOptions.workerSrc = workerModule.default
+    const loadingTask = getDocument(
+      typeof source === 'string'
+        ? { url: source, cMapUrl: './pdf-resources/cmaps/', cMapPacked: true, standardFontDataUrl: './pdf-resources/standard_fonts/', useSystemFonts: false }
+        : { data: source, cMapUrl: './pdf-resources/cmaps/', cMapPacked: true, standardFontDataUrl: './pdf-resources/standard_fonts/', useSystemFonts: false },
+    )
+    const pdf = await loadingTask.promise
+    try {
+      const maxPages = Math.min(2, pdf.numPages)
+      const chunks: string[] = []
+      for (let p = 1; p <= maxPages; p++) {
+        const page = await pdf.getPage(p)
+        try {
+          const content = await page.getTextContent()
+          chunks.push(content.items.map((it) => ('str' in it ? it.str : '')).join(' '))
+        } finally {
+          page.cleanup()
+        }
+      }
+      return extractDoisFromText(chunks.join('\n')).slice(0, 3)
+    } finally {
+      await loadingTask.destroy()
+    }
+  } catch {
+    return []
+  }
 }
 
 function MaterialPreviewContent({ projectId, material, onWordQuote, quoteBlocked }: {
@@ -83,7 +120,7 @@ function MaterialPreviewContent({ projectId, material, onWordQuote, quoteBlocked
         : text ? <pre className="material-text" tabIndex={0} aria-label={`文本预览：${material.name}`} dir="auto">{text}</pre>
           : <p className="material-note" role="status">{isWord ? '未读取到正文或表格文字。' : '文件无文本内容'}</p>}
       {truncated && <p className="material-note" role="status">
-        {isWord ? '文字节选已截断，可下载 Word 原件。' : '预览已截断，可下载原件查看全文。'}
+        {isWord ? '文字节选已截断，可切换「真分页 PDF」或下载原件。' : '预览已截断，可下载原件查看全文。'}
       </p>}
     </>
   )
@@ -119,10 +156,10 @@ function MaterialTablePreviewContent({ projectId, material }: { projectId: strin
   return (
     <div className="material-table-preview" aria-label={`脱敏表格预览：${material.name}`}>
       <p className="material-note" role="status">
-        已预览 {totalPreviewRows} 行{truncated ? '（仅显示前 50 行）' : ''} ·{' '}
+        已预览 {totalPreviewRows} 行{truncated ? '（前 50 行）' : ''} ·{' '}
         {maskedCellCount > 0 || maskedColumns.length > 0
-          ? `已自动脱敏 ${maskedCellCount} 个敏感单元格${maskedColumns.length > 0 ? `（涉及列：${maskedColumns.join('、')}）` : ''}`
-          : '未检测到需要脱敏的敏感个人信息'}
+          ? `自动脱敏 ${maskedCellCount} 个敏感单元格${maskedColumns.length > 0 ? `（列：${maskedColumns.join('、')}）` : ''}`
+          : '未发现敏感个人信息字段'}
       </p>
       {headers.length === 0 ? (
         <p className="material-note">表格为空。</p>
@@ -185,9 +222,9 @@ function MaterialStructuredPreviewContent({ projectId, material }: { projectId: 
     return (
       <div className="material-table-preview" aria-label={`压缩包结构化预览：${material.name}`}>
         <p className="material-note" role="status">
-          压缩包格式：{preview.format?.toUpperCase() ?? 'ARCHIVE'} · 共 {preview.totalEntries ?? entries.length} 项
-          {preview.truncated ? '（仅显示前 100 项）' : ''} ·{' '}
-          {unsafeCount > 0 ? `拦截 ${unsafeCount} 个异常/路径穿越条目` : '未发现路径穿越或异常条目'}
+          压缩包：{preview.format?.toUpperCase() ?? 'ARCHIVE'} · 共 {preview.totalEntries ?? entries.length} 项
+          {preview.truncated ? '（前 100 项）' : ''} ·{' '}
+          {unsafeCount > 0 ? `已拦截 ${unsafeCount} 个异常路径条目` : '安全检查通过'}
         </p>
         {entries.length === 0 ? (
           <p className="material-note">压缩包内没有条目。</p>
@@ -197,8 +234,8 @@ function MaterialStructuredPreviewContent({ projectId, material }: { projectId: 
               <thead>
                 <tr>
                   <th scope="col">成员相对路径</th>
-                  <th scope="col">未压缩大小</th>
-                  <th scope="col">安全检查</th>
+                  <th scope="col">大小</th>
+                  <th scope="col">安全状态</th>
                 </tr>
               </thead>
               <tbody>
@@ -207,7 +244,7 @@ function MaterialStructuredPreviewContent({ projectId, material }: { projectId: 
                     <td><code dir="auto">{entry.path}</code></td>
                     <td>{entry.isDir ? '目录' : formatSize(entry.size)}</td>
                     <td className={entry.blocked ? 'form-error' : undefined}>
-                      {entry.blocked ? (entry.warning ?? '已拦截异常条目') : '正常'}
+                      {entry.blocked ? (entry.warning ?? '已拦截') : '正常'}
                     </td>
                   </tr>
                 ))}
@@ -224,7 +261,7 @@ function MaterialStructuredPreviewContent({ projectId, material }: { projectId: 
     <div className="material-table-preview" aria-label={`代码结构化预览：${material.name}`}>
       <p className="material-note" role="status">
         语言：{preview.language} · 共 {preview.totalLines ?? lines.length} 行
-        {preview.truncated ? '（仅显示前 200 行或前 64 KiB）' : ''}
+        {preview.truncated ? '（前 200 行）' : ''}
       </p>
       {lines.length === 0 ? (
         <p className="material-note">文件为空。</p>
@@ -282,9 +319,7 @@ function DocxPagesPreviewContent({ projectId, material, quoteBlocked, onPdfQuote
   return (
     <div className="material-docx-pages" aria-label={`DOCX 真分页预览：${material.name}`}>
       <p className="material-note" role="status">
-        真实分页：共 {receipt.pageCount} 页 · 渲染器 <code>{receipt.renderer}</code> ·{' '}
-        {receipt.cached ? '命中缓存' : '本次新渲染'} · PDF 大小 {formatSize(receipt.pdfSize)} ·{' '}
-        PDF SHA-256 <code title={receipt.pdfSha256}>{receipt.pdfSha256.slice(0, 8)}</code>
+        共 {receipt.pageCount} 页 · 渲染器 <code>{receipt.renderer}</code> · PDF {formatSize(receipt.pdfSize)}
       </p>
       <PdfPreview url={receipt.pdfUrl} quoteBlocked={quoteBlocked}
         onQuote={onPdfQuote && ((page, text) => onPdfQuote(page, text, receipt.pdfSha256))} />
@@ -298,53 +333,75 @@ interface MaterialPanelProps {
   onPdfQuote?: (material: Material, page: number, text: string, renderedPdfSha256?: string) => void
   onPdfMethodScope?: (material: Material, page: number, text: string) => void
   onWordQuote?: (material: Material, text: string) => void
+  onExtractDoisToLiterature?: (dois: string[]) => void
   references?: readonly TurnReference[]
   allowSoftwareFolder?: boolean
   bundleSelection: BundleSelection
 }
 
 function matchesMaterialQuery(name: string, q: string) {
-  return q === '' || name.includes(q)
+  return q === '' || name.toLowerCase().includes(q.toLowerCase())
 }
 
-export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodScope, onWordQuote, references = [],
-  allowSoftwareFolder, bundleSelection }: MaterialPanelProps) {
+function materialBadge(material: Material): string {
+  if (material.format === 'pdf') return 'PDF'
+  if (material.format === 'word') return 'DOCX'
+  if (material.format === 'archive') return archiveFormatLabel(material.name)
+  if (isTableMaterialName(material.name)) return 'CSV'
+  if (/\.(png|jpe?g)$/i.test(material.name)) return 'IMG'
+  if (isStructuredPreviewMaterialName(material.name)) return 'CODE'
+  return 'TXT'
+}
+
+export function MaterialPanel({
+  projectId,
+  onReference,
+  onPdfQuote,
+  onPdfMethodScope,
+  onWordQuote,
+  onExtractDoisToLiterature,
+  references = [],
+  allowSoftwareFolder,
+  bundleSelection,
+}: MaterialPanelProps) {
   const locale = useLocale()
+  const en = locale === 'en'
   const headingId = useId()
-  const queryId = useId()
   const [items, setItems] = useState<Material[]>([])
+  const [selectedId, setSelectedId] = useState<string>()
+  const [readerMode, setReaderMode] = useState<ReaderMode>('primary')
   const [nextCursor, setNextCursor] = useState<string>()
   const [status, setStatus] = useState<ListStatus>({ kind: 'loading' })
   const [query, setQuery] = useState('')
   const [pageRequest, setPageRequest] = useState<{ q: string; cursor?: string }>({ q: '' })
-  const [previewId, setPreviewId] = useState<string>()
-  const [docxPagesId, setDocxPagesId] = useState<string>()
-  const [tablePreviewId, setTablePreviewId] = useState<string>()
-  const [structuredPreviewId, setStructuredPreviewId] = useState<string>()
   const [confirmRemoveId, setConfirmRemoveId] = useState<string>()
   const [removingId, setRemovingId] = useState<string>()
   const [removeError, setRemoveError] = useState<string>()
-  const [imageReviewId, setImageReviewId] = useState<string>()
   const [generationOpen, setGenerationOpen] = useState(false)
   const [uploading, setUploading] = useState<'files' | 'folder'>()
   const [uploadedCount, setUploadedCount] = useState(0)
   const [failures, setFailures] = useState<UploadFailure[]>([])
+  const [detectedPdfDois, setDetectedPdfDois] = useState<string[]>([])
+  const [scanningPdfDoi, setScanningPdfDoi] = useState(false)
+  const [scanDoiMsg, setScanDoiMsg] = useState('')
+
   const fileInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
-  const queryInput = useRef<HTMLInputElement>(null)
   const uploadRequest = useRef<AbortController | null>(null)
   const removeRequest = useRef<AbortController | null>(null)
   const appliedQuery = useRef(pageRequest.q)
   appliedQuery.current = pageRequest.q
   const referenceLimitReached = references.length >= turnReferenceLimit
-  const referenceLimitHint = `${headingId}-reference-limit`
 
   useEffect(() => {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(readTimeout)])
     void listMaterials(projectId, signal, pageRequest.cursor, pageRequest.q).then((page) => {
       if (controller.signal.aborted) return
-      setItems((current) => mergeMaterials(current, page.items))
+      setItems((current) => {
+        const merged = mergeMaterials(current, page.items)
+        return merged
+      })
       setNextCursor(page.nextCursor)
       setStatus({ kind: 'ready' })
     }).catch((error: unknown) => {
@@ -352,6 +409,14 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
     })
     return () => controller.abort()
   }, [projectId, pageRequest])
+
+  // Auto-select the top material into the Reader Pane so it's never blank when items exist
+  useEffect(() => {
+    if (items.length > 0 && (!selectedId || !items.some((m) => m.materialId === selectedId))) {
+      setSelectedId(items[0].materialId)
+      setReaderMode('primary')
+    }
+  }, [items, selectedId])
 
   useEffect(() => () => {
     uploadRequest.current?.abort()
@@ -374,17 +439,6 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
     setPageRequest({ q })
   }
 
-  function clearSearch() {
-    setQuery('')
-    if (pageRequest.q || pageRequest.cursor) {
-      setItems([])
-      setNextCursor(undefined)
-      setStatus({ kind: 'loading' })
-      setPageRequest({ q: '' })
-    }
-    queryInput.current?.focus()
-  }
-
   async function uploadFiles(event: ChangeEvent<HTMLInputElement>, kind: 'files' | 'folder') {
     const files = Array.from(event.currentTarget.files ?? [])
     event.currentTarget.value = ''
@@ -395,6 +449,8 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
     setUploading(kind)
     setUploadedCount(0)
     setFailures([])
+    setDetectedPdfDois([])
+    const newlyFoundDois = new Set<string>()
     try {
       const uploads = kind === 'folder'
         ? [await (await import('./softwareFolder')).packSoftwareFolder(files, controller.signal)]
@@ -406,12 +462,22 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
           if (controller.signal.aborted) return
           if (matchesMaterialQuery(material.name, appliedQuery.current)) {
             setItems((current) => mergeMaterials(current, [material]))
+            setSelectedId(material.materialId)
+            setReaderMode('primary')
           }
           setUploadedCount((count) => count + 1)
+          if (kind === 'files' && /\.pdf$/i.test(file.name) && file.size <= 32 * 1024 * 1024) {
+            const bytes = new Uint8Array(await file.arrayBuffer())
+            const dois = await extractFirstPagesPdfDois(bytes)
+            for (const d of dois) newlyFoundDois.add(d)
+          }
         } catch (error) {
           if (controller.signal.aborted) return
           setFailures((current) => [...current, { name: file.name, message: errorMessage(error), file }])
         }
+      }
+      if (!controller.signal.aborted && newlyFoundDois.size > 0) {
+        setDetectedPdfDois([...newlyFoundDois])
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -464,11 +530,6 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
       await deleteMaterial(projectId, material.materialId, signal)
       if (controller.signal.aborted) return
       setItems((current) => current.filter((item) => item.materialId !== material.materialId))
-      if (previewId === material.materialId) setPreviewId(undefined)
-      if (docxPagesId === material.materialId) setDocxPagesId(undefined)
-      if (tablePreviewId === material.materialId) setTablePreviewId(undefined)
-      if (structuredPreviewId === material.materialId) setStructuredPreviewId(undefined)
-      if (imageReviewId === material.materialId) setImageReviewId(undefined)
       setConfirmRemoveId(undefined)
     } catch (error) {
       if (!controller.signal.aborted) setRemoveError(errorMessage(error))
@@ -478,221 +539,387 @@ export function MaterialPanel({ projectId, onReference, onPdfQuote, onPdfMethodS
     }
   }
 
+  async function handleScanActivePdfDoi(material: Material) {
+    if (scanningPdfDoi || !onExtractDoisToLiterature) return
+    setScanningPdfDoi(true)
+    setScanDoiMsg('')
+    try {
+      const url = materialDownloadPath(projectId, material.materialId)
+      const dois = await extractFirstPagesPdfDois(url)
+      if (dois.length === 0) {
+        setScanDoiMsg(en ? 'No standard DOI detected on the first 2 pages.' : '前 2 页未识别到标准 DOI，可前往书目文献库按标题检索。')
+      } else {
+        onExtractDoisToLiterature(dois)
+      }
+    } finally {
+      setScanningPdfDoi(false)
+    }
+  }
+
+  const activeMaterial = items.find((m) => m.materialId === selectedId)
+
   return (
-    <section className="material-panel" aria-labelledby={headingId}>
-      <div className="material-heading">
-        <h4 id={headingId}>{t(locale, 'panel.materials')}</h4>
-        <div className="material-actions">
-          <input ref={fileInput} type="file" multiple hidden onChange={(event) => void uploadFiles(event, 'files')} />
-          <button className="button primary" type="button" aria-disabled={!!uploading}
-            onClick={() => { if (!uploadRequest.current) fileInput.current?.click() }}>
-            {uploading === 'files' ? t(locale, 'panel.uploading') : t(locale, 'panel.uploadFiles')}
-          </button>
-          {allowSoftwareFolder && <>
-            <input ref={folderInput} type="file" {...{ webkitdirectory: '' }} hidden
-              onChange={(event) => void uploadFiles(event, 'folder')} />
-            <button className="button outline" type="button" aria-disabled={!!uploading} aria-describedby={`${headingId}-folder`}
-              onClick={() => { if (!uploadRequest.current) folderInput.current?.click() }}>
-              {uploading === 'folder' ? '正在导入目录…' : '上传目录'}
+    <section className="mat-studio" aria-labelledby={headingId}>
+      <input ref={fileInput} type="file" multiple hidden onChange={(event) => void uploadFiles(event, 'files')} />
+      {allowSoftwareFolder && (
+        <input ref={folderInput} type="file" {...{ webkitdirectory: '' }} hidden onChange={(event) => void uploadFiles(event, 'folder')} />
+      )}
+
+      {/* Bridge Banner when DOIs were auto-detected from freshly uploaded PDFs */}
+      {detectedPdfDois.length > 0 && onExtractDoisToLiterature && (
+        <div className="mat-doi-bridge-banner" role="status">
+          <span>
+            {en
+              ? `Detected ${detectedPdfDois.length} DOI(s) from uploaded PDF(s): ${detectedPdfDois.join(', ')}`
+              : `已从刚上传的 PDF 中自动识别出 ${detectedPdfDois.length} 个文献 DOI（${detectedPdfDois.join('、')}）`}
+          </span>
+          <div className="workspace-actions">
+            <button
+              type="button"
+              className="button primary project-info-btn"
+              onClick={() => {
+                const toSend = [...detectedPdfDois]
+                setDetectedPdfDois([])
+                onExtractDoisToLiterature(toSend)
+              }}
+            >
+              {en ? 'Verify & Add to Literature Library →' : '一键核验存入书目文献库 →'}
             </button>
-          </>}
-        </div>
-      </div>
-      <LocalDirectory projectId={projectId} onImported={(material) => {
-        if (matchesMaterialQuery(material.name, appliedQuery.current)) {
-          setItems((current) => mergeMaterials(current, [material]))
-        }
-      }} />
-      <details className="material-generation" onToggle={(event) => setGenerationOpen(event.currentTarget.open)}>
-        <summary>生成科研图片</summary>
-        {generationOpen && <MaterialImageGeneration projectId={projectId} onMaterial={(material) => {
-          if (matchesMaterialQuery(material.name, appliedQuery.current)) {
-            setItems((current) => mergeMaterials(current, [material]))
-          }
-        }} />}
-      </details>
-      <form className="field" role="search" aria-label="资料检索" onSubmit={(event) => {
-        event.preventDefault()
-        applySearch(query)
-      }}>
-        <label htmlFor={queryId}>按文件名搜索</label>
-        <div className="material-search-controls">
-          <input id={queryId} ref={queryInput} type="search" value={query} autoComplete="off"
-            onChange={(event) => setQuery(event.currentTarget.value)} />
-          <button className="button outline" type="submit">搜索</button>
-          {(query || pageRequest.q) && <button className="button outline" type="button" onClick={clearSearch}>清除</button>}
-        </div>
-      </form>
-      {allowSoftwareFolder && <p id={`${headingId}-folder`} className="material-note">
-        目录内的源码和文字说明将保留相对路径，打包成一份可选的 ZIP 资料。
-      </p>}
-      {bundleSelection.items.length > 0 && <p className="material-note">
-        <a href="#workspace-bundle">查看工作区 ZIP 清单（{bundleSelection.items.length} 项）</a>
-      </p>}
-      {onReference && referenceLimitReached && <p id={referenceLimitHint} className="material-note" role="status">
-        已选满 {turnReferenceLimit} 份资料，移除一份后可继续选择。
-      </p>}
-      {uploadedCount > 0 && !uploading && <p className="material-note" role="status">上传成功 {uploadedCount} 个文件</p>}
-      {failures.length > 0 && <div role="alert" className="material-failures-box">
-        <ul className="material-failures form-error">
-          {failures.map(({ name, message }, index) => <li key={index}><bdi>{name}</bdi> 上传失败：{message}</li>)}
-        </ul>
-        {failures.some((item) => !!item.file) && (
-          <button className="button outline" type="button" disabled={!!uploading} onClick={() => void retryFailedUploads()}>
-            重试失败项
-          </button>
-        )}
-      </div>}
-      {removeError && <p className="form-error" role="alert">{removeError}</p>}
-      {items.length > 0 && <ul className="material-list" role="list">
-        {items.map((material) => {
-          const isOpen = previewId === material.materialId
-          const previewRegion = `${headingId}-preview-${material.materialId}`
-          const isDocxPagesOpen = docxPagesId === material.materialId
-          const docxPagesRegion = `${headingId}-docx-pages-${material.materialId}`
-          const isPdf = material.format === 'pdf'
-          const isWord = material.format === 'word'
-          const isArchive = material.format === 'archive'
-          const isTable = isTableMaterialName(material.name)
-          const isTableOpen = tablePreviewId === material.materialId
-          const tableRegion = `${headingId}-table-${material.materialId}`
-          const isStructured = isStructuredPreviewMaterialName(material.name)
-          const isStructuredOpen = structuredPreviewId === material.materialId
-          const structuredRegion = `${headingId}-structured-${material.materialId}`
-          const isConfirmingRemove = confirmRemoveId === material.materialId
-          const hasText = !isPdf && !isArchive && (material.kind === 'text' || isWord)
-          const imageType = material.kind === 'file' && /\.(png|jpe?g)$/i.test(material.name)
-            ? (/\.png$/i.test(material.name) ? 'PNG' : 'JPEG') : undefined
-          const canViewImage = !!imageType && material.size > 0 && material.size <= 8 * 1024 * 1024
-          const reviewOpen = imageReviewId === material.materialId
-          const reviewRegion = `${headingId}-image-review-${material.materialId}`
-          const typeLabel = imageType ?? (isArchive ? archiveFormatLabel(material.name)
-            : isPdf ? 'PDF' : isWord ? 'Word' : material.kind === 'text' ? '文本' : '文件')
-          const canPreview = isPdf || canViewImage || hasText
-          const previewLabel = isOpen ? '收起预览' : isPdf ? '预览 PDF' : canViewImage ? '预览图片' : '预览'
-          const downloadPath = materialDownloadPath(projectId, material.materialId)
-          const wordScopeId = isWord ? `${previewRegion}-scope` : undefined
-          const reference = references.find(({ materialId }) => materialId === material.materialId)
-          const fullReference = !!reference && reference.wordQuote === undefined
-          const atLimit = referenceLimitReached && !reference
-          return (
-            <li className="material-row" key={material.materialId} data-material-id={material.materialId}>
-              <div className="material-info">
-                <strong dir="auto">{material.name}</strong>
-                <div className="material-meta material-note">
-                  <span>{typeLabel}</span>
-                  <span>{formatSize(material.size)}</span>
-                  <time dateTime={material.createdAt}>{materialDate.format(new Date(material.createdAt))}</time>
-                  {(canPreview || isArchive || imageType) && <span>原文件 SHA-256 <code title={material.sha256}>{material.sha256.slice(0, 8)}</code></span>}
-                </div>
-                {isWord && <p className="material-note" id={wordScopeId}>正文和表格文字节选（预览最多 64 KiB，UTF-8）</p>}
-              </div>
-              <div className="material-actions">
-                {isTable && <button className="button outline" type="button"
-                  aria-label={`${isTableOpen ? '收起表格预览' : '预览表格（已脱敏）'}：${material.name}`}
-                  aria-expanded={isTableOpen} aria-controls={tableRegion}
-                  onClick={() => setTablePreviewId(isTableOpen ? undefined : material.materialId)}>
-                  {isTableOpen ? '收起表格预览' : '预览表格（已脱敏）'}
-                </button>}
-                {isStructured && <button className="button outline" type="button"
-                  aria-label={`${isStructuredOpen ? '收起结构化预览' : '结构化预览'}：${material.name}`}
-                  aria-expanded={isStructuredOpen} aria-controls={structuredRegion}
-                  onClick={() => setStructuredPreviewId(isStructuredOpen ? undefined : material.materialId)}>
-                  {isStructuredOpen ? '收起结构化预览' : '结构化预览'}
-                </button>}
-                {canPreview && <button className="button outline" type="button"
-                  aria-label={`${previewLabel}：${material.name}`} aria-expanded={isOpen} aria-controls={previewRegion}
-                  aria-describedby={wordScopeId} onClick={() => setPreviewId(isOpen ? undefined : material.materialId)}>{previewLabel}</button>}
-                {isWord && <button className="button outline" type="button"
-                  aria-label={`${isDocxPagesOpen ? '收起真分页预览' : '真分页预览'}：${material.name}`}
-                  aria-expanded={isDocxPagesOpen} aria-controls={docxPagesRegion}
-                  onClick={() => setDocxPagesId(isDocxPagesOpen ? undefined : material.materialId)}>
-                  {isDocxPagesOpen ? '收起真分页预览' : '真分页预览'}
-                </button>}
-                <a className="button outline" href={downloadPath}
-                  aria-label={`下载原件：${material.name}`} download>下载原件</a>
-                <WorkspaceBundleAdd item={{ kind: 'material', id: material.materialId, name: material.name, size: material.size }}
-                  source="material" selection={bundleSelection} />
-                {canViewImage && <button className="button outline" type="button"
-                  aria-label={`${reviewOpen ? '收起图片复查' : '图片复查'}：${material.name}`}
-                  aria-expanded={reviewOpen} aria-controls={reviewRegion}
-                  onClick={() => setImageReviewId(reviewOpen ? undefined : material.materialId)}>
-                  {reviewOpen ? '收起图片复查' : '图片复查'}
-                </button>}
-                {hasText && onReference && <button className="button outline" type="button"
-                  aria-label={`引用资料：${material.name}`} aria-pressed={fullReference} aria-disabled={atLimit}
-                  aria-describedby={atLimit ? referenceLimitHint : undefined}
-                  onClick={() => { if (!atLimit) onReference(material) }}>引用</button>}
-                <button className="button outline" type="button"
-                  aria-label={`移除资料：${material.name}`}
-                  aria-expanded={isConfirmingRemove}
-                  disabled={removingId === material.materialId}
-                  onClick={() => {
-                    setRemoveError(undefined)
-                    setConfirmRemoveId(isConfirmingRemove ? undefined : material.materialId)
-                  }}>
-                  移除资料
-                </button>
-              </div>
-              {isConfirmingRemove && (
-                <div className="material-preview material-remove-confirm" role="group" aria-label={`确认移除：${material.name}`}>
-                  <p className="material-note">
-                    确认仅移除此资料版本（SHA-256 <code>{material.sha256.slice(0, 8)}</code>）？同名其他版本不受影响。
-                  </p>
-                  <div className="material-actions">
-                    <button className="button outline" type="button" disabled={removingId === material.materialId}
-                      onClick={() => void confirmRemoveMaterial(material)}>
-                      {removingId === material.materialId ? '正在移除…' : '确认移除'}
-                    </button>
-                    <button className="button outline" type="button" disabled={removingId === material.materialId}
-                      onClick={() => setConfirmRemoveId(undefined)}>
-                      取消
-                    </button>
-                  </div>
-                </div>
-              )}
-              {isTable && <div className="material-preview" id={tableRegion} hidden={!isTableOpen}>
-                {isTableOpen && <MaterialTablePreviewContent projectId={projectId} material={material} />}
-              </div>}
-              {isStructured && <div className="material-preview" id={structuredRegion} hidden={!isStructuredOpen}>
-                {isStructuredOpen && <MaterialStructuredPreviewContent projectId={projectId} material={material} />}
-              </div>}
-              {canViewImage && <div className="material-preview" id={reviewRegion} hidden={!reviewOpen}>
-                {reviewOpen && <MaterialImageReview projectId={projectId} material={material} />}
-              </div>}
-              {isWord && <div className="material-preview" id={docxPagesRegion} hidden={!isDocxPagesOpen}>
-                {isDocxPagesOpen && <DocxPagesPreviewContent projectId={projectId} material={material}
-                  quoteBlocked={atLimit}
-                  onPdfQuote={onPdfQuote && ((page, text, renderedPdfSha256) => onPdfQuote(material, page, text, renderedPdfSha256))} />}
-              </div>}
-              {canPreview && <div className="material-preview" id={previewRegion} hidden={!isOpen}>
-                {isOpen && (isPdf ? (
-                  <PdfPreview url={downloadPath} quoteBlocked={atLimit}
-                    onQuote={onPdfQuote && ((page, text) => onPdfQuote(material, page, text))}
-                    onExtractMethodScope={onPdfMethodScope && ((page, text) => onPdfMethodScope(material, page, text))} />
-                ) : canViewImage ? <MaterialImagePreview key={material.materialId} name={material.name}
-                  url={materialImagePreviewPath(projectId, material.materialId)} />
-                  : <MaterialPreviewContent material={material} projectId={projectId} quoteBlocked={atLimit}
-                    onWordQuote={onWordQuote && ((text) => onWordQuote(material, text))} />)}
-              </div>}
-            </li>
-          )
-        })}
-      </ul>}
-      {status.kind === 'loading' && !nextCursor && <p className="material-note" role="status">正在加载资料…</p>}
-      {status.kind === 'ready' && items.length === 0 && <p className="material-note" role="status">
-        {pageRequest.q ? '没有匹配的资料' : '暂无资料'}
-      </p>}
-      {status.kind === 'error' && (
-        <div className="request-error">
-          <p role="alert">{status.message}</p>
-          <button className="button outline" type="button" onClick={() => loadPage(pageRequest.cursor)}>重试</button>
+            <button type="button" className="button outline project-info-btn" onClick={() => setDetectedPdfDois([])}>
+              {en ? 'Dismiss' : '忽略'}
+            </button>
+          </div>
         </div>
       )}
-      {nextCursor && status.kind !== 'error' && <button className="button outline" type="button"
-        aria-disabled={status.kind === 'loading'} onClick={() => loadPage(nextCursor)}>
-        {status.kind === 'loading' ? '正在加载…' : '加载更多'}
-      </button>}
+
+      <div className="mat-master-detail">
+        {/* Left Master Column: Upload, Filter, Local Dir / Image Gen & Compact Source List */}
+        <aside className="mat-master-col">
+          <div className="mat-master-head">
+            <div className="workspace-actions">
+              <h4 id={headingId}>{t(locale, 'panel.materials')}</h4>
+              <span className="badge">{items.length}</span>
+            </div>
+            <div className="workspace-actions">
+              <button
+                className="button primary project-info-btn"
+                type="button"
+                aria-disabled={!!uploading}
+                onClick={() => { if (!uploadRequest.current) fileInput.current?.click() }}
+              >
+                + {uploading === 'files' ? t(locale, 'panel.uploading') : t(locale, 'panel.uploadFiles')}
+              </button>
+              {allowSoftwareFolder && (
+                <button
+                  className="button outline project-info-btn"
+                  type="button"
+                  aria-disabled={!!uploading}
+                  onClick={() => { if (!uploadRequest.current) folderInput.current?.click() }}
+                >
+                  {uploading === 'folder' ? '导入中…' : '上传目录'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <form
+            className="mat-filter-form"
+            role="search"
+            aria-label="资料检索"
+            onSubmit={(e) => {
+              e.preventDefault()
+              applySearch(query)
+            }}
+          >
+            <SearchIcon size={13} />
+            <input
+              type="search"
+              value={query}
+              autoComplete="off"
+              placeholder={en ? 'Filter materials…' : '筛选资料文件名…'}
+              onChange={(e) => {
+                setQuery(e.currentTarget.value)
+                if (!e.currentTarget.value.trim() && pageRequest.q) applySearch('')
+              }}
+            />
+          </form>
+
+          {uploadedCount > 0 && !uploading && (
+            <p className="material-note" role="status">✓ {en ? `Uploaded ${uploadedCount} file(s)` : `已上传 ${uploadedCount} 个文件`}</p>
+          )}
+          {failures.length > 0 && (
+            <div role="alert" className="material-failures-box">
+              <ul className="material-failures form-error">
+                {failures.map(({ name, message }, index) => <li key={index}><bdi>{name}</bdi>：{message}</li>)}
+              </ul>
+              {failures.some((item) => !!item.file) && (
+                <button className="button outline project-info-btn" type="button" disabled={!!uploading} onClick={() => void retryFailedUploads()}>
+                  重试失败项
+                </button>
+              )}
+            </div>
+          )}
+
+          {items.length > 0 ? (
+            <ul className="mat-source-list" role="list">
+              {items.map((mat) => {
+                const active = mat.materialId === activeMaterial?.materialId
+                const cited = references.some((r) => r.materialId === mat.materialId)
+                return (
+                  <li key={mat.materialId}>
+                    <button
+                      type="button"
+                      className={`mat-source-item${active ? ' active' : ''}`}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => {
+                        setSelectedId(mat.materialId)
+                        setReaderMode('primary')
+                        setConfirmRemoveId(undefined)
+                        setScanDoiMsg('')
+                      }}
+                    >
+                      <span className="workspace-file-ext">{materialBadge(mat)}</span>
+                      <div className="mat-source-copy">
+                        <strong dir="auto">{mat.name}</strong>
+                        <span>{formatSize(mat.size)} · {materialDate.format(new Date(mat.createdAt))}</span>
+                      </div>
+                      {cited && <span className="badge badge-primary">{en ? 'Cited' : '已引用'}</span>}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            status.kind === 'ready' && (
+              <div className="lit-empty-box">
+                <p>{pageRequest.q ? (en ? 'No matching files' : '没有匹配的资料') : (en ? 'No materials uploaded yet' : '尚未上传项目资料')}</p>
+                <p className="material-note">
+                  {en ? 'Upload PDFs, Word docs, CSV/XLSX datasets, or figures.' : '支持上传论文 PDF、Word、CSV/XLSX/SAV 数据表与图表。'}
+                </p>
+              </div>
+            )
+          )}
+
+          {status.kind === 'loading' && !nextCursor && <p className="material-note" role="status">正在加载资料…</p>}
+          {status.kind === 'error' && (
+            <div className="request-error">
+              <p role="alert">{status.message}</p>
+              <button className="button outline project-info-btn" type="button" onClick={() => loadPage(pageRequest.cursor)}>重试</button>
+            </div>
+          )}
+          {nextCursor && status.kind !== 'error' && (
+            <button className="button outline project-info-btn" type="button" aria-disabled={status.kind === 'loading'} onClick={() => loadPage(nextCursor)}>
+              {status.kind === 'loading' ? '加载中…' : '加载更多'}
+            </button>
+          )}
+
+          <div className="mat-extra-drawers">
+            <LocalDirectory
+              projectId={projectId}
+              onImported={(material) => {
+                if (matchesMaterialQuery(material.name, appliedQuery.current)) {
+                  setItems((current) => mergeMaterials(current, [material]))
+                  setSelectedId(material.materialId)
+                }
+              }}
+            />
+            <details className="material-generation" onToggle={(event) => setGenerationOpen(event.currentTarget.open)}>
+              <summary>{en ? 'AI Scientific Figure Generation' : 'AI 科研配图生成'}</summary>
+              {generationOpen && (
+                <MaterialImageGeneration
+                  projectId={projectId}
+                  onMaterial={(material) => {
+                    if (matchesMaterialQuery(material.name, appliedQuery.current)) {
+                      setItems((current) => mergeMaterials(current, [material]))
+                      setSelectedId(material.materialId)
+                    }
+                  }}
+                />
+              )}
+            </details>
+          </div>
+        </aside>
+
+        {/* Right Detail Column: Dedicated Fixed Reader & Action Toolbar */}
+        <div className="mat-detail-col">
+          {!activeMaterial ? (
+            <div className="mat-reader-empty">
+              <p>{en ? 'Select or upload a file on the left to inspect, quote excerpts, or extract DOIs.' : '在左侧上传或点选任意 PDF、Word、数据表或图片，在此开启专注阅读与选文引用。'}</p>
+            </div>
+          ) : (() => {
+            const isPdf = activeMaterial.format === 'pdf'
+            const isWord = activeMaterial.format === 'word'
+            const isArchive = activeMaterial.format === 'archive'
+            const isTable = isTableMaterialName(activeMaterial.name)
+            const isStructured = isStructuredPreviewMaterialName(activeMaterial.name)
+            const hasText = !isPdf && !isArchive && (activeMaterial.kind === 'text' || isWord)
+            const imageType = activeMaterial.kind === 'file' && /\.(png|jpe?g)$/i.test(activeMaterial.name)
+              ? (/\.png$/i.test(activeMaterial.name) ? 'PNG' : 'JPEG') : undefined
+            const canViewImage = !!imageType && activeMaterial.size > 0 && activeMaterial.size <= 8 * 1024 * 1024
+            const downloadPath = materialDownloadPath(projectId, activeMaterial.materialId)
+            const reference = references.find(({ materialId }) => materialId === activeMaterial.materialId)
+            const fullReference = !!reference && reference.wordQuote === undefined
+            const atLimit = referenceLimitReached && !reference
+            const isConfirmingRemove = confirmRemoveId === activeMaterial.materialId
+
+            return (
+              <div className="mat-reader-card" key={activeMaterial.materialId}>
+                <header className="mat-reader-header">
+                  <div className="mat-reader-title-wrap">
+                    <span className="workspace-file-ext">{materialBadge(activeMaterial)}</span>
+                    <strong dir="auto">{activeMaterial.name}</strong>
+                    <span className="material-note">({formatSize(activeMaterial.size)})</span>
+                  </div>
+
+                  <div className="mat-reader-actions">
+                    {isWord && (
+                      <div className="lit-mode-switch" role="group" aria-label="Word 预览模式">
+                        <button
+                          type="button"
+                          className="lit-mode-btn"
+                          aria-selected={readerMode === 'primary'}
+                          onClick={() => setReaderMode('primary')}
+                        >
+                          文字节选引用
+                        </button>
+                        <button
+                          type="button"
+                          className="lit-mode-btn"
+                          aria-selected={readerMode === 'docxPages'}
+                          onClick={() => setReaderMode('docxPages')}
+                        >
+                          真分页 PDF
+                        </button>
+                      </div>
+                    )}
+                    {canViewImage && (
+                      <div className="lit-mode-switch" role="group" aria-label="图片检视模式">
+                        <button
+                          type="button"
+                          className="lit-mode-btn"
+                          aria-selected={readerMode === 'primary'}
+                          onClick={() => setReaderMode('primary')}
+                        >
+                          图片预览
+                        </button>
+                        <button
+                          type="button"
+                          className="lit-mode-btn"
+                          aria-selected={readerMode === 'imageReview'}
+                          onClick={() => setReaderMode('imageReview')}
+                        >
+                          视觉复查
+                        </button>
+                      </div>
+                    )}
+                    {isPdf && onExtractDoisToLiterature && (
+                      <button
+                        type="button"
+                        className="button outline project-info-btn"
+                        disabled={scanningPdfDoi}
+                        onClick={() => void handleScanActivePdfDoi(activeMaterial)}
+                      >
+                        {scanningPdfDoi ? '识别中…' : (en ? 'Extract DOI → Bib' : '提取 DOI 入文献库')}
+                      </button>
+                    )}
+                    {hasText && onReference && (
+                      <button
+                        className="button outline project-info-btn"
+                        type="button"
+                        aria-pressed={fullReference}
+                        disabled={atLimit}
+                        onClick={() => { if (!atLimit) onReference(activeMaterial) }}
+                      >
+                        {fullReference ? '✓ 已引用到协同' : '引用全文到协同'}
+                      </button>
+                    )}
+                    <WorkspaceBundleAdd
+                      item={{ kind: 'material', id: activeMaterial.materialId, name: activeMaterial.name, size: activeMaterial.size }}
+                      source="material"
+                      selection={bundleSelection}
+                    />
+                    <a className="button outline project-info-btn" href={downloadPath} download>
+                      ↓ {en ? 'Download' : '下载'}
+                    </a>
+                    <button
+                      className="button outline project-info-btn"
+                      type="button"
+                      disabled={removingId === activeMaterial.materialId}
+                      onClick={() => {
+                        setRemoveError(undefined)
+                        setConfirmRemoveId(isConfirmingRemove ? undefined : activeMaterial.materialId)
+                      }}
+                    >
+                      {en ? 'Remove' : '移除'}
+                    </button>
+                  </div>
+                </header>
+
+                {scanDoiMsg && <p className="material-note mat-reader-notice" role="status">{scanDoiMsg}</p>}
+                {removeError && <p className="form-error mat-reader-notice" role="alert">{removeError}</p>}
+
+                {isConfirmingRemove && (
+                  <div className="material-remove-confirm" role="group" aria-label={`确认移除：${activeMaterial.name}`}>
+                    <p className="material-note">确认移除「{activeMaterial.name}」此版本？同名其他历史版本不受影响。</p>
+                    <div className="workspace-actions">
+                      <button
+                        className="button outline project-info-btn"
+                        type="button"
+                        disabled={removingId === activeMaterial.materialId}
+                        onClick={() => void confirmRemoveMaterial(activeMaterial)}
+                      >
+                        {removingId === activeMaterial.materialId ? '正在移除…' : '确认移除'}
+                      </button>
+                      <button className="button outline project-info-btn" type="button" onClick={() => setConfirmRemoveId(undefined)}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mat-reader-body">
+                  {isWord && readerMode === 'docxPages' ? (
+                    <DocxPagesPreviewContent
+                      projectId={projectId}
+                      material={activeMaterial}
+                      quoteBlocked={atLimit}
+                      onPdfQuote={onPdfQuote && ((page, text, renderedPdfSha256) => onPdfQuote(activeMaterial, page, text, renderedPdfSha256))}
+                    />
+                  ) : canViewImage && readerMode === 'imageReview' ? (
+                    <MaterialImageReview projectId={projectId} material={activeMaterial} />
+                  ) : isPdf ? (
+                    <PdfPreview
+                      url={downloadPath}
+                      quoteBlocked={atLimit}
+                      onQuote={onPdfQuote && ((page, text) => onPdfQuote(activeMaterial, page, text))}
+                      onExtractMethodScope={onPdfMethodScope && ((page, text) => onPdfMethodScope(activeMaterial, page, text))}
+                    />
+                  ) : isTable ? (
+                    <MaterialTablePreviewContent projectId={projectId} material={activeMaterial} />
+                  ) : isStructured ? (
+                    <MaterialStructuredPreviewContent projectId={projectId} material={activeMaterial} />
+                  ) : canViewImage ? (
+                    <MaterialImagePreview
+                      key={activeMaterial.materialId}
+                      name={activeMaterial.name}
+                      url={materialImagePreviewPath(projectId, activeMaterial.materialId)}
+                    />
+                  ) : hasText ? (
+                    <MaterialPreviewContent
+                      material={activeMaterial}
+                      projectId={projectId}
+                      quoteBlocked={atLimit}
+                      onWordQuote={onWordQuote && ((text) => onWordQuote(activeMaterial, text))}
+                    />
+                  ) : (
+                    <p className="material-note">此二进制文件不支持在线预览，请点击右上角「下载」查看原件。</p>
+                  )}
+                </div>
+              </div>
+            )
+          })()}
+        </div>
+      </div>
     </section>
   )
 }

@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
 import { errorMessage } from './projects'
 import { TaskCsvDirectoryImport } from './TaskCsvDirectoryImport'
 import { isCSVTaskPath, isMarkdownTaskPath, taskInputLimit } from './tasks'
 import type { TaskInputVersion } from './tasks'
-import { listFiles, readVersion } from './workspace'
+import { listFiles, readVersion, saveText } from './workspace'
 import type { FilePage } from './workspace'
 
 const excerptBytes = 8 * 1024
@@ -85,16 +86,19 @@ type PickerProps = {
 }
 
 export function TaskInputVersions(props: PickerProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(() => props.format === 'csv' || props.inputs.length > 0)
+  useEffect(() => {
+    if (props.format === 'csv') setOpen(true)
+  }, [props.format])
   const limit = props.single ? 1 : taskInputLimit
   const hint = props.format === 'csv'
-    ? '选择一份已保存的 CSV，表头须含 baseline 和 variant。每一行对应同一次观测或实验。'
+    ? '选择或直接上传一份 CSV 实验表（表头须含 baseline 和 variant 列，每行对应同一次配对观测）。'
     : props.format === 'markdown'
       ? `请选择${props.single ? '一份' : ` 1 至 ${taskInputLimit} 份`}已保存的 Markdown 文件（.md 或 .markdown）。`
       : `最多选择 ${taskInputLimit} 个文件。确认运行后，每个所选文件开头最多 8 KiB 的文字会发送给研究模型。`
   return <div className="task-input-body">
-    <details className="task-input-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>添加工作区文件 <span className="task-note">（已选 {props.inputs.length}/{limit}）</span></summary>
+    <details className="task-input-disclosure" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>选择或上传输入文件 <span className="task-note">（已选 {props.inputs.length}/{limit}）</span></summary>
       {open && <FilePicker key={`${props.projectId}:${props.format ?? ''}`} {...props} />}
     </details>
     <p className="task-note">{hint}</p>
@@ -144,10 +148,48 @@ function FilePicker({ projectId, inputs, disabled, format, single, onChange }: P
     else if (inputs.length < taskInputLimit) onChange([...inputs, input])
   }
 
+  const csvFileInput = useRef<HTMLInputElement>(null)
+  const [uploadingCsv, setUploadingCsv] = useState(false)
+
+  async function handleDirectCsvUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file || uploadingCsv || disabled) return
+    setUploadingCsv(true)
+    setError('')
+    const controller = new AbortController()
+    try {
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (!content.trim()) throw new Error('CSV 文件内容为空。')
+      const cleanName = file.name.replace(/[^\w.\-\u4e00-\u9fff]/g, '_')
+      const targetPath = /\.csv$/i.test(cleanName) ? `data/${cleanName}` : `data/${cleanName}.csv`
+      const saved = await saveText(projectId, targetPath, content, '', requestSignal(controller))
+      onChange([{ path: saved.path, versionId: saved.versionId, sha256: saved.sha256 }])
+      load()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setUploadingCsv(false)
+    }
+  }
+
   const listedPaths = new Set(page.items.map(({ path }) => path))
   const choices = [...inputs.filter(({ path }) => !listedPaths.has(path)), ...page.items]
     .filter(({ path }) => matchesFormat(path))
   return <div className="task-input-body">
+    {format === 'csv' && (
+      <div className="task-actions">
+        <input ref={csvFileInput} type="file" accept=".csv,text/csv" hidden onChange={(e) => void handleDirectCsvUpload(e)} />
+        <button
+          className="button primary project-info-btn"
+          type="button"
+          disabled={disabled || uploadingCsv}
+          onClick={() => csvFileInput.current?.click()}
+        >
+          ↑ {uploadingCsv ? '正在保存 CSV…' : '直接上传本地 CSV 实验表'}
+        </button>
+      </div>
+    )}
     {format === 'csv' && <TaskCsvDirectoryImport projectId={projectId} disabled={disabled} onImported={() => load()} />}
     <div className="task-actions">
       <button className="button outline" type="button" disabled={loading} onClick={() => load()}>刷新文件列表</button>

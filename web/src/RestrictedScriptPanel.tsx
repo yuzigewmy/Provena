@@ -42,7 +42,7 @@ export function RestrictedScriptPanel({ projectId, linkedRunId: linkedRunIdProp,
     return query.get('project') === projectId ? query.get('scriptRun') : null
   })
   const linkedRunId = linkedRunIdProp || urlLinkedRunId
-  const [open, setOpen] = useState(Boolean(linkedRunId))
+  const [open, setOpen] = useState(true)
   const [configured, setConfigured] = useState(false)
   const [limits, setLimits] = useState<ScriptRunLimits>()
   const [runs, setRuns] = useState<ScriptRun[]>([])

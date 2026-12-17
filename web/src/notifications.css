@@ -13,11 +13,30 @@
 .notifications { position: relative; }
 .notifications > summary {
   list-style: none;
-  min-block-size: 2rem;
-  padding: 0.25rem 0.625rem;
-  font-size: 0.8125rem;
+  position: relative;
 }
 .notifications > summary::-webkit-details-marker { display: none; }
+.notifications[open] > summary {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary-text);
+}
+.notif-count-pill {
+  position: absolute;
+  inset-block-start: 0.125rem;
+  inset-inline-end: 0.125rem;
+  min-inline-size: 1rem;
+  block-size: 1rem;
+  padding-inline: 0.25rem;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: var(--primary-ink);
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 
 .notification-history {
   position: absolute;

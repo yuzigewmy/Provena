@@ -346,12 +346,18 @@ export function Notifications({ hrefFor, onOpen, onNavigate, language }: Notific
       close()
       trigger.current?.focus()
     }}>
-    <summary className="button outline" ref={trigger}>
+    <summary
+      className="icon-btn notifications-trigger"
+      ref={trigger}
+      aria-label={`${t(locale, 'notifications.title')}${unreadCount > 0 ? ` (${unreadCountLabel(locale, unreadCount)})` : ''}`}
+      title={t(locale, 'notifications.title')}
+    >
       <BellIcon size={15} />
-      <span>{t(locale, 'notifications.title')}</span>
-      <span aria-live="polite" className={unreadCount > 0 ? 'badge badge-primary' : undefined}>
-        {unreadCountLabel(locale, unreadCount)}
-      </span>
+      {unreadCount > 0 && (
+        <span aria-live="polite" className="notif-count-pill">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      )}
     </summary>
     {open && <NotificationHistory locale={locale} hrefFor={hrefFor} onOpen={(event, projectId, target) => {
       if (event.defaultPrevented) return

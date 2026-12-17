@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import type { ExecutorRole } from './executorApi'
 import { CreateProjectForm } from './CreateProjectForm'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import {
-  ArchiveIcon, BrandMarkIcon, CheckShieldIcon, ChevronRightIcon, CopilotPaneIcon,
+  ArchiveIcon, BrandMarkIcon, CheckShieldIcon, ChevronRightIcon,
   CpuIcon, PlusIcon, ServerIcon, SidebarToggleIcon,
 } from './Icons'
 import { readReviewLink } from './notificationApi'
@@ -14,15 +14,12 @@ import type { ProjectDomainTab } from './ProjectDetails'
 import { ProjectList, useProjectList } from './ProjectList'
 import { ResearchStart } from './ResearchStart'
 import type { ResearchPresetSelection } from './ResearchStart'
-import { MeteorEffect } from './MeteorEffect'
 import { listProjectTemplates } from './projectTemplates'
 import type { ProjectTemplate } from './projectTemplates'
 import { errorMessage } from './projects'
 import type { Project } from './projects'
 import type { TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
-import { WorkbenchAssistant } from './WorkbenchAssistant'
-import type { AssistantQuickTarget } from './WorkbenchAssistant'
 import { narrowSidebarQuery, useWorkbenchPreferences, WorkbenchPreferences } from './WorkbenchPreferences'
 import { LocaleProvider, t } from './i18n'
 
@@ -164,6 +161,7 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   const heading = useRef<HTMLHeadingElement>(null)
   const focusOnNavigate = useRef(false)
   const creating = selectedId === null
+  const inProjectStage = selectedId !== null && systemSection === null
   const catalogLoading = catalog.kind === 'loading'
   const templateItems = catalog.kind === 'ready' ? catalog.items : []
 
@@ -207,6 +205,35 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
       focusOnNavigate.current = false
     }
   }, [selection, systemSection])
+
+  const toggleCopilot = useCallback(() => {
+    setCopilotOpen((current) => {
+      const next = !current
+      try { localStorage.setItem(copilotKey, next ? 'open' : 'closed') } catch { /* ignore */ }
+      return next
+    })
+  }, [])
+
+  const ensureCopilotOpen = useCallback(() => {
+    setCopilotOpen((current) => {
+      if (current) return current
+      try { localStorage.setItem(copilotKey, 'open') } catch { /* ignore */ }
+      return true
+    })
+  }, [])
+
+  // Global Cmd/Ctrl + J accelerator to toggle AI Copilot inside a project
+  useEffect(() => {
+    if (!inProjectStage) return
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j') {
+        event.preventDefault()
+        toggleCopilot()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [inProjectStage, toggleCopilot])
 
   function closeSidebarOnNarrow() {
     if (typeof window !== 'undefined' && window.matchMedia(narrowSidebarQuery).matches && !preferences.sidebarHidden) {
@@ -253,16 +280,8 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
   function handleCreated(project: Project, options?: CreateProjectLaunchOptions) {
     list.refresh()
     setProjectLaunch(options ? { projectId: project.projectId, ...options } : undefined)
-    if (options?.startMode === 'collaborate') setCopilotOpen(true)
+    if (options?.startMode === 'collaborate') ensureCopilotOpen()
     if (selectedFromUrl().projectId === null) navigate(project.projectId)
-  }
-
-  function toggleCopilot() {
-    setCopilotOpen((current) => {
-      const next = !current
-      try { localStorage.setItem(copilotKey, next ? 'open' : 'closed') } catch { /* ignore */ }
-      return next
-    })
   }
 
   function selectCreateTab(tab: CreateModeTab) {
@@ -313,107 +332,107 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
     openSystem('model', { forceOpen: true, preserveModelContext: true })
   }
 
-  function handleQuickNavigate(quick: AssistantQuickTarget) {
-    if (quick === 'components') {
-      openSystem('components', { forceOpen: true })
-      return
-    }
-    leaveSystemView()
-    if (selectedId === null) return
-    setRequestedTab((prev) => ({ projectId: selectedId, tab: quick, seq: (prev?.seq ?? 0) + 1 }))
-  }
-
   const locale = preferences.language
   const currentProject = selectedId ? list.items.find((p) => p.projectId === selectedId) : undefined
   const activeHeading = systemSection !== null
     ? t(locale, 'shell.systemTitle')
-    : selectedId === null
-      ? t(locale, 'app.newProject')
-      : (currentProject?.displayName || currentProject?.title || t(locale, 'app.projectDetails'))
+    : t(locale, 'app.newProject')
+
+  const globalUtilities = (
+    <>
+      <WorkbenchPreferences
+        theme={preferences.theme}
+        chooseTheme={preferences.chooseTheme}
+        language={preferences.language}
+        chooseLanguage={preferences.chooseLanguage}
+      />
+      <Notifications hrefFor={projectUrl} onOpen={followProjectLink} onNavigate={navigate} language={locale} />
+    </>
+  )
 
   return (
-      <div className="app-shell" data-sidebar-hidden={preferences.sidebarHidden}>
-        {/* Left Collapsible Navigation & Project Sidebar */}
-        <aside className="app-sidebar" hidden={preferences.sidebarHidden} aria-label={t(locale, 'projects.title')}>
-          <div className="sidebar-brand">
-            <a className="brand-link" href={projectUrl(null)} onClick={(e) => followProjectLink(e, null)}>
-              <span className="brand-mark"><BrandMarkIcon size={18} /></span>
-              <span>{t(locale, 'app.title')}</span>
-            </a>
-            <button
-              className="icon-btn"
-              type="button"
-              aria-label={t(locale, 'prefs.hideProjects')}
-              title={t(locale, 'prefs.hideProjects')}
-              onClick={preferences.toggleSidebar}
-            >
-              <SidebarToggleIcon size={16} />
-            </button>
-          </div>
-
-          <div className="sidebar-create-wrap">
-            <a
-              className="button primary sidebar-create-btn"
-              href={projectUrl(null)}
-              onClick={(event) => {
-                selectCreateTab('form')
-                followProjectLink(event, null)
-              }}
-            >
-              <PlusIcon size={15} />
-              <span>{t(locale, 'app.newProject')}</span>
-            </a>
-          </div>
-
-          <div className="sidebar-projects-scroll">
-            <ProjectList
-              list={list}
-              hidden={preferences.sidebarHidden}
-              selectedId={systemSection === null ? selectedId : null}
-              hrefFor={projectUrl}
-              onOpen={followProjectLink}
-            />
-          </div>
-
-          <nav className="sidebar-footer" aria-label={t(locale, 'shell.system')}>
-            <span className="sidebar-section-label">{t(locale, 'shell.system')}</span>
-            <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'model'}
-              onClick={() => openSystem('model')}>
-              <CpuIcon size={15} />
-              <span>{t(locale, 'section.modelConnection')}</span>
-            </button>
-            <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'compute'}
-              onClick={() => openSystem('compute')}>
-              <ServerIcon size={15} />
-              <span>{t(locale, 'section.computeNode')}</span>
-            </button>
-            <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'backup'}
-              onClick={() => openSystem('backup')}>
-              <ArchiveIcon size={15} />
-              <span>{t(locale, 'section.workspaceBackup')}</span>
-            </button>
-            <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'components'}
-              onClick={() => openSystem('components')}>
-              <CheckShieldIcon size={15} />
-              <span>{t(locale, 'section.workspaceComponents')}</span>
-            </button>
-          </nav>
-        </aside>
-        {!preferences.sidebarHidden && (
-          <div
-            className="sidebar-backdrop"
+    <div className="app-shell" data-sidebar-hidden={preferences.sidebarHidden}>
+      {/* Left Collapsible Navigation & Project Sidebar */}
+      <aside className="app-sidebar" hidden={preferences.sidebarHidden} aria-label={t(locale, 'projects.title')}>
+        <div className="sidebar-brand">
+          <a className="brand-link" href={projectUrl(null)} onClick={(e) => followProjectLink(e, null)}>
+            <span className="brand-mark"><BrandMarkIcon size={17} /></span>
+            <span>{t(locale, 'app.title')}</span>
+          </a>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label={t(locale, 'prefs.hideProjects')}
+            title={t(locale, 'prefs.hideProjects')}
             onClick={preferences.toggleSidebar}
-            aria-hidden="true"
-          />
-        )}
+          >
+            <SidebarToggleIcon size={16} />
+          </button>
+        </div>
 
-        {/* Main Right Column: Topbar + Stage */}
-        <div className="app-main-col">
+        <div className="sidebar-create-wrap">
+          <a
+            className="button primary sidebar-create-btn"
+            href={projectUrl(null)}
+            onClick={(event) => {
+              selectCreateTab('form')
+              followProjectLink(event, null)
+            }}
+          >
+            <PlusIcon size={15} />
+            <span>{t(locale, 'app.newProject')}</span>
+          </a>
+        </div>
+
+        <div className="sidebar-projects-scroll">
+          <ProjectList
+            list={list}
+            hidden={preferences.sidebarHidden}
+            selectedId={systemSection === null ? selectedId : null}
+            hrefFor={projectUrl}
+            onOpen={followProjectLink}
+          />
+        </div>
+
+        <nav className="sidebar-footer" aria-label={t(locale, 'shell.system')}>
+          <span className="sidebar-section-label">{t(locale, 'shell.system')}</span>
+          <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'model'}
+            onClick={() => openSystem('model')}>
+            <CpuIcon size={15} />
+            <span>{t(locale, 'section.modelConnection')}</span>
+          </button>
+          <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'compute'}
+            onClick={() => openSystem('compute')}>
+            <ServerIcon size={15} />
+            <span>{t(locale, 'section.computeNode')}</span>
+          </button>
+          <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'backup'}
+            onClick={() => openSystem('backup')}>
+            <ArchiveIcon size={15} />
+            <span>{t(locale, 'section.workspaceBackup')}</span>
+          </button>
+          <button type="button" className="sidebar-nav-btn" data-active={systemSection === 'components'}
+            onClick={() => openSystem('components')}>
+            <CheckShieldIcon size={15} />
+            <span>{t(locale, 'section.workspaceComponents')}</span>
+          </button>
+        </nav>
+      </aside>
+      {!preferences.sidebarHidden && (
+        <div
+          className="sidebar-backdrop"
+          onClick={preferences.toggleSidebar}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Main Right Column: Unified Sticky Header + Stage */}
+      <div className="app-main-col">
+        {!inProjectStage && (
           <header className="app-topbar">
-            <MeteorEffect enabled={preferences.meteors} />
             <div className="topbar-left">
               <button
-                className="icon-btn"
+                className="icon-btn topbar-sidebar-toggle"
                 type="button"
                 aria-expanded={!preferences.sidebarHidden}
                 aria-controls="project-index"
@@ -433,168 +452,154 @@ function Workbench({ preferences }: { preferences: ReturnType<typeof useWorkbenc
                 </h1>
               </nav>
             </div>
-
             <div className="topbar-right">
-              {selectedId !== null && systemSection === null && (
-                <button
-                  className="ghost-btn"
-                  type="button"
-                  aria-pressed={copilotOpen}
-                  onClick={toggleCopilot}
-                  title={t(locale, copilotOpen ? 'shell.copilotClose' : 'shell.copilotOpen')}
-                >
-                  <CopilotPaneIcon size={15} />
-                  <span>{t(locale, 'shell.copilotTitle')}</span>
-                </button>
-              )}
-              <WorkbenchPreferences
-                theme={preferences.theme}
-                chooseTheme={preferences.chooseTheme}
-                language={preferences.language}
-                chooseLanguage={preferences.chooseLanguage}
-                meteors={preferences.meteors}
-                toggleMeteors={preferences.toggleMeteors}
-              />
-              <Notifications hrefFor={projectUrl} onOpen={followProjectLink} onNavigate={navigate} language={locale} />
+              {globalUtilities}
             </div>
           </header>
+        )}
 
-          <main className="app-stage">
-            {/* System Settings View (keeps all 4 system panels mounted or cleanly revealed) */}
-            <section className="system-canvas" hidden={systemSection === null} aria-label={t(locale, 'shell.systemTitle')}>
-              <header className="system-header">
-                <div className="system-header-copy">
-                  <h2>{t(locale, 'shell.systemTitle')}</h2>
-                  <p className="home-subtitle">{t(locale, 'shell.systemSubtitle')}</p>
-                </div>
-                <button type="button" className="button outline" onClick={leaveSystemView}>
-                  {t(locale, 'shell.backToWorkspace')}
-                </button>
-              </header>
-              <div className="system-sections">
-                {(systemMounted || systemSection !== null) && (
-                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
-                    <ModelConnection
-                      targetRole={modelSetupContext?.role}
-                      targetProjectId={modelSetupContext?.projectId ?? selectedId}
-                      targetProjectTitle={modelSetupContext?.projectTitle ?? (currentProject?.displayName || currentProject?.title)}
-                      forceOpen={systemSection === 'model' && modelSetupContext !== null}
-                      onResumeCaller={leaveSystemView}
-                    />
-                    <ComputeNode />
-                    <WorkspaceBackup />
-                    <WorkspaceComponents />
-                  </Suspense>
-                )}
+        <main className="app-stage">
+          {/* System Settings View */}
+          <section className="system-canvas" hidden={systemSection === null} aria-label={t(locale, 'shell.systemTitle')}>
+            <header className="system-header">
+              <div className="system-header-copy">
+                <h2>{t(locale, 'shell.systemTitle')}</h2>
+                <p className="home-subtitle">{t(locale, 'shell.systemSubtitle')}</p>
               </div>
-            </section>
-
-            {/* Home / New Project Creation View */}
-            <section className="home-canvas" hidden={!creating || systemSection !== null} aria-labelledby="home-create-heading">
-              <header className="home-header">
-                <h2 id="home-create-heading">{t(locale, 'app.newProject')}</h2>
-                <p className="home-subtitle">{t(locale, 'shell.createSubtitle')}</p>
-              </header>
-
-              <ResearchStart
-                recentProjects={list.items}
-                activeIntent={presetSelection?.intent}
-                onSelectPreset={(preset) => {
-                  selectCreateTab('form')
-                  setPresetSelection(preset)
-                }}
-                onOpenProject={(pid) => navigate(pid)}
-                onExampleCreated={(project) => handleCreated(project, { startMode: 'save_only', intent: 'example' })}
-              />
-
-              <div className="segmented-tabs" role="tablist" aria-label={t(locale, 'app.newProject')}>
-                <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'form'} onClick={() => selectCreateTab('form')}>
-                  {t(locale, 'shell.createTabForm')}
-                </button>
-                <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'draft'} onClick={() => selectCreateTab('draft')}>
-                  {t(locale, 'shell.createTabDraft')}
-                </button>
-                <button type="button" role="tab" className="segmented-tab"
-                  aria-selected={createTab === 'import'} onClick={() => selectCreateTab('import')}>
-                  {t(locale, 'shell.createTabImport')}
-                </button>
-              </div>
-
-              {catalog.kind === 'loading' && (
-                <p className="workspace-note" role="status">{t(locale, 'app.loadingCatalog')}</p>
-              )}
-              {catalog.kind === 'error' && (
-                <div className="request-error">
-                  <p role="alert">{t(locale, 'app.catalogErrorPrefix')}{catalog.message}</p>
-                  <button className="button outline" type="button" onClick={() => setCatalog({ kind: 'loading' })}>
-                    {t(locale, 'app.retryCatalog')}
-                  </button>
-                </div>
-              )}
-
-              <div className="surface-card" hidden={createTab !== 'form'}>
-                <CreateProjectForm
-                  templateItems={templateItems}
-                  onCreated={(project, opts) => {
-                    setPresetSelection(undefined)
-                    handleCreated(project, opts)
-                  }}
-                  readinessRevision={readinessRevision}
-                  onConfigureModel={handleConfigureModel}
-                  presetSelection={presetSelection}
-                />
-              </div>
-              {mountedCreateTabs.has('draft') && (
-                <div className="surface-card" hidden={createTab !== 'draft'}>
-                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
-                    <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
-                  </Suspense>
-                </div>
-              )}
-              {mountedCreateTabs.has('import') && (
-                <div className="surface-card" hidden={createTab !== 'import'}>
-                  <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
-                    <ProjectArchiveImport onImported={handleCreated} />
-                  </Suspense>
-                </div>
-              )}
-            </section>
-
-            {/* Selected Project Workspace (kept mounted when hidden to preserve tabs & unsaved drafts) */}
-            {selectedId !== null && (
-              <div className="project-stage-host" hidden={systemSection !== null}>
-                <Suspense fallback={<div className="project-tab-body"><p className="workspace-note" role="status">{t(locale, 'details.loading')}</p></div>}>
-                  <ProjectDetails
-                    key={selectedId}
-                    projectId={selectedId}
-                    launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
-                    taskLink={target?.taskId ? target : undefined}
-                    workflowRunLink={target?.workflowRunId ? target : undefined}
-                    reviewLink={target?.reviewId ? target : undefined}
-                    scriptRunLink={target?.scriptRunId ? target : undefined}
-                    onClearTarget={clearTarget}
-                    copilotOpen={copilotOpen}
-                    onToggleCopilot={toggleCopilot}
-                    requestedTab={requestedTab}
-                    readinessRevision={readinessRevision}
-                    onConfigureModel={handleConfigureModel}
-                    onUpdated={list.refresh}
-                    onDeleted={() => {
-                      list.refresh()
-                      navigate(null)
-                    }}
+              <button type="button" className="button outline" onClick={leaveSystemView}>
+                {t(locale, 'shell.backToWorkspace')}
+              </button>
+            </header>
+            <div className="system-sections">
+              {(systemMounted || systemSection !== null) && (
+                <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                  <ModelConnection
+                    targetRole={modelSetupContext?.role}
+                    targetProjectId={modelSetupContext?.projectId ?? selectedId}
+                    targetProjectTitle={modelSetupContext?.projectTitle ?? (currentProject?.displayName || currentProject?.title)}
+                    forceOpen={systemSection === 'model' && modelSetupContext !== null}
+                    onResumeCaller={leaveSystemView}
                   />
+                  <ComputeNode />
+                  <WorkspaceBackup />
+                  <WorkspaceComponents />
+                </Suspense>
+              )}
+            </div>
+          </section>
+
+          {/* Home / New Project Creation View */}
+          <section className="home-canvas" hidden={!creating || systemSection !== null} aria-labelledby="home-create-heading">
+            <header className="home-header">
+              <h2 id="home-create-heading">{t(locale, 'app.newProject')}</h2>
+              <p className="home-subtitle">{t(locale, 'shell.createSubtitle')}</p>
+            </header>
+
+            <ResearchStart
+              recentProjects={list.items}
+              activeIntent={presetSelection?.intent}
+              onSelectPreset={(preset) => {
+                selectCreateTab('form')
+                setPresetSelection(preset)
+              }}
+              onOpenProject={(pid) => navigate(pid)}
+              onExampleCreated={(project) => handleCreated(project, { startMode: 'save_only', intent: 'example' })}
+            />
+
+            <div className="segmented-tabs" role="tablist" aria-label={t(locale, 'app.newProject')}>
+              <button type="button" role="tab" className="segmented-tab"
+                aria-selected={createTab === 'form'} onClick={() => selectCreateTab('form')}>
+                {t(locale, 'shell.createTabForm')}
+              </button>
+              <button type="button" role="tab" className="segmented-tab"
+                aria-selected={createTab === 'draft'} onClick={() => selectCreateTab('draft')}>
+                {t(locale, 'shell.createTabDraft')}
+              </button>
+              <button type="button" role="tab" className="segmented-tab"
+                aria-selected={createTab === 'import'} onClick={() => selectCreateTab('import')}>
+                {t(locale, 'shell.createTabImport')}
+              </button>
+            </div>
+
+            {catalog.kind === 'loading' && (
+              <p className="workspace-note" role="status">{t(locale, 'app.loadingCatalog')}</p>
+            )}
+            {catalog.kind === 'error' && (
+              <div className="request-error">
+                <p role="alert">{t(locale, 'app.catalogErrorPrefix')}{catalog.message}</p>
+                <button className="button outline" type="button" onClick={() => setCatalog({ kind: 'loading' })}>
+                  {t(locale, 'app.retryCatalog')}
+                </button>
+              </div>
+            )}
+
+            <div className="surface-card" hidden={createTab !== 'form'}>
+              <CreateProjectForm
+                templateItems={templateItems}
+                onCreated={(project, opts) => {
+                  setPresetSelection(undefined)
+                  handleCreated(project, opts)
+                }}
+                readinessRevision={readinessRevision}
+                onConfigureModel={handleConfigureModel}
+                presetSelection={presetSelection}
+              />
+            </div>
+            {mountedCreateTabs.has('draft') && (
+              <div className="surface-card" hidden={createTab !== 'draft'}>
+                <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                  <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
                 </Suspense>
               </div>
             )}
-          </main>
-        </div>
+            {mountedCreateTabs.has('import') && (
+              <div className="surface-card" hidden={createTab !== 'import'}>
+                <Suspense fallback={<p className="workspace-note" role="status">{t(locale, 'details.loading')}</p>}>
+                  <ProjectArchiveImport onImported={handleCreated} />
+                </Suspense>
+              </div>
+            )}
+          </section>
 
-        {selectedId === null && systemSection !== null && (
-          <WorkbenchAssistant projectId={null} language={locale} onQuickNavigate={handleQuickNavigate} />
-        )}
+          {/* Selected Project Workspace (unified single sticky header + multi-pane IDE stage) */}
+          {selectedId !== null && (
+            <div className="project-stage-host" hidden={systemSection !== null}>
+              <Suspense fallback={<div className="project-tab-body"><p className="workspace-note" role="status">{t(locale, 'details.loading')}</p></div>}>
+                <ProjectDetails
+                  key={selectedId}
+                  projectId={selectedId}
+                  fallbackTitle={currentProject?.displayName || currentProject?.title}
+                  headingRef={heading}
+                  shellHeader={{
+                    sidebarHidden: preferences.sidebarHidden,
+                    onToggleSidebar: preferences.toggleSidebar,
+                    homeHref: projectUrl(null),
+                    onGoHome: (e) => followProjectLink(e, null),
+                    utilities: globalUtilities,
+                  }}
+                  launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
+                  taskLink={target?.taskId ? target : undefined}
+                  workflowRunLink={target?.workflowRunId ? target : undefined}
+                  reviewLink={target?.reviewId ? target : undefined}
+                  scriptRunLink={target?.scriptRunId ? target : undefined}
+                  onClearTarget={clearTarget}
+                  copilotOpen={copilotOpen}
+                  onToggleCopilot={toggleCopilot}
+                  onEnsureCopilotOpen={ensureCopilotOpen}
+                  requestedTab={requestedTab}
+                  readinessRevision={readinessRevision}
+                  onConfigureModel={handleConfigureModel}
+                  onUpdated={list.refresh}
+                  onDeleted={() => {
+                    list.refresh()
+                    navigate(null)
+                  }}
+                />
+              </Suspense>
+            </div>
+          )}
+        </main>
       </div>
+    </div>
   )
 }

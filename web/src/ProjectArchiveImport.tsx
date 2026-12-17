@@ -85,7 +85,7 @@ export function ProjectArchiveImport({ onImported }: { onImported: (project: Pro
   }
 
   return (
-    <details className="project-archive-import">
+    <details className="project-archive-import" open>
       <summary>{t(locale, 'section.archiveImport')}</summary>
       <div className="project-archive-import-body">
         <div className="field">

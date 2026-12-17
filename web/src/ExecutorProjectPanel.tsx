@@ -26,25 +26,25 @@ type DrawerTab = 'trace' | 'blackboard' | 'tickets' | 'lessons' | null
 const HITL_OPTIONS: ReadonlyArray<{ mode: HITLMode; label: string; desc: string }> = [
   {
     mode: 'co-pilot',
-    label: 'Co-Pilot',
-    desc: '默认模式：在三道不可外包人类检查点（选题品味 / 数据图表核查 / 核心贡献边界）暂停确认，其余常规步骤自动推进。',
+    label: '关键节点确认',
+    desc: '推荐模式：在选题品味、数据图表核查与核心贡献边界三处关键节点暂停请您拍板，其余常规步骤自动推进。',
   },
   {
     mode: 'gate-auto',
-    label: 'Gate-Auto',
-    desc: '过夜自动：自动串联写作与多轮审修；触发 4 类 SmartPause 熔断（连修≥2次失败 / 核心主张证伪 / 审稿停滞≥2轮 / 预算触顶）自动挂起唤醒。',
+    label: '全自动推进',
+    desc: '连续自动串联写作与多轮审修；遇到连续修复失败、核心假设受阻、审稿分数停滞或预算触顶时自动暂停提醒。',
   },
   {
     mode: 'step-by-step',
-    label: 'Step-by-Step',
-    desc: '逐段精雕：每完成任意单个工作流步骤即暂停，等待人工审阅与批注后再推进下一步。',
+    label: '逐步骤精修',
+    desc: '每完成单个工作流步骤即暂停，由您审阅产物后再进入下一步。',
   },
 ]
 
 const TICKET_BADGE: Readonly<Record<string, { label: string; cls: string }>> = {
-  prose_only: { label: 'prose_only（禁改表格数据）', cls: 'accent' },
-  rerun_experiment: { label: 'rerun_experiment（需补实验）', cls: 'warn' },
-  update_contract_ledger: { label: 'update_contract_ledger（收缩主张）', cls: 'ok' },
+  prose_only: { label: '文字润色（锁定实验数据）', cls: 'accent' },
+  rerun_experiment: { label: '需补充实验或检验', cls: 'warn' },
+  update_contract_ledger: { label: '收紧结论适用边界', cls: 'ok' },
 }
 
 export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
@@ -281,7 +281,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             aria-expanded={activeTab === 'trace'}
             onClick={() => toggleTab('trace')}
           >
-            执行轨迹 ({runCount})
+            运行日志 ({runCount})
           </button>
           <button
             type="button"
@@ -289,7 +289,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             aria-expanded={activeTab === 'blackboard'}
             onClick={() => toggleTab('blackboard')}
           >
-            全稿黑板 ({bbCount})
+            术语与符号锁定 ({bbCount})
           </button>
           <button
             type="button"
@@ -297,7 +297,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             aria-expanded={activeTab === 'tickets'}
             onClick={() => toggleTab('tickets')}
           >
-            审稿工单 ({tickets.length})
+            审稿修订清单 ({tickets.length})
           </button>
           <button
             type="button"
@@ -305,7 +305,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             aria-expanded={activeTab === 'lessons'}
             onClick={() => toggleTab('lessons')}
           >
-            避坑经验 ({lessons.length})
+            写作偏好沉淀 ({lessons.length})
           </button>
         </div>
       </div>
@@ -321,14 +321,13 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
 
       {activeTab === 'blackboard' && (
         <div className="executor-drawer-body">
-          <p className="model-connection-note">
-            每次分节写作与审修前自动投射到沙箱 <code>.provena/MANUSCRIPT_BLACKBOARD.json</code>，出沙箱后由 <code>check_manuscript.py --blackboard</code> 强制核对跨节漂移。
-            {bbSha && <> 当前摘要：<code>{bbSha.slice(0, 12)}</code></>}
+          <p className="model-connection-note" title={bbSha ? `快照摘要: ${bbSha}` : undefined}>
+            在此锁定的数学符号、中英专业术语与核心实验数值，将在全稿分节撰写与多轮修改中强制保持一致，防止跨章节符号漂移或误改实测指标。
           </p>
           {bbMsg && <p className="model-config-saved" role="status">{bbMsg}</p>}
           <div className="blackboard-grid">
             <div className="blackboard-card">
-              <h5>数学符号表（notation_table）</h5>
+              <h5>跨章节数学符号统一</h5>
               {bb.notation_table.map((item, i) => (
                 <div key={`${item.symbol}-${i}`} className="blackboard-item-row">
                   <span><code>{item.symbol}</code> — {item.meaning}</span>
@@ -353,7 +352,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             </div>
 
             <div className="blackboard-card">
-              <h5>锁定双语术语（locked_terms）</h5>
+              <h5>核心中英术语统一</h5>
               {bb.locked_terms.map((item, i) => (
                 <div key={`${item.canonical}-${i}`} className="blackboard-item-row">
                   <span><strong>{item.canonical}</strong>{item.english ? ` (${item.english})` : ''}</span>
@@ -378,7 +377,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
             </div>
 
             <div className="blackboard-card">
-              <h5>核心指标真值（canonical_metrics）</h5>
+              <h5>核心实验指标真值锁定</h5>
               {bb.canonical_metrics.map((item, i) => (
                 <div key={`${item.label}-${i}`} className="blackboard-item-row">
                   <span>{item.label}: <code>{item.value}{item.unit ? ` ${item.unit}` : ''}</code></span>
@@ -409,7 +408,7 @@ export function ExecutorProjectPanel({ projectId, onOpenResearchContext }: {
         <div className="executor-drawer-body">
           {tickets.length === 0 ? (
             <p className="model-connection-note">
-              暂无编译工单。完成一次盲审或多轮审稿后，系统会自动将原始审稿意见归类为 <code>prose_only</code> / <code>rerun_experiment</code> / <code>update_contract_ledger</code>，防行文改稿捏造实验数据。
+              暂无待处理审稿项。完成模拟审稿后，系统会自动区分「纯文字润色（锁定实验数据）」「需补充实验」与「收紧结论边界」，避免改稿时误篡改实测结果。
             </p>
           ) : (
             <ul className="trace-run-list">

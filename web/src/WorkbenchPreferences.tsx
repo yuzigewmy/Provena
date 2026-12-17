@@ -1,12 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useState } from 'react'
-import { GlobeIcon, MeteorIcon, MonitorIcon, MoonIcon, SunIcon } from './Icons'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { GlobeIcon, MonitorIcon, MoonIcon, SunIcon } from './Icons'
 import { t } from './i18n'
 import type { WorkbenchLanguage } from './i18n'
 
 const themeKey = 'research-agent.appearance.theme'
 const sidebarKey = 'research-agent.appearance.sidebar'
 const languageKey = 'research-agent.appearance.language'
-const meteorKey = 'research-agent.appearance.meteors'
 
 export type { WorkbenchLanguage }
 
@@ -14,8 +13,8 @@ type Theme = 'system' | 'light' | 'dark'
 const themeOptions: readonly Theme[] = ['system', 'light', 'dark']
 
 const languageLabels: Record<WorkbenchLanguage, string> = {
-  'zh-CN': '简体中文',
-  en: 'English',
+  'zh-CN': '中文',
+  en: 'EN',
 }
 
 function storedPreference(key: string) {
@@ -30,7 +29,7 @@ function rememberPreference(key: string, value: string) {
   try {
     localStorage.setItem(key, value)
   } catch {
-    // The current page still uses the selected preference.
+    // Session preference remains active when storage is restricted.
   }
 }
 
@@ -52,8 +51,6 @@ export function useWorkbenchPreferences() {
     const saved = storedPreference(languageKey)
     return saved === 'en' ? 'en' : 'zh-CN'
   })
-  // Default decorative meteor animation to off for distraction-free clinical writing; users may opt in anytime.
-  const [meteors, setMeteors] = useState(() => storedPreference(meteorKey) === 'on')
 
   useEffect(() => {
     const mq = window.matchMedia(narrowSidebarQuery)
@@ -122,52 +119,106 @@ export function useWorkbenchPreferences() {
     rememberPreference(languageKey, next)
   }
 
-  function toggleMeteors() {
-    const next = !meteors
-    setMeteors(next)
-    rememberPreference(meteorKey, next ? 'on' : 'off')
+  return {
+    theme,
+    chooseTheme,
+    sidebarHidden,
+    toggleSidebar,
+    closeSidebarTransient,
+    language,
+    chooseLanguage,
   }
-
-  return { theme, chooseTheme, sidebarHidden, toggleSidebar, closeSidebarTransient, language, chooseLanguage, meteors, toggleMeteors }
 }
 
-export function WorkbenchPreferences({ theme, chooseTheme, language, chooseLanguage, meteors, toggleMeteors }: Pick<
-  ReturnType<typeof useWorkbenchPreferences>,
-  'theme' | 'chooseTheme' | 'language' | 'chooseLanguage' | 'meteors' | 'toggleMeteors'
->) {
-  const themeId = useId()
-  const langId = useId()
+export function WorkbenchPreferences({
+  theme,
+  chooseTheme,
+  language,
+  chooseLanguage,
+}: Pick<ReturnType<typeof useWorkbenchPreferences>, 'theme' | 'chooseTheme' | 'language' | 'chooseLanguage'>) {
+  const popoverRef = useRef<HTMLDetailsElement>(null)
+  const triggerRef = useRef<HTMLElement>(null)
+  const [open, setOpen] = useState(false)
   const ThemeGlyph = theme === 'dark' ? MoonIcon : theme === 'light' ? SunIcon : MonitorIcon
-  const meteorLabel = t(language, meteors ? 'prefs.meteorOff' : 'prefs.meteorOn')
+
+  useEffect(() => {
+    if (!open) return
+    function onPointerDown(event: PointerEvent) {
+      if (popoverRef.current && event.target instanceof Node && !popoverRef.current.contains(event.target)) {
+        popoverRef.current.open = false
+        setOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => window.removeEventListener('pointerdown', onPointerDown)
+  }, [open])
+
+  function closePopover() {
+    if (popoverRef.current) popoverRef.current.open = false
+    setOpen(false)
+  }
 
   return (
-    <div className="workbench-preferences">
-      <button
-        type="button"
-        className="icon-btn meteor-toggle"
-        aria-pressed={meteors}
-        aria-label={meteorLabel}
-        title={meteorLabel}
-        onClick={toggleMeteors}
+    <details
+      className="prefs-popover"
+      ref={popoverRef}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && event.currentTarget.open) {
+          event.preventDefault()
+          closePopover()
+          triggerRef.current?.focus()
+        }
+      }}
+    >
+      <summary
+        ref={triggerRef}
+        className="icon-btn prefs-popover-trigger"
+        aria-label={t(language, 'prefs.popoverTitle')}
+        title={t(language, 'prefs.popoverTitle')}
       >
-        <MeteorIcon size={16} />
-      </button>
-      <div className="workbench-theme">
         <ThemeGlyph size={15} />
-        <label htmlFor={themeId}>{t(language, 'prefs.theme')}</label>
-        <select id={themeId} aria-label={t(language, 'prefs.theme')} value={theme}
-          onChange={event => chooseTheme(event.currentTarget.value as Theme)}>
-          {themeOptions.map((value) => <option key={value} value={value}>{t(language, `prefs.theme.${value}`)}</option>)}
-        </select>
+      </summary>
+      <div className="prefs-popover-card" role="group" aria-label={t(language, 'prefs.popoverTitle')}>
+        <div className="prefs-popover-group">
+          <span className="prefs-popover-label">
+            <ThemeGlyph size={13} />
+            <span>{t(language, 'prefs.theme')}</span>
+          </span>
+          <div className="prefs-segmented" role="group" aria-label={t(language, 'prefs.theme')}>
+            {themeOptions.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className="prefs-seg-btn"
+                aria-pressed={theme === value}
+                onClick={() => chooseTheme(value)}
+              >
+                {t(language, `prefs.theme.${value}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="prefs-popover-group">
+          <span className="prefs-popover-label">
+            <GlobeIcon size={13} />
+            <span>{t(language, 'prefs.language')}</span>
+          </span>
+          <div className="prefs-segmented" role="group" aria-label={t(language, 'prefs.language')}>
+            {(Object.entries(languageLabels) as Array<[WorkbenchLanguage, string]>).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="prefs-seg-btn"
+                aria-pressed={language === value}
+                onClick={() => chooseLanguage(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
-      <div className="workbench-theme">
-        <GlobeIcon size={15} />
-        <label htmlFor={langId}>{t(language, 'prefs.language')}</label>
-        <select id={langId} aria-label={t(language, 'prefs.language')} value={language}
-          onChange={event => chooseLanguage(event.currentTarget.value as WorkbenchLanguage)}>
-          {Object.entries(languageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </div>
-    </div>
+    </details>
   )
 }

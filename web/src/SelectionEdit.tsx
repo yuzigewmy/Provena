@@ -1,8 +1,16 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { diffWordsWithSpace } from 'diff'
 import { errorMessage, ProjectApiError, request } from './projects'
 import { isFileRecord } from './workspace'
 import type { Document } from './workspace'
+
+const QUICK_POLISH_PRESETS = [
+  { label: '学术书面化润色', prompt: '[仅润色表述，严禁修改定量实验数据] 请提升学术书面表达的准确度与流畅度，保留全部数值、公式与引用键。' },
+  { label: '收紧因果与边界', prompt: '[仅润色表述，严禁修改定量实验数据] 请消除过度绝对化的因果断言，明确表述结论的适用前提与样本边界。' },
+  { label: '精简冗长句式', prompt: '[仅润色表述，严禁修改定量实验数据] 请删减重复赘述与空洞套话，使论证更紧凑锋利。' },
+  { label: '逻辑衔接优化', prompt: '[仅润色表述，严禁修改定量实验数据] 请优化句子间的前后逻辑过渡与指代清晰度。' },
+] as const
 
 export interface SelectionEditRange {
   startByte: number
@@ -130,20 +138,49 @@ export function EditModelReceipt({ model, reasoningEffort }: { model?: string; r
 }
 
 export function SelectionEditPreview({ edit }: { edit: SelectionEditRecord }) {
-  return <>
-    <EditModelReceipt model={edit.model} reasoningEffort={edit.reasoningEffort} />
-    <p>选区原文</p>
-    <pre className="workspace-text" tabIndex={0} aria-label="选区原文" dir="auto">{edit.original}</pre>
-    {edit.status === 'SUCCEEDED' && <>
-      {edit.unchanged ? <p className="workspace-note">建议保留原选区，无需应用。</p> : <>
-        <p>建议替换文本</p>
-        {edit.replacement === undefined ? <p className="form-error" role="alert">未收到替换文本，请重新生成建议。</p>
-          : edit.replacement === '' ? <p className="workspace-note">此建议会删除整个选区。</p>
-          : <pre className="workspace-text" tabIndex={0} aria-label="建议替换文本" dir="auto">{edit.replacement}</pre>}
-      </>}
-      {edit.reason && <p className="workspace-note">修改理由：<bdi>{edit.reason}</bdi></p>}
-    </>}
-  </>
+  const inlineDiff = useMemo(() => {
+    if (edit.status !== 'SUCCEEDED' || edit.unchanged || edit.replacement === undefined) return null
+    if (edit.original.length + edit.replacement.length > 16_000) return null
+    return diffWordsWithSpace(edit.original, edit.replacement)
+  }, [edit.original, edit.replacement, edit.status, edit.unchanged])
+
+  return (
+    <div className="selection-edit-result">
+      <EditModelReceipt model={edit.model} reasoningEffort={edit.reasoningEffort} />
+      {edit.status === 'SUCCEEDED' ? (
+        edit.unchanged ? (
+          <p className="workspace-note">模型认为原选区表述已足够清晰，建议保留原文。</p>
+        ) : edit.replacement === undefined ? (
+          <p className="form-error" role="alert">未收到替换文本，请重新生成建议。</p>
+        ) : (
+          <>
+            {inlineDiff ? (
+              <div className="inline-diff-box" tabIndex={0} aria-label="行内增删对照预览" dir="auto">
+                {inlineDiff.map((part, idx) =>
+                  part.added ? (
+                    <ins key={idx} className="inline-diff-ins">{part.value}</ins>
+                  ) : part.removed ? (
+                    <del key={idx} className="inline-diff-del">{part.value}</del>
+                  ) : (
+                    <span key={idx}>{part.value}</span>
+                  ),
+                )}
+              </div>
+            ) : (
+              <>
+                <p className="workspace-note">建议替换文本</p>
+                <pre className="workspace-text" tabIndex={0} aria-label="建议替换文本" dir="auto">{edit.replacement}</pre>
+              </>
+            )}
+            {edit.replacement === '' && <p className="workspace-note">此建议会删除整个选区。</p>}
+          </>
+        )
+      ) : (
+        <pre className="workspace-text" tabIndex={0} aria-label="选区原文" dir="auto">{edit.original}</pre>
+      )}
+      {edit.reason && <p className="workspace-note selection-edit-reason">修改依据：<bdi>{edit.reason}</bdi></p>}
+    </div>
+  )
 }
 
 export function SelectionEdit(props: SelectionEditProps) {
@@ -289,43 +326,75 @@ function VersionSelectionEdit({ projectId, versionId, selection, prefillInstruct
     setLoadError('')
   }
 
-  return <section className="workspace-history" aria-labelledby={`${id}-heading`}>
-    <strong id={`${id}-heading`}>选区改稿</strong>
+  return <section className="selection-edit-card" aria-labelledby={`${id}-heading`}>
+    <div className="selection-edit-head">
+      <strong id={`${id}-heading`}>AI 选区局部改写（行内 Diff 审阅）</strong>
+      {hasSelection && selectedBytes <= selectionLimit && (
+        <span className="badge badge-primary">已框选 {selection.text.length} 字</span>
+      )}
+    </div>
+    <div className="selection-preset-chips" role="group" aria-label="快捷改稿指令">
+      {QUICK_POLISH_PRESETS.map((preset) => (
+        <button
+          key={preset.label}
+          type="button"
+          className="selection-preset-chip"
+          disabled={!!pending}
+          onClick={() => setInstruction(preset.prompt)}
+        >
+          ✦ {preset.label}
+        </button>
+      ))}
+    </div>
     <form className="field" onSubmit={(event) => void submit(event)}>
-      <label htmlFor={`${id}-instruction`}>修改要求</label>
-      <input id={`${id}-instruction`} value={instruction} required readOnly={!!pending}
-        aria-describedby={`${id}-disclosure`} aria-invalid={instructionTooLong || undefined}
-        onChange={(event) => setInstruction(event.currentTarget.value)} />
-      <p className="workspace-note" id={`${id}-disclosure`}>生成建议会将原文选区、邻近文本和修改要求发送给模型。</p>
-      {disabled ? <p className="workspace-note">保存稿件修改后可生成或应用建议。</p>
-        : !hasSelection ? <p className="workspace-note">请在已保存的稿件中选中要修改的文字。</p>
-        : selectedBytes > selectionLimit ? <p className="form-error">选区超过 8 KiB，请缩小选区。</p>
-        : <p className="workspace-note">已选中 {selectedBytes} 字节。</p>}
-      {instructionTooLong && <p className="form-error" role="alert">修改要求不能超过 2 KiB。</p>}
-      <div className="workspace-actions">
-        <button className="button outline" type="submit" disabled={!canGenerate}>
-          {pending === 'create' ? '正在提交…' : '生成修改建议'}
+      <div className="selection-input-row">
+        <input
+          id={`${id}-instruction`}
+          aria-label="修改要求"
+          placeholder="输入改写指令（如：精简因果表述、改为被动学术语态…）"
+          value={instruction}
+          required
+          readOnly={!!pending}
+          aria-invalid={instructionTooLong || undefined}
+          onChange={(event) => setInstruction(event.currentTarget.value)}
+        />
+        <button className="button primary" type="submit" disabled={!canGenerate}>
+          {pending === 'create' ? '生成中…' : '生成 Diff'}
         </button>
       </div>
+      {disabled ? <p className="workspace-note">正在自动同步最新保存状态，或请先保存当前稿件。</p>
+        : !hasSelection ? <p className="workspace-note">在左侧编辑器中拖选任意句子或段落，即可在此生成红绿增删对照。</p>
+        : selectedBytes > selectionLimit ? <p className="form-error">选区超过 8 KiB，请缩小选区范围。</p>
+        : null}
+      {instructionTooLong && <p className="form-error" role="alert">修改要求不能超过 2 KiB。</p>}
     </form>
     {editId && !edit && !loadError && <p className="workspace-note" role="status">正在加载修改建议…</p>}
     {loadError && <div className="workspace-preview">
       <p className="form-error" role="alert">{loadError}</p>
       <div className="workspace-actions">
-        <button className="button outline" type="button" onClick={() => setLoadError('')}>重新查询建议</button>
-        <button className="button outline" type="button" onClick={dismissUnavailable}>关闭这条建议</button>
+        <button className="button outline" type="button" onClick={() => setLoadError('')}>重新查询</button>
+        <button className="button outline" type="button" onClick={dismissUnavailable}>关闭</button>
       </div>
     </div>}
-    {edit && <div className="workspace-preview">
-      <p className="workspace-note" role="status">{edit.appliedVersionId ? '建议已应用' : statusLabels[edit.status]}</p>
+    {edit && <div className="workspace-preview selection-diff-panel">
+      <div className="selection-diff-bar">
+        <span className="workspace-note" role="status">{edit.appliedVersionId ? '✓ 已写入稿件' : statusLabels[edit.status]}</span>
+        <div className="workspace-actions">
+          {edit.status === 'SUCCEEDED' && !edit.unchanged && !edit.appliedVersionId && (
+            <button className="button primary" type="button" disabled={!canApply}
+              onClick={() => void apply()}>{pending === 'apply' ? '正在应用…' : '✓ 接受并写入稿件'}</button>
+          )}
+          {!active(edit) && (
+            <button className="button outline" type="button" onClick={dismissUnavailable}>
+              {edit.appliedVersionId ? '清除记录' : '✕ 放弃'}
+            </button>
+          )}
+        </div>
+      </div>
       {edit.message && <p className="workspace-note" dir="auto">{edit.message}</p>}
       <SelectionEditPreview edit={edit} />
-      {edit.status === 'SUCCEEDED' && !edit.unchanged && !edit.appliedVersionId && (
-        <button className="button primary" type="button" disabled={!canApply}
-          onClick={() => void apply()}>{pending === 'apply' ? '正在应用…' : '应用到稿件'}</button>
-      )}
     </div>}
-    {conflict && <p className="form-error" role="alert">稿件已有更新，建议仍保留。请重新加载稿件，选中要修改的文字后再生成建议。</p>}
+    {conflict && <p className="form-error" role="alert">稿件已有更新，请重新选中最新文字后再生成建议。</p>}
     {actionError && <p className="form-error" role="alert">{actionError}</p>}
   </section>
 }
